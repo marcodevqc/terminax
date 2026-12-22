@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { blank, buildTree, fromForm, moveToFolder, validate, type Profile } from "./model";
+import { blank, buildTree, fromForm, loginRows, moveLogin, moveToFolder, toggleLogin, validate, type Profile } from "./model";
 
 const form = (over: Partial<ReturnType<typeof blank>> = {}) => ({ ...blank(), host: "prod.example.com", ...over });
 
 const p = (id: string, name: string, folder = "", tags: string[] = []): Profile => ({
-  id, name, host: `${name}.example.com`, port: 22, user: "deploy", login: "password", jump: null, folder, tags, color: null,
+  id, name, host: `${name}.example.com`, port: 22, user: "deploy", logins: ["password"], key: null, jump: null, folder, tags, color: null,
 });
 
 describe("Profile validation", () => {
@@ -62,5 +62,25 @@ describe("folders", () => {
     const t0 = performance.now();
     for (const q of ["h", "ho", "hos", "host", "host-", "host-4", "host-42"]) buildTree(many, q, null);
     expect((performance.now() - t0) / 7).toBeLessThan(4);
+  });
+});
+
+describe("login methods", () => {
+  it("needs at least one, and a key for the key method", () => {
+    expect(validate(form({ logins: [] })).logins).toBeDefined();
+    expect(validate(form({ logins: ["key"], key: null })).key).toBeDefined();
+    expect(validate(form({ logins: ["key"], key: "k1" })).key).toBeUndefined();
+  });
+
+  it("lists chosen methods first, in order, then the rest", () => {
+    expect(loginRows(["agent", "password"]).map((r) => `${r.login}:${r.on}`)).toEqual(["agent:true", "password:true", "key:false", "keyboard-interactive:false"]);
+  });
+
+  it("toggles to the end and moves within bounds", () => {
+    expect(toggleLogin(["password"], "agent")).toEqual(["password", "agent"]);
+    expect(toggleLogin(["password", "agent"], "password")).toEqual(["agent"]);
+    expect(moveLogin(["password", "agent"], "agent", -1)).toEqual(["agent", "password"]);
+    expect(moveLogin(["password", "agent"], "password", -1)).toEqual(["password", "agent"]);
+    expect(moveLogin(["password", "agent"], "key", 1)).toEqual(["password", "agent"]);
   });
 });

@@ -11,7 +11,7 @@ import { ImageAddon } from "@xterm/addon-image";
 import { LigaturesAddon } from "@xterm/addon-ligatures";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Profile } from "@/profiles/model";
-import { failureState, inTauri, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, type SessionEvent, type SshState } from "@/lib/ipc";
+import { failureState, inTauri, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, sshPromptAnswer, type Login, type SessionEvent, type SshState } from "@/lib/ipc";
 import { readClipboard, writeClipboard } from "@/lib/clipboard";
 import type { Config, Theme } from "@/theme/types";
 import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
@@ -28,6 +28,8 @@ export type PaneInfo = {
   latencyMs: number | null;
   /** Set while an SSH Pane is not (yet) connected; null once it is. */
   ssh: SshState | null;
+  /** The login method that connected this SSH Pane. */
+  login: Login | null;
 };
 
 export type HostEvents = {
@@ -335,24 +337,44 @@ export class TermHost {
     return true;
   }
 
-  /** (Re)connect an SSH Pane. `password` is what the user typed, if anything. */
-  async connectSsh(password: string | null = null, savePassword = false) {
+  /** The prompt shown in this Pane, if any; cancelled if the Pane closes. */
+  private promptId: number | null = null;
+
+  /** (Re)connect an SSH Pane. Questions (passwords, passphrases, codes) arrive as prompts. */
+  async connectSsh() {
     const p = this.profile;
     if (!p || this.sessionId !== null || this.connecting || this.disposed) return;
     this.connecting = true;
-    this.events.info({ ssh: { phase: "connecting" }, exited: false });
+    this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null });
     const { cols, rows } = this.term;
     try {
-      const id = await sshOpen(p.id, cols, rows, password, savePassword, (e) => this.onEvent(e), () => this.events.info({ ssh: { phase: "authenticating" } }));
+      const { id, method } = await sshOpen(p.id, cols, rows, {
+        onEvent: (e) => this.onEvent(e),
+        onAuthenticating: () => this.events.info({ ssh: { phase: "authenticating" } }),
+        onPrompt: (id, prompt) => {
+          if (this.disposed) return void sshPromptAnswer(id, null);
+          this.promptId = id;
+          this.events.info({ ssh: { phase: "prompt", id, prompt } });
+        },
+      });
       if (!this.adopt(id)) return;
       this.lastSize = { cols, rows };
-      this.events.info({ ssh: null });
+      this.events.info({ ssh: null, login: method });
       if (this.events.isActive()) this.focus();
     } catch (e) {
-      if (!this.disposed) this.events.info({ ssh: failureState(e, password !== null) });
+      if (!this.disposed) this.events.info({ ssh: failureState(e) });
     } finally {
       this.connecting = false;
+      this.promptId = null;
     }
+  }
+
+  /** Answer the prompt shown in this Pane; `null` cancels the login. */
+  answerPrompt(id: number, answer: { values: string[]; save: boolean } | null) {
+    if (id !== this.promptId) return;
+    this.promptId = null;
+    if (answer) this.events.info({ ssh: { phase: "authenticating" } });
+    void sshPromptAnswer(id, answer);
   }
 
   private onEvent(e: SessionEvent) {
@@ -418,6 +440,7 @@ export class TermHost {
 
   dispose() {
     this.disposed = true;
+    if (this.promptId !== null) void sshPromptAnswer(this.promptId, null);
     cancelAnimationFrame(this.resizeFrame);
     if (this.ackTimer !== null) clearTimeout(this.ackTimer);
     if (this.sessionId !== null) void sessionClose(this.sessionId);

@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 
 use crate::flow::Flow;
 use crate::local::MAX_QUEUED_INPUT;
+use crate::profile::Login;
 use crate::session::{Event, Size, TerminalSession};
 use crate::{Error, Result};
 
@@ -62,10 +63,11 @@ pub enum Failure {
         fingerprint: String,
         known_fingerprint: String,
     },
-    #[error("a password is needed")]
-    NeedPassword,
-    #[error("the server refused the user name or password")]
-    AuthFailed,
+    /// Every login method was tried; `detail` says why each did not work.
+    #[error("no login method worked ({detail})")]
+    AuthFailed { detail: String },
+    #[error("cancelled")]
+    Cancelled,
     #[error("{reason}")]
     Unreachable { reason: String },
     #[error("{reason}")]
@@ -82,9 +84,21 @@ pub struct Target {
 pub struct Options {
     pub target: Target,
     pub known: Option<KnownHost>,
+    pub methods: Vec<Login>,
+    /// A password saved in the Vault, tried before asking.
     pub password: Option<Zeroizing<String>>,
+    pub key: Option<KeyMaterial>,
+    pub agent_socket: Option<std::path::PathBuf>,
+    pub prompter: Prompter,
     pub size: Size,
     pub flow: Arc<Flow>,
+}
+
+/// A logged-in Session, the method that worked, and what the user asked to save.
+pub struct Connected {
+    pub session: SshSession,
+    pub method: Login,
+    pub saves: Vec<Save>,
 }
 
 pub fn fingerprint(key: &PublicKey) -> String {
@@ -156,11 +170,15 @@ pub async fn connect(
     opts: Options,
     status: impl Fn(&str) + Send + 'static,
     on_event: impl FnMut(Event) + Send + 'static,
-) -> std::result::Result<SshSession, Failure> {
+) -> std::result::Result<Connected, Failure> {
     let Options {
         target,
         known,
+        methods,
         password,
+        key,
+        agent_socket,
+        prompter,
         size,
         flow,
     } = opts;
@@ -218,30 +236,28 @@ pub async fn connect(
         let _ = s.disconnect(Disconnect::ByApplication, "", "en").await;
     };
 
-    let Some(password) = password else {
-        bye(session).await;
-        return Err(Failure::NeedPassword);
-    };
     status("authenticating");
     let user = if target.user.is_empty() {
         local_user()
     } else {
         target.user.clone()
     };
-    let auth = session.authenticate_password(user, password.as_str()).await;
-    drop(password);
-    match auth {
-        Ok(r) if r.success() => {}
-        Ok(_) => {
+    let creds = Creds {
+        label: format!("{user}@{}", target.host),
+        user,
+        methods,
+        password,
+        key,
+        agent_socket,
+        prompter,
+    };
+    let (method, saves) = match auth::login(&mut session, creds).await {
+        Ok(r) => r,
+        Err(f) => {
             bye(session).await;
-            return Err(Failure::AuthFailed);
+            return Err(f);
         }
-        Err(e) => {
-            return Err(Failure::Unreachable {
-                reason: e.to_string(),
-            });
-        }
-    }
+    };
 
     let lost = |e: russh::Error| Failure::Unreachable {
         reason: format!("the server would not start a shell: {e}"),
@@ -324,12 +340,16 @@ pub async fn connect(
             reason: e.to_string(),
         })?;
 
-    Ok(SshSession {
-        cancel: Some(cancel),
-        tx: Some(tx),
-        queued,
-        flow,
-        closed: false,
+    Ok(Connected {
+        session: SshSession {
+            cancel: Some(cancel),
+            tx: Some(tx),
+            queued,
+            flow,
+            closed: false,
+        },
+        method,
+        saves,
     })
 }
 
@@ -387,6 +407,10 @@ impl Drop for SshSession {
         self.close();
     }
 }
+
+mod auth;
+use auth::Creds;
+pub use auth::{Answer, Field, KeyMaterial, Prompt, Prompter, Save, method_name};
 
 #[cfg(test)]
 pub(crate) mod fixture;

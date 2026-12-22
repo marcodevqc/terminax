@@ -8,7 +8,10 @@ export type Profile = {
   host: string;
   port: number;
   user: string;
-  login: Login;
+  /** Tried in this order; the first that works wins. */
+  logins: Login[];
+  /** Vault key id, for the "key" login. */
+  key: string | null;
   jump: string | null;
   folder: string;
   tags: string[];
@@ -25,7 +28,7 @@ export const LOGINS: [Login, string][] = [
 /** What the dialog edits: the port and tags as typed. */
 export type ProfileForm = Omit<Profile, "port" | "tags"> & { port: string; tags: string };
 
-export type FormErrors = Partial<Record<"name" | "host" | "port" | "user" | "folder" | "tags", string>>;
+export type FormErrors = Partial<Record<"name" | "host" | "port" | "user" | "folder" | "tags" | "logins" | "key", string>>;
 
 const control = /\p{Cc}/u;
 
@@ -44,8 +47,30 @@ export function validate(f: ProfileForm): FormErrors {
   if (control.test(f.name)) e.name = "The name contains an invisible control character.";
   if ([...f.folder.trim()].length > 100 || control.test(f.folder)) e.folder = "Keep the folder name under 100 characters.";
   const tags = parseTags(f.tags);
+  if (f.logins.length === 0) e.logins = "Choose at least one way to log in.";
+  else if (f.logins.includes("key") && !f.key) e.key = "Choose the key to log in with.";
   if (tags.length > 32 || tags.some((t) => [...t].length > 32 || control.test(t))) e.tags = "Up to 32 tags, each under 32 characters.";
   return e;
+}
+
+/** Every method once: the chosen ones first, in the order they are tried, then the rest. */
+export const loginRows = (chosen: Login[]): { login: Login; on: boolean }[] => [
+  ...chosen.map((login) => ({ login, on: true })),
+  ...LOGINS.filter(([l]) => !chosen.includes(l)).map(([login]) => ({ login, on: false })),
+];
+
+/** Turn a method on (it is tried last) or off. */
+export const toggleLogin = (chosen: Login[], l: Login): Login[] => (chosen.includes(l) ? chosen.filter((x) => x !== l) : [...chosen, l]);
+
+/** Move a chosen method one place earlier (-1) or later (+1). */
+export function moveLogin(chosen: Login[], l: Login, by: -1 | 1): Login[] {
+  const i = chosen.indexOf(l);
+  const j = i + by;
+  if (i < 0 || j < 0 || j >= chosen.length) return chosen;
+  const next = [...chosen];
+  next[i] = chosen[j]!;
+  next[j] = l;
+  return next;
 }
 
 export const parseTags = (s: string) => [...new Set(s.split(",").map((t) => t.trim()).filter(Boolean))];
@@ -71,7 +96,7 @@ export function fromForm(f: ProfileForm): Profile {
 export const newId = () => crypto.randomUUID();
 
 export function blank(folder = ""): ProfileForm {
-  return { id: newId(), name: "", host: "", port: "22", user: "", login: "password", jump: null, folder, tags: "", color: null };
+  return { id: newId(), name: "", host: "", port: "22", user: "", logins: ["password"], key: null, jump: null, folder, tags: "", color: null };
 }
 
 export function duplicate(p: Profile): Profile {

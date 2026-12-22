@@ -176,6 +176,7 @@ pub fn run() {
         .manage(Sessions::default())
         .manage(vault_cmd::VaultState::default())
         .manage(ssh_cmd::PendingKeys::default())
+        .manage(ssh_cmd::Prompts::default())
         .invoke_handler(tauri::generate_handler![
             session_open,
             session_write,
@@ -199,6 +200,12 @@ pub fn run() {
             vault_cmd::profile_delete,
             ssh_cmd::ssh_open,
             ssh_cmd::known_host_trust,
+            ssh_cmd::ssh_prompt_answer,
+            vault_cmd::keys_list,
+            vault_cmd::key_import,
+            vault_cmd::key_add_file,
+            vault_cmd::key_generate,
+            vault_cmd::key_delete,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Terminax");

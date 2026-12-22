@@ -6,9 +6,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
+use std::collections::BTreeMap;
 use tauri::{AppHandle, Manager, State};
 use terminax_core::Error;
 use terminax_core::profile::Profile;
+
+use terminax_core::keys::{self, KeyEntry};
+use terminax_core::ssh::KnownHost;
 use terminax_core::vault::{Store, Vault};
 use zeroize::Zeroizing;
 
@@ -234,58 +238,92 @@ pub fn vault_set_keychain(state: State<'_, VaultState>, enabled: bool) -> CmdRes
         .map_err(|e| format!("The system keychain refused the key: {e}"))
 }
 
-/// Change one field of the unlocked store and save. A failed save puts the field back, so
-/// memory never holds changes the file does not. Not for `secrets`: the snapshot would copy them.
-pub fn edit_field<T: Clone>(
+/// Changes to `secrets` during one [`edit_vault`], remembered so a failed save can undo them.
+pub struct Secrets<'a> {
+    map: &'a mut BTreeMap<String, String>,
+    /// Each key with the value it had before, in order.
+    undo: Vec<(String, Option<Zeroizing<String>>)>,
+}
+
+impl Secrets<'_> {
+    pub fn set(&mut self, key: String, value: &str) {
+        let before = self
+            .map
+            .insert(key.clone(), value.to_owned())
+            .map(Zeroizing::new);
+        self.undo.push((key, before));
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        if let Some(before) = self.map.remove(key) {
+            self.undo
+                .push((key.to_owned(), Some(Zeroizing::new(before))));
+        }
+    }
+}
+
+/// The parts of the store an edit may change.
+pub struct Edit<'a> {
+    pub profiles: &'a mut Vec<Profile>,
+    pub known_hosts: &'a mut Vec<KnownHost>,
+    pub keys: &'a mut Vec<KeyEntry>,
+    pub secrets: Secrets<'a>,
+}
+
+/// Change the unlocked store and save. If `f` fails or the save fails, everything `f` changed
+/// is put back, so memory never holds changes the file does not. Secrets are not copied: only
+/// the ones `f` touched are remembered, and wiped when no longer needed.
+pub fn edit_vault<R>(
     state: &VaultState,
-    field: fn(&mut Store) -> &mut T,
-    f: impl FnOnce(&mut T) -> CmdResult<()>,
-) -> CmdResult<()> {
+    f: impl FnOnce(&mut Edit) -> CmdResult<R>,
+) -> CmdResult<R> {
     let mut open = state.open.lock().unwrap();
     // Checked under the lock: the password change sets it before taking its copy of the store.
     if state.changing.load(Ordering::SeqCst) {
         return Err("The master password is being changed; try again in a moment".into());
     }
     let v = open.as_mut().ok_or("Unlock the Vault first")?;
-    let before = field(&mut v.store).clone();
-    f(field(&mut v.store))?;
-    if let Err(e) = v.save() {
-        *field(&mut v.store) = before;
-        return Err(e.to_string());
+    let before = (
+        v.store.profiles.clone(),
+        v.store.known_hosts.clone(),
+        v.store.keys.clone(),
+    );
+    let Store {
+        profiles,
+        known_hosts,
+        keys,
+        secrets,
+        ..
+    } = &mut v.store;
+    let mut e = Edit {
+        profiles,
+        known_hosts,
+        keys,
+        secrets: Secrets {
+            map: secrets,
+            undo: Vec::new(),
+        },
+    };
+    let result = f(&mut e);
+    let undo = e.secrets.undo;
+    let result = result.and_then(|r| v.save().map(|_| r).map_err(|e| e.to_string()));
+    if result.is_err() {
+        (v.store.profiles, v.store.known_hosts, v.store.keys) = before;
+        for (key, previous) in undo.into_iter().rev() {
+            // The value being replaced is wiped as it drops.
+            let _wiped = match previous {
+                Some(p) => v.store.secrets.insert(key, p.to_string()),
+                None => v.store.secrets.remove(&key),
+            }
+            .map(Zeroizing::new);
+        }
     }
-    Ok(())
+    result
 }
 
 /// Where a Profile's saved password is kept in `secrets`.
 pub fn password_key(profile: &str) -> String {
     format!("password:{profile}")
-}
-
-/// Like [`edit_field`] for Profiles; `f` returns the id of a Profile whose saved password must
-/// go in the same save (it was deleted, or now points at another host, port or user).
-fn edit_profiles(
-    state: &VaultState,
-    f: impl FnOnce(&mut Vec<Profile>) -> CmdResult<Option<String>>,
-) -> CmdResult<()> {
-    let mut open = state.open.lock().unwrap();
-    if state.changing.load(Ordering::SeqCst) {
-        return Err("The master password is being changed; try again in a moment".into());
-    }
-    let v = open.as_mut().ok_or("Unlock the Vault first")?;
-    let before = v.store.profiles.clone();
-    let forget = f(&mut v.store.profiles)?.map(|id| password_key(&id));
-    let dropped = forget
-        .as_ref()
-        .and_then(|k| v.store.secrets.remove(k))
-        .map(Zeroizing::new);
-    if let Err(e) = v.save() {
-        v.store.profiles = before;
-        if let (Some(k), Some(pw)) = (forget, dropped) {
-            v.store.secrets.insert(k, pw.to_string());
-        }
-        return Err(e.to_string());
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -303,39 +341,45 @@ pub fn profiles_list(state: State<'_, VaultState>) -> CmdResult<Vec<Profile>> {
 #[tauri::command]
 pub fn profile_save(state: State<'_, VaultState>, profile: Profile) -> CmdResult<()> {
     profile.validate().map_err(|e| e.to_string())?;
-    edit_profiles(&state, |all| {
+    edit_vault(&state, |e| {
         if let Some(j) = &profile.jump
-            && !all.iter().any(|p| &p.id == j)
+            && !e.profiles.iter().any(|p| &p.id == j)
         {
             return Err("The Jump Host Profile no longer exists".into());
         }
-        // A saved password belongs to one destination: never send it to a new one.
-        let mut forget = None;
-        match all.iter_mut().find(|p| p.id == profile.id) {
+        if let Some(k) = &profile.key
+            && !e.keys.iter().any(|x| &x.id == k)
+        {
+            return Err("That key is no longer in the Vault".into());
+        }
+        match e.profiles.iter_mut().find(|p| p.id == profile.id) {
             Some(p) => {
+                // A saved password belongs to one destination: never send it to a new one.
                 if (&p.host, p.port, &p.user) != (&profile.host, profile.port, &profile.user) {
-                    forget = Some(profile.id.clone());
+                    e.secrets.remove(&password_key(&profile.id));
                 }
                 *p = profile;
             }
-            None => all.push(profile),
+            None => e.profiles.push(profile),
         }
-        Ok(forget)
+        Ok(())
     })
 }
 
 /// Profiles that used it as their Jump Host connect directly afterwards.
 #[tauri::command]
 pub fn profile_delete(state: State<'_, VaultState>, id: String) -> CmdResult<()> {
-    edit_profiles(&state, |all| {
-        all.retain(|p| p.id != id);
-        for p in all
+    edit_vault(&state, |e| {
+        e.profiles.retain(|p| p.id != id);
+        for p in e
+            .profiles
             .iter_mut()
             .filter(|p| p.jump.as_deref() == Some(id.as_str()))
         {
             p.jump = None;
         }
-        Ok(Some(id))
+        e.secrets.remove(&password_key(&id));
+        Ok(())
     })
 }
 
@@ -345,29 +389,220 @@ pub fn save_secret(
     state: &VaultState,
     key: String,
     value: &str,
-    still_valid: impl FnOnce(&Store) -> bool,
+    still_valid: impl FnOnce(&Edit) -> bool,
 ) -> CmdResult<()> {
-    let mut open = state.open.lock().unwrap();
-    if state.changing.load(Ordering::SeqCst) {
-        return Err("The master password is being changed; try again in a moment".into());
-    }
-    let v = open.as_mut().ok_or("Unlock the Vault first")?;
-    if !still_valid(&v.store) {
-        return Err("The Profile changed meanwhile".into());
-    }
-    let old = v
-        .store
-        .secrets
-        .insert(key.clone(), value.to_owned())
-        .map(Zeroizing::new);
-    if let Err(e) = v.save() {
-        // Put the previous value back; the one just added is wiped as it drops.
-        let _undone = match old {
-            Some(o) => v.store.secrets.insert(key, o.to_string()),
-            None => v.store.secrets.remove(&key),
+    edit_vault(state, |e| {
+        if !still_valid(e) {
+            return Err("The Profile changed meanwhile".into());
         }
-        .map(Zeroizing::new);
-        return Err(e.to_string());
+        e.secrets.set(key, value);
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn keys_list(state: State<'_, VaultState>) -> CmdResult<Vec<KeyEntry>> {
+    let open = state.open.lock().unwrap();
+    Ok(open
+        .as_ref()
+        .ok_or("Unlock the Vault first")?
+        .store
+        .keys
+        .clone())
+}
+
+fn new_key_id() -> CmdResult<String> {
+    let mut b = [0u8; 12];
+    getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// Private keys are a few KiB; anything far larger is not one.
+const MAX_KEY_TEXT: usize = 64 * 1024;
+
+/// Keep a private key's text in the Vault.
+#[tauri::command]
+pub fn key_import(state: State<'_, VaultState>, name: String, text: String) -> CmdResult<KeyEntry> {
+    let text = Zeroizing::new(text);
+    if text.len() > MAX_KEY_TEXT {
+        return Err("That file is too large to be a private key".into());
     }
-    Ok(())
+    let entry = keys::describe(&new_key_id()?, &name, &text, None).map_err(|e| e.to_string())?;
+    add_key(&state, entry, Some(&text))
+}
+
+/// Remember where a key file is; it is read each time a Session needs it.
+#[tauri::command]
+pub fn key_add_file(
+    state: State<'_, VaultState>,
+    name: String,
+    path: String,
+) -> CmdResult<KeyEntry> {
+    let entry = keys::describe(&new_key_id()?, &name, &read_key_file(&path)?, Some(path))
+        .map_err(|e| e.to_string())?;
+    add_key(&state, entry, None)
+}
+
+pub fn read_key_file(path: &str) -> CmdResult<Zeroizing<String>> {
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() {
+        return Err("Use the full path to the key file".into());
+    }
+    let meta = std::fs::metadata(p).map_err(|e| format!("Cannot read {path}: {e}"))?;
+    if !meta.is_file() || meta.len() > MAX_KEY_TEXT as u64 {
+        return Err(format!("{path} is not a private key file"));
+    }
+    std::fs::read_to_string(p)
+        .map(Zeroizing::new)
+        .map_err(|e| format!("Cannot read {path}: {e}"))
+}
+
+/// A new Ed25519 key, kept in the Vault.
+#[tauri::command]
+pub fn key_generate(state: State<'_, VaultState>, name: String) -> CmdResult<KeyEntry> {
+    let text = keys::generate(name.trim()).map_err(|e| e.to_string())?;
+    let entry = keys::describe(&new_key_id()?, &name, &text, None).map_err(|e| e.to_string())?;
+    add_key(&state, entry, Some(&text))
+}
+
+fn add_key(state: &VaultState, entry: KeyEntry, text: Option<&str>) -> CmdResult<KeyEntry> {
+    edit_vault(state, |e| {
+        if e.keys.iter().any(|k| k.public == entry.public) {
+            return Err("This key is already in the Vault".into());
+        }
+        if let Some(t) = text {
+            e.secrets.set(keys::secret_name(&entry.id), t);
+        }
+        e.keys.push(entry.clone());
+        Ok(entry)
+    })
+}
+
+/// Profiles that used it no longer have a key; its saved passphrase goes too.
+#[tauri::command]
+pub fn key_delete(state: State<'_, VaultState>, id: String) -> CmdResult<()> {
+    delete_key(&state, &id)
+}
+
+fn delete_key(state: &VaultState, id: &str) -> CmdResult<()> {
+    edit_vault(state, |e| {
+        e.keys.retain(|k| k.id != id);
+        for p in e
+            .profiles
+            .iter_mut()
+            .filter(|p| p.key.as_deref() == Some(id))
+        {
+            p.key = None;
+        }
+        e.secrets.remove(&keys::secret_name(id));
+        e.secrets.remove(&keys::passphrase_name(id));
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use terminax_core::vault::KdfParams;
+
+    fn unlocked(name: &str) -> VaultState {
+        let dir = std::env::temp_dir().join(format!("terminax-cmd-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fast = KdfParams {
+            m_kib: 64,
+            t: 1,
+            p: 1,
+        };
+        let state = VaultState::default();
+        *state.open.lock().unwrap() =
+            Some(Vault::create_with(&dir.join("vault.bin"), "pw", fast).unwrap());
+        state
+    }
+
+    fn secrets(s: &VaultState) -> BTreeMap<String, String> {
+        s.open
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .store
+            .secrets
+            .clone()
+    }
+
+    #[test]
+    fn a_failed_edit_leaves_nothing_behind() {
+        let s = unlocked("undo");
+        edit_vault(&s, |e| {
+            e.secrets.set("a".into(), "1");
+            e.secrets.set("b".into(), "2");
+            Ok(())
+        })
+        .unwrap();
+        let r: CmdResult<()> = edit_vault(&s, |e| {
+            e.secrets.set("a".into(), "changed");
+            e.secrets.remove("b");
+            e.secrets.set("c".into(), "new");
+            e.known_hosts.push(KnownHost {
+                host: "h".into(),
+                port: 22,
+                key: "k".into(),
+            });
+            Err("refused".into())
+        });
+        assert!(r.is_err());
+        let want: BTreeMap<_, _> =
+            [("a".to_string(), "1".to_string()), ("b".into(), "2".into())].into();
+        assert_eq!(secrets(&s), want);
+        assert!(
+            s.open
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .store
+                .known_hosts
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn deleting_a_key_clears_it_everywhere() {
+        let s = unlocked("keydel");
+        let text = keys::generate("t").unwrap();
+        let entry = keys::describe("k1", "t", &text, None).unwrap();
+        add_key(&s, entry, Some(&text)).unwrap();
+        edit_vault(&s, |e| {
+            e.secrets.set(keys::passphrase_name("k1"), "pp");
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            add_key(
+                &s,
+                keys::describe("k2", "dup", &text, None).unwrap(),
+                Some(&text)
+            )
+            .is_err(),
+            "same key twice"
+        );
+        let mut p = terminax_core::profile::Profile {
+            key: Some("k1".into()),
+            ..serde_json::from_value(serde_json::json!({"id":"p1","name":"n","host":"h","port":22,"user":"u","logins":["key"]})).unwrap()
+        };
+        edit_vault(&s, |e| {
+            e.profiles.push(p.clone());
+            Ok(())
+        })
+        .unwrap();
+        delete_key(&s, "k1").unwrap();
+        p.key = None;
+        let open = s.open.lock().unwrap();
+        let store = &open.as_ref().unwrap().store;
+        assert!(store.keys.is_empty() && store.secrets.is_empty());
+        assert_eq!(store.profiles[0].key, None);
+        drop(open);
+        assert!(secrets(&s).is_empty());
+    }
 }

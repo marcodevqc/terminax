@@ -83,6 +83,7 @@ pub struct Store {
     pub secrets: BTreeMap<String, String>,
     pub profiles: Vec<crate::profile::Profile>,
     pub known_hosts: Vec<crate::ssh::KnownHost>,
+    pub keys: Vec<crate::keys::KeyEntry>,
     pub history: Vec<String>,
 }
 

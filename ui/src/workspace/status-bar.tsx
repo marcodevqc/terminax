@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { homeDir } from "@tauri-apps/api/path";
 import { inTauri } from "@/lib/ipc";
+import { LOGINS } from "@/profiles/model";
 import { activeTheme, useStore } from "@/store";
 import { prettyPath } from "@/terminal/shell-integration";
 
@@ -56,6 +57,7 @@ export function StatusBar() {
         ) : (
           <span className={profile ? "truncate font-mono" : undefined}>{profile ? `${profile.user ? `${profile.user}@` : ""}${profile.host}:${profile.port}` : "Local shell"}</span>
         )}
+        {info?.login && !info.exited && <span title="How this Session logged in">{LOGINS.find(([l]) => l === info.login)?.[1].toLowerCase()}</span>}
         {info?.exited && <span className="text-foreground">ended{info.exitCode !== null && info.exitCode !== undefined ? `, code ${info.exitCode}` : ""}</span>}
       </div>
       {saveError && (

@@ -1,11 +1,16 @@
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
-use super::fixture::{self, Fixture, PASSWORD, USER};
+use super::fixture::{self, CODE, Fixture, PASSWORD, USER};
 use super::*;
+
+const ED25519: &str = include_str!("testkeys/ed25519");
+const ECDSA: &str = include_str!("testkeys/ecdsa");
+const RSA: &str = include_str!("testkeys/rsa");
+const ENCRYPTED: &str = include_str!("testkeys/encrypted");
 
 fn known(f: &Fixture) -> KnownHost {
     KnownHost {
@@ -15,11 +20,56 @@ fn known(f: &Fixture) -> KnownHost {
     }
 }
 
-fn open(
-    f: &Fixture,
+/// One connection attempt: what the Profile and Vault provide, and the user's scripted answers
+/// (`None` cancels). Every prompt shown is recorded.
+struct Try {
     known: Option<KnownHost>,
-    password: Option<&str>,
-) -> (std::result::Result<SshSession, Failure>, Receiver<Event>) {
+    methods: Vec<Login>,
+    password: Option<&'static str>,
+    key: Option<(&'static str, Option<&'static str>)>,
+    agent: Option<std::path::PathBuf>,
+    answers: Vec<Option<(Vec<&'static str>, bool)>>,
+}
+
+impl Try {
+    fn new(f: &Fixture, methods: &[Login]) -> Self {
+        Try {
+            known: Some(known(f)),
+            methods: methods.to_vec(),
+            password: None,
+            key: None,
+            agent: None,
+            answers: Vec::new(),
+        }
+    }
+}
+
+struct Outcome {
+    result: std::result::Result<Connected, Failure>,
+    prompts: Vec<Prompt>,
+    events: Receiver<Event>,
+}
+
+fn run(f: &Fixture, t: Try) -> Outcome {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let answers = Arc::new(Mutex::new(t.answers.into_iter()));
+    let log = asked.clone();
+    let prompter: Prompter = Arc::new(move |p| {
+        log.lock().unwrap().push(p);
+        let a = answers
+            .lock()
+            .unwrap()
+            .next()
+            .flatten()
+            .map(|(v, save)| Answer {
+                values: v
+                    .into_iter()
+                    .map(|s| Zeroizing::new(s.to_owned()))
+                    .collect(),
+                save,
+            });
+        Box::pin(async move { a })
+    });
     let (tx, rx) = mpsc::channel();
     let opts = Options {
         target: Target {
@@ -27,22 +77,30 @@ fn open(
             port: f.addr.port(),
             user: USER.into(),
         },
-        known,
-        password: password.map(|p| Zeroizing::new(p.to_owned())),
+        known: t.known,
+        methods: t.methods,
+        password: t.password.map(|p| Zeroizing::new(p.into())),
+        key: t.key.map(|(text, pass)| KeyMaterial {
+            id: "k1".into(),
+            name: "test key".into(),
+            text: Zeroizing::new(text.into()),
+            passphrase: pass.map(|p| Zeroizing::new(p.into())),
+        }),
+        agent_socket: t.agent,
+        prompter,
         size: Size {
             cols: 100,
             rows: 30,
         },
         flow: Arc::new(Flow::default()),
     };
-    let r = RUNTIME.block_on(connect(
-        opts,
-        |_| {},
-        move |e| {
-            let _ = tx.send(e);
-        },
-    ));
-    (r, rx)
+    let result = RUNTIME.block_on(connect(opts, |_| {}, move |e| drop(tx.send(e))));
+    let prompts = asked.lock().unwrap().clone();
+    Outcome {
+        result,
+        prompts,
+        events: rx,
+    }
 }
 
 /// Collect output until `want` shows up (or time runs out); also returns an Exit if one came.
@@ -62,13 +120,24 @@ fn read_until(rx: &Receiver<Event>, want: &str) -> (String, Option<Option<u32>>)
     (out, None)
 }
 
+fn connected(o: Outcome) -> (Connected, Receiver<Event>) {
+    match o.result {
+        Ok(c) => (c, o.events),
+        Err(e) => panic!("expected a Session, got {e:?}"),
+    }
+}
+
 #[test]
-fn password_login_echo_and_pty() {
+fn saved_password_logs_in_with_echo_and_pty() {
     let f = fixture::start(1);
-    let (s, rx) = open(&f, Some(known(&f)), Some(PASSWORD));
-    let mut s = s.expect("connects");
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.password = Some(PASSWORD);
+    let o = run(&f, t);
+    assert!(o.prompts.is_empty(), "a saved password needs no prompt");
+    let (mut c, rx) = connected(o);
+    assert_eq!(c.method, Login::Password);
     assert!(read_until(&rx, "ready").0.contains("ready"));
-    s.write(b"hello").unwrap();
+    c.session.write(b"hello").unwrap();
     assert!(read_until(&rx, "hello").0.contains("hello"));
     assert_eq!(*f.seen.term.lock().unwrap(), "xterm-256color");
     assert_eq!(f.seen.sizes.lock().unwrap()[0], (100, 30));
@@ -77,14 +146,16 @@ fn password_login_echo_and_pty() {
 #[test]
 fn resize_reaches_the_server() {
     let f = fixture::start(2);
-    let (s, rx) = open(&f, Some(known(&f)), Some(PASSWORD));
-    let mut s = s.unwrap();
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.password = Some(PASSWORD);
+    let (mut c, rx) = connected(run(&f, t));
     read_until(&rx, "ready");
-    s.resize(Size {
-        cols: 132,
-        rows: 43,
-    })
-    .unwrap();
+    c.session
+        .resize(Size {
+            cols: 132,
+            rows: 43,
+        })
+        .unwrap();
     let end = Instant::now() + Duration::from_secs(5);
     while f.seen.sizes.lock().unwrap().len() < 2 && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
@@ -95,29 +166,226 @@ fn resize_reaches_the_server() {
 #[test]
 fn remote_exit_code_is_reported() {
     let f = fixture::start(3);
-    let (s, rx) = open(&f, Some(known(&f)), Some(PASSWORD));
-    let mut s = s.unwrap();
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.password = Some(PASSWORD);
+    let (mut c, rx) = connected(run(&f, t));
     read_until(&rx, "ready");
-    s.write(b"exit 7").unwrap();
+    c.session.write(b"exit 7").unwrap();
     assert_eq!(read_until(&rx, "").1, Some(Some(7)));
 }
 
 #[test]
-fn wrong_password_fails_without_leaking_it() {
+fn refused_password_asks_again_and_offers_to_save() {
     let f = fixture::start(4);
     let secret = "hunter2-do-not-print";
-    let (s, _) = open(&f, Some(known(&f)), Some(secret));
-    let err = s.err().expect("refused");
-    assert_eq!(err, Failure::AuthFailed);
-    let shown = format!("{err} {err:?} {}", serde_json::to_string(&err).unwrap());
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.password = Some(secret);
+    t.answers = vec![Some((vec![PASSWORD], true))];
+    let o = run(&f, t);
+    assert_eq!(o.prompts.len(), 1);
+    assert_eq!(
+        o.prompts[0].error.as_deref(),
+        Some("The saved password was refused.")
+    );
+    assert!(o.prompts[0].offer_save && !o.prompts[0].fields[0].echo);
+    let (c, _) = connected(o);
+    assert!(matches!(&c.saves[..], [Save::Password(p)] if p.as_str() == PASSWORD));
+}
+
+#[test]
+fn cancelling_a_prompt_stops_without_leaking_the_password() {
+    let f = fixture::start(5);
+    let secret = "hunter2-do-not-print";
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.password = Some(secret);
+    t.answers = vec![None];
+    let o = run(&f, t);
+    let err = o.result.err().expect("cancelled");
+    assert_eq!(err, Failure::Cancelled);
+    let shown = format!(
+        "{err} {err:?} {} {:?}",
+        serde_json::to_string(&err).unwrap(),
+        o.prompts
+    );
     assert!(!shown.contains(secret), "password leaked: {shown}");
 }
 
 #[test]
+fn every_key_type_logs_in() {
+    for (i, text) in [ED25519, ECDSA, RSA].into_iter().enumerate() {
+        let f = fixture::start(10 + i as u8);
+        let mut t = Try::new(&f, &[Login::Key]);
+        t.key = Some((text, None));
+        let o = run(&f, t);
+        assert!(o.prompts.is_empty());
+        let (c, _) = connected(o);
+        assert_eq!(c.method, Login::Key);
+        assert_eq!(*f.seen.accepted.lock().unwrap(), ["publickey"], "key #{i}");
+    }
+}
+
+#[test]
+fn encrypted_key_asks_until_the_passphrase_is_right() {
+    let f = fixture::start(13);
+    let mut t = Try::new(&f, &[Login::Key]);
+    t.key = Some((ENCRYPTED, None));
+    t.answers = vec![
+        Some((vec!["wrong"], false)),
+        Some((vec!["correct horse"], true)),
+    ];
+    let o = run(&f, t);
+    assert_eq!(o.prompts.len(), 2);
+    assert_eq!(o.prompts[0].error, None);
+    assert_eq!(o.prompts[1].error.as_deref(), Some("Wrong passphrase."));
+    assert_eq!(
+        f.seen.auths(),
+        1,
+        "a wrong passphrase is caught locally, not sent"
+    );
+    let (c, _) = connected(o);
+    assert!(
+        matches!(&c.saves[..], [Save::Passphrase { key_id, value }] if key_id == "k1" && value.as_str() == "correct horse")
+    );
+}
+
+#[test]
+fn saved_passphrase_needs_no_prompt() {
+    let f = fixture::start(14);
+    let mut t = Try::new(&f, &[Login::Key]);
+    t.key = Some((ENCRYPTED, Some("correct horse")));
+    let o = run(&f, t);
+    assert!(o.prompts.is_empty());
+    assert!(connected(o).0.saves.is_empty());
+}
+
+#[test]
+fn wrong_passphrases_move_on_to_the_next_method() {
+    let f = fixture::start(15);
+    let mut t = Try::new(&f, &[Login::Key, Login::Password]);
+    t.key = Some((ENCRYPTED, None));
+    t.password = Some(PASSWORD);
+    t.answers = vec![
+        Some((vec!["a"], false)),
+        Some((vec!["b"], false)),
+        Some((vec!["c"], false)),
+    ];
+    let (c, _) = connected(run(&f, t));
+    assert_eq!(c.method, Login::Password);
+}
+
+#[test]
+fn methods_are_tried_in_order_and_the_winner_is_reported() {
+    let f = fixture::start(16);
+    let mut t = Try::new(&f, &[Login::Agent, Login::Key, Login::Password]);
+    t.agent = Some(std::env::temp_dir().join("terminax-no-such-agent.sock"));
+    t.password = Some(PASSWORD);
+    let (c, _) = connected(run(&f, t));
+    assert_eq!(c.method, Login::Password);
+}
+
+#[test]
+fn all_methods_failing_says_why_for_each() {
+    let f = fixture::start(17);
+    let mut t = Try::new(&f, &[Login::Agent, Login::Key]);
+    t.agent = Some(std::env::temp_dir().join("terminax-no-such-agent.sock"));
+    match run(&f, t).result.err() {
+        Some(Failure::AuthFailed { detail }) => {
+            assert!(
+                detail.contains("SSH agent: no agent is running"),
+                "{detail}"
+            );
+            assert!(detail.contains("private key: no key chosen"), "{detail}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn keyboard_interactive_two_prompts() {
+    let f = fixture::start(18);
+    let mut t = Try::new(&f, &[Login::KeyboardInteractive]);
+    t.answers = vec![Some((vec![PASSWORD], false)), Some((vec![CODE], false))];
+    let o = run(&f, t);
+    let fields: Vec<_> = o
+        .prompts
+        .iter()
+        .map(|p| (p.fields[0].label.as_str(), p.fields[0].echo))
+        .collect();
+    assert_eq!(
+        fields,
+        [("Password: ", false), ("Verification code: ", true)]
+    );
+    assert!(
+        o.prompts
+            .iter()
+            .all(|p| !p.offer_save && p.title == "Two-step login")
+    );
+    let (c, _) = connected(o);
+    assert_eq!(c.method, Login::KeyboardInteractive);
+}
+
+#[test]
+fn keyboard_interactive_wrong_code_is_refused() {
+    let f = fixture::start(19);
+    let mut t = Try::new(&f, &[Login::KeyboardInteractive]);
+    t.answers = vec![Some((vec![PASSWORD], false)), Some((vec!["000000"], false))];
+    assert!(matches!(
+        run(&f, t).result.err(),
+        Some(Failure::AuthFailed { .. })
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_login() {
+    use futures::StreamExt;
+    use russh::keys::agent::client::AgentClient;
+    use russh::keys::agent::server::{Agent, serve};
+
+    #[derive(Clone)]
+    struct TestAgent;
+    impl Agent for TestAgent {}
+
+    let dir = std::env::temp_dir().join(format!("terminax-agent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("agent.sock");
+    let listener = RUNTIME
+        .block_on(async { tokio::net::UnixListener::bind(&sock) })
+        .unwrap();
+    let incoming = futures::stream::unfold(listener, |l| async move {
+        Some((l.accept().await.map(|(s, _)| s), l))
+    })
+    .boxed();
+    RUNTIME.spawn(serve(incoming, TestAgent));
+    RUNTIME.block_on(async {
+        let mut a = AgentClient::connect_uds(&sock).await.unwrap();
+        let key = russh::keys::PrivateKey::from_openssh(ED25519.trim()).unwrap();
+        a.add_identity(&key, &[]).await.unwrap();
+    });
+
+    let f = fixture::start(20);
+    let mut t = Try::new(&f, &[Login::Agent]);
+    t.agent = Some(sock);
+    let o = run(&f, t);
+    assert!(o.prompts.is_empty());
+    let (c, _) = connected(o);
+    assert_eq!(c.method, Login::Agent);
+    assert_eq!(*f.seen.accepted.lock().unwrap(), ["publickey"]);
+}
+
+#[test]
 fn unknown_host_is_reported_before_any_credential() {
-    let f = fixture::start(5);
-    let (s, _) = open(&f, None, Some(PASSWORD));
-    match s.err().expect("not trusted") {
+    let f = fixture::start(21);
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.known = None;
+    t.password = Some(PASSWORD);
+    let o = run(&f, t);
+    assert!(
+        o.prompts.is_empty(),
+        "nothing is asked of an unverified host"
+    );
+    match o.result.err().expect("not trusted") {
         Failure::UnknownHost {
             key_type,
             fingerprint: fp,
@@ -139,14 +407,15 @@ fn unknown_host_is_reported_before_any_credential() {
 
 #[test]
 fn changed_host_key_is_a_hard_failure() {
-    let f = fixture::start(6);
-    let impostor = fixture::start(7);
-    let stale = KnownHost {
+    let f = fixture::start(22);
+    let impostor = fixture::start(23);
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.known = Some(KnownHost {
         port: f.addr.port(),
         ..known(&impostor)
-    };
-    let (s, _) = open(&f, Some(stale), Some(PASSWORD));
-    match s.err().expect("blocked") {
+    });
+    t.password = Some(PASSWORD);
+    match run(&f, t).result.err().expect("blocked") {
         Failure::ChangedHost {
             fingerprint: fp,
             known_fingerprint,
@@ -161,34 +430,39 @@ fn changed_host_key_is_a_hard_failure() {
 }
 
 #[test]
-fn no_password_asks_for_one_after_the_host_check() {
-    let f = fixture::start(8);
-    let (s, _) = open(&f, Some(known(&f)), None);
-    assert_eq!(s.err(), Some(Failure::NeedPassword));
-    assert_eq!(f.seen.auths(), 0);
-}
-
-#[test]
 fn closed_port_is_unreachable() {
+    let f = fixture::start(24);
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    let (tx, _rx) = mpsc::channel();
-    let opts = Options {
-        target: Target {
-            host: "127.0.0.1".into(),
-            port,
-            user: USER.into(),
-        },
-        known: None,
-        password: None,
-        size: Size { cols: 80, rows: 24 },
-        flow: Arc::new(Flow::default()),
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.known = None;
+    let fake = Fixture {
+        addr: ([127, 0, 0, 1], port).into(),
+        key: f.key.clone(),
+        seen: f.seen.clone(),
     };
-    let r = RUNTIME.block_on(connect(opts, |_| {}, move |e| drop(tx.send(e))));
-    assert!(matches!(r.err(), Some(Failure::Unreachable { .. })));
+    assert!(matches!(
+        run(&fake, t).result.err(),
+        Some(Failure::Unreachable { .. })
+    ));
+}
+
+#[test]
+fn close_hangs_up_and_ends_the_reader() {
+    let f = fixture::start(25);
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.password = Some(PASSWORD);
+    let (mut c, rx) = connected(run(&f, t));
+    read_until(&rx, "ready");
+    c.session.close();
+    assert!(c.session.write(b"late").is_err());
+    assert!(
+        read_until(&rx, "").1.is_some(),
+        "the connection must end after close"
+    );
 }
 
 /// Against a real OpenSSH server: `TERMINAX_SSH_SMOKE=host:port:user:password cargo test -- --ignored`.
@@ -203,6 +477,7 @@ fn real_openssh_smoke() {
     let port: u16 = port.parse().unwrap();
     let go = |known: Option<KnownHost>| {
         let (tx, rx) = mpsc::channel();
+        let prompter: Prompter = Arc::new(|_| Box::pin(async { None }));
         let opts = Options {
             target: Target {
                 host: host.into(),
@@ -210,7 +485,11 @@ fn real_openssh_smoke() {
                 user: user.into(),
             },
             known,
+            methods: vec![Login::Password],
             password: Some(Zeroizing::new(pw.into())),
+            key: None,
+            agent_socket: None,
+            prompter,
             size: Size { cols: 90, rows: 25 },
             flow: Arc::new(Flow::default()),
         };
@@ -222,28 +501,14 @@ fn real_openssh_smoke() {
     let Err(Failure::UnknownHost { key, .. }) = go(None).0 else {
         panic!("first contact must ask for trust")
     };
-    let (s, rx) = go(Some(KnownHost {
+    let (c, rx) = go(Some(KnownHost {
         host: host.into(),
         port,
         key,
     }));
-    let mut s = s.expect("logs in");
+    let mut s = c.expect("logs in").session;
     s.write(b"echo T=$TERM C=$COLUMNS; exit 3\n").unwrap();
     let (out, exit) = read_until(&rx, "");
     assert!(out.contains("T=xterm-256color C=90"), "{out}");
     assert_eq!(exit, Some(Some(3)));
-}
-
-#[test]
-fn close_hangs_up_and_ends_the_reader() {
-    let f = fixture::start(9);
-    let (s, rx) = open(&f, Some(known(&f)), Some(PASSWORD));
-    let mut s = s.unwrap();
-    read_until(&rx, "ready");
-    s.close();
-    assert!(s.write(b"late").is_err());
-    assert!(
-        read_until(&rx, "").1.is_some(),
-        "the connection must end after close"
-    );
 }

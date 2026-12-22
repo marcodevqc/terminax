@@ -16,10 +16,26 @@ use super::RUNTIME;
 
 pub const USER: &str = "alice";
 pub const PASSWORD: &str = "s3cret-pw";
+pub const CODE: &str = "424242";
+
+/// Public keys the server accepts for `alice`.
+pub fn authorized() -> Vec<PublicKey> {
+    [
+        include_str!("testkeys/ed25519.pub"),
+        include_str!("testkeys/ecdsa.pub"),
+        include_str!("testkeys/rsa.pub"),
+        include_str!("testkeys/encrypted.pub"),
+    ]
+    .iter()
+    .map(|l| PublicKey::from_openssh(l.trim()).unwrap())
+    .collect()
+}
 
 #[derive(Clone, Default)]
 pub struct Seen {
     pub auth_attempts: Arc<AtomicUsize>,
+    /// Methods that logged in, e.g. "publickey".
+    pub accepted: Arc<Mutex<Vec<&'static str>>>,
     /// The PTY size requested, then each resize.
     pub sizes: Arc<Mutex<Vec<(u32, u32)>>>,
     pub term: Arc<Mutex<String>>,
@@ -50,7 +66,10 @@ pub fn start(seed: u8) -> Fixture {
     let seen = Seen::default();
     let listener = RUNTIME.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut srv = Srv { seen: seen.clone() };
+    let mut srv = Srv {
+        seen: seen.clone(),
+        ki_step: 0,
+    };
     RUNTIME.spawn(async move {
         let _ = srv.run_on_socket(config, &listener).await;
     });
@@ -64,6 +83,8 @@ pub fn start(seed: u8) -> Fixture {
 #[derive(Clone)]
 struct Srv {
     seen: Seen,
+    /// Keyboard-interactive: 0 nothing asked, 1 password asked, 2 code asked.
+    ki_step: u8,
 }
 
 impl server::Server for Srv {
@@ -79,10 +100,60 @@ impl server::Handler for Srv {
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.seen.auth_attempts.fetch_add(1, Ordering::SeqCst);
         Ok(if user == USER && password == PASSWORD {
+            self.seen.accepted.lock().unwrap().push("password");
             Auth::Accept
         } else {
             Auth::reject()
         })
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: server::VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        self.seen.auth_attempts.fetch_add(1, Ordering::SeqCst);
+        let ok = user == USER
+            && authorized()
+                .iter()
+                .any(|k| k.key_data() == key.public_key.key_data());
+        if ok {
+            self.seen.accepted.lock().unwrap().push("publickey");
+        }
+        Ok(if ok { Auth::Accept } else { Auth::reject() })
+    }
+
+    /// Two screens: the password (masked), then a one-time code (shown).
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        user: &str,
+        _: &str,
+        response: Option<server::Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        self.seen.auth_attempts.fetch_add(1, Ordering::SeqCst);
+        let answer = response
+            .and_then(|mut r| r.next())
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
+        let ask = |prompt: &'static str, echo: bool| Auth::Partial {
+            name: "Two-step login".into(),
+            instructions: "".into(),
+            prompts: vec![(prompt.into(), echo)].into(),
+        };
+        let next = match (self.ki_step, answer.as_deref()) {
+            (0, _) if user == USER => (1, ask("Password: ", false)),
+            (1, Some(PASSWORD)) => (2, ask("Verification code: ", true)),
+            (2, Some(CODE)) => {
+                self.seen
+                    .accepted
+                    .lock()
+                    .unwrap()
+                    .push("keyboard-interactive");
+                (0, Auth::Accept)
+            }
+            _ => (0, Auth::reject()),
+        };
+        self.ki_step = next.0;
+        Ok(next.1)
     }
 
     async fn channel_open_session(

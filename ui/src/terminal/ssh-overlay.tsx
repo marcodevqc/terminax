@@ -28,54 +28,72 @@ function Fingerprint({ label, value }: { label: string; value: string }) {
   );
 }
 
-function PasswordPrompt({ paneId, profile, error, active }: { paneId: string; profile: Profile; error?: string; active: boolean }) {
+function PromptForm({ paneId, profile, s, active }: { paneId: string; profile: Profile; s: Extract<SshState, { phase: "prompt" }>; active: boolean }) {
   const id = useId();
-  const [pw, setPw] = useState("");
+  const { prompt } = s;
+  const [values, setValues] = useState(() => prompt.fields.map(() => ""));
   const [save, setSave] = useState(false);
   const ref = useRef<HTMLInputElement>(null);
   // Only the Pane being worked in takes focus: typing meant for another Pane must never land here.
   useEffect(() => {
     if (active) ref.current?.focus();
-  }, [error, active]);
+  }, [active]);
+  // Passwords and passphrases are never empty; a server's own questions may accept an empty answer.
+  const ready = !prompt.offerSave || values.every(Boolean);
+  const answer = (a: { values: string[]; save: boolean } | null) => getHost(paneId)?.answerPrompt(s.id, a);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (pw) void getHost(paneId)?.connectSsh(pw, save);
+    if (ready) answer({ values, save: prompt.offerSave && save });
   };
+  const errId = `${id}-err`;
   return (
-    <Card label="Password">
-      <form onSubmit={submit} className="grid gap-[var(--space-md)]">
-        <div className="grid gap-[var(--space-3xs)]">
-          <label htmlFor={id} className="text-foreground">
-            Password for <span className="font-mono">{address(profile)}</span>
-          </label>
-          <Input
-            ref={ref}
-            id={id}
-            type="password"
-            value={pw}
-            onChange={(e) => setPw(e.target.value)}
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? `${id}-err` : undefined}
-            onKeyDown={(e) => e.key === "Escape" && cancel(paneId)}
-            className="h-10 font-mono"
-          />
-          {error && (
-            <p id={`${id}-err`} role="alert" className="text-[var(--color-error)]">
-              {error}
+    <Card label={prompt.title}>
+      <form onSubmit={submit} onKeyDown={(e) => e.key === "Escape" && answer(null)} className="grid gap-[var(--space-md)]">
+        <div className="grid gap-[var(--space-2xs)]">
+          <h2 className="font-semibold text-foreground">{prompt.title}</h2>
+          {/* offerSave marks Terminax's own questions; everything else is text the server chose. */}
+          {!prompt.offerSave && (
+            <p className="text-muted-foreground">
+              Asked by the server at <span className="font-mono">{address(profile)}</span>
             </p>
           )}
+          {prompt.instructions && <p className="whitespace-pre-wrap text-[var(--color-ink-2)]">{prompt.instructions}</p>}
         </div>
-        <label className="flex items-center gap-[var(--space-xs)] text-[var(--color-ink-2)]">
-          <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} className="size-4 accent-[var(--color-accent)]" />
-          Save in the Vault
-        </label>
+        {prompt.fields.map((f, i) => (
+          <div key={i} className="grid gap-[var(--space-3xs)]">
+            <label htmlFor={`${id}-${i}`} className="text-foreground">
+              {f.label.trim().replace(/:$/, "")}
+            </label>
+            <Input
+              ref={i === 0 ? ref : undefined}
+              id={`${id}-${i}`}
+              type={f.echo ? "text" : "password"}
+              value={values[i]}
+              onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))}
+              autoComplete={f.echo ? "one-time-code" : "off"}
+              spellCheck={false}
+              aria-invalid={prompt.error ? true : undefined}
+              aria-describedby={prompt.error ? errId : undefined}
+              className="h-10 font-mono"
+            />
+          </div>
+        ))}
+        {prompt.error && (
+          <p id={errId} role="alert" className="text-[var(--color-error)]">
+            {prompt.error}
+          </p>
+        )}
+        {prompt.offerSave && (
+          <label className="flex items-center gap-[var(--space-xs)] text-[var(--color-ink-2)]">
+            <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} className="size-4 accent-[var(--color-accent)]" />
+            Save in the Vault
+          </label>
+        )}
         <div className="flex gap-[var(--space-xs)]">
-          <Button type="submit" disabled={!pw}>
-            Connect
+          <Button type="submit" disabled={!ready}>
+            Continue
           </Button>
-          <Button type="button" variant="outline" onClick={() => cancel(paneId)}>
+          <Button type="button" variant="outline" onClick={() => answer(null)}>
             Cancel
           </Button>
         </div>
@@ -167,8 +185,8 @@ export function SshOverlay({ paneId, profile, state, active }: { paneId: string;
           </p>
         </div>
       );
-    case "password":
-      return <PasswordPrompt key={state.error ?? ""} paneId={paneId} profile={profile} error={state.error} active={active} />;
+    case "prompt":
+      return <PromptForm key={state.id} paneId={paneId} profile={profile} s={state} active={active} />;
     case "unknown-host":
       return <TrustPrompt paneId={paneId} profile={profile} s={state} active={active} />;
     case "changed-host":

@@ -1,10 +1,12 @@
-import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { keysList, type KeyEntry } from "@/lib/ipc";
 import { useStore } from "@/store";
-import { allFolders, fromForm, LOGINS, validate, type FormErrors, type Login, type Profile, type ProfileForm } from "./model";
+import { allFolders, fromForm, loginRows, LOGINS, moveLogin, toggleLogin, validate, type FormErrors, type Profile, type ProfileForm } from "./model";
 
 export const SWATCHES = ["#e06c75", "#d19a66", "#e5c07b", "#98c379", "#56b6c2", "#61afef", "#c678dd", "#abb2bf"];
 
@@ -46,6 +48,10 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const [keys, setKeys] = useState<KeyEntry[]>([]);
+  useEffect(() => {
+    keysList().then(setKeys, () => setKeys([]));
+  }, []);
 
   const set = <K extends keyof ProfileForm>(k: K, v: ProfileForm[K]) => {
     const next = { ...f, [k]: v };
@@ -76,7 +82,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
   };
 
   const jumps = profiles.filter((p) => p.id !== f.id);
-  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, login: `${id}-login`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags` };
+  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags` };
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -100,21 +106,62 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
             <Field id={ids.user} label="User" error={errors.user}>
               <Input id={ids.user} value={f.user} onChange={(e) => set("user", e.target.value)} placeholder="Your local user name" spellCheck={false} autoComplete="off" className="font-mono" {...described(ids.user, errors.user)} />
             </Field>
-            <Field id={ids.login} label="Login">
-              <Select value={f.login} onValueChange={(v) => set("login", v as Login)}>
-                <SelectTrigger id={ids.login} className="w-full">
+            <Field id={ids.key} label="Key" error={errors.key} hint={keys.length ? undefined : "Add keys in the Vault tab."}>
+              <Select value={f.key ?? "__none"} onValueChange={(v) => set("key", v === "__none" ? null : v)}>
+                <SelectTrigger id={ids.key} className="w-full" {...described(ids.key, errors.key, !keys.length)}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {LOGINS.map(([v, label]) => (
-                    <SelectItem key={v} value={v}>
-                      {label}
+                  <SelectItem value="__none">None</SelectItem>
+                  {keys.map((k) => (
+                    <SelectItem key={k.id} value={k.id}>
+                      {k.name}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </Field>
           </div>
+
+          <fieldset className="grid gap-[var(--space-3xs)]" aria-describedby={errors.logins ? `${ids.logins}-err` : `${ids.logins}-hint`}>
+            <legend className="mb-[var(--space-3xs)] text-foreground">Log in with</legend>
+            <ol className="m-0 grid list-none rounded-[var(--radius-sm)] border border-border p-0">
+              {loginRows(f.logins).map(({ login, on }, i) => {
+                const label = LOGINS.find(([l]) => l === login)![1];
+                const pos = f.logins.indexOf(login);
+                return (
+                  <li key={login} className="flex items-center gap-[var(--space-xs)] border-border px-[var(--space-sm)] py-[var(--space-3xs)] not-first:border-t">
+                    <label className="flex flex-1 items-center gap-[var(--space-xs)]">
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={() => set("logins", toggleLogin(f.logins, login))}
+                        aria-invalid={errors.logins && i === 0 ? true : undefined}
+                        className="size-4 accent-[var(--color-accent)]"
+                      />
+                      <span className={on ? "text-foreground" : "text-muted-foreground"}>{label}</span>
+                    </label>
+                    {on && <span className="font-mono text-muted-foreground tabular-nums">{pos + 1}</span>}
+                    <Button type="button" variant="ghost" size="icon-sm" aria-label={`Try ${label} earlier`} disabled={!on || pos === 0} className={on ? undefined : "invisible"} onClick={() => set("logins", moveLogin(f.logins, login, -1))}>
+                      <ChevronUp aria-hidden />
+                    </Button>
+                    <Button type="button" variant="ghost" size="icon-sm" aria-label={`Try ${label} later`} disabled={!on || pos === f.logins.length - 1} className={on ? undefined : "invisible"} onClick={() => set("logins", moveLogin(f.logins, login, 1))}>
+                      <ChevronDown aria-hidden />
+                    </Button>
+                  </li>
+                );
+              })}
+            </ol>
+            {errors.logins ? (
+              <p id={`${ids.logins}-err`} className="text-[var(--color-error)]">
+                {errors.logins}
+              </p>
+            ) : (
+              <p id={`${ids.logins}-hint`} className="text-muted-foreground">
+                Tried in this order until one works.
+              </p>
+            )}
+          </fieldset>
 
           <Field id={ids.name} label="Name" error={errors.name} hint="Shown in the sidebar and on the Tab. Empty uses the host.">
             <Input id={ids.name} value={f.name} onChange={(e) => set("name", e.target.value)} placeholder={f.host.trim() || "prod-web-1"} autoComplete="off" {...described(ids.name, errors.name, true)} />

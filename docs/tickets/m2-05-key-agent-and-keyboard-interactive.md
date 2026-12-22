@@ -11,3 +11,9 @@
 ## Acceptance
 - In-process server tests for each key type, an encrypted key with right and wrong passphrases, agent login, and a two-prompt keyboard-interactive flow.
 - Pageant and the Windows OpenSSH agent are checked by hand on Windows 11 and noted in the release checklist.
+
+## Notes
+- Only OpenSSH-format private keys are accepted; PEM/PKCS#8/PuTTY keys get a message to convert them with `ssh-keygen -p -f <file>`.
+- A key referenced by path is read each time it is used; its fingerprint in the Vault is the one seen when it was added.
+- Prompts the server sends (keyboard-interactive) are labelled "Asked by the server at …", so a server cannot pass its questions off as Terminax's own; they never offer to save.
+- The agent tries at most 4 of its keys, leaving room for later methods within the server's attempt limit.

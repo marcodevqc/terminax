@@ -1,20 +1,28 @@
-//! SSH commands. The UI names a Profile by id; host, port, user and Known Host come from the
-//! Vault, never from the UI.
+//! SSH commands. The UI names a Profile by id; host, port, user, Known Host, key and saved
+//! secrets come from the Vault, never from the UI. Questions for the user (password, key
+//! passphrase, keyboard-interactive) go out on the Session's channel while the connection
+//! waits, and come back through `ssh_prompt_answer`.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use terminax_core::flow::Flow;
+use terminax_core::keys;
 use terminax_core::profile::Login;
 use terminax_core::session::{Event, Size};
-use terminax_core::ssh::{self, Failure, KnownHost, Options, Target};
+use terminax_core::ssh::{
+    self, Answer, Failure, KeyMaterial, KnownHost, Options, Prompter, Save, Target,
+};
+use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 use crate::Sessions;
-use crate::vault_cmd::{VaultState, edit_field, password_key, save_secret};
+use crate::vault_cmd::{VaultState, edit_vault, password_key, read_key_file, save_secret};
 
 /// Host keys shown in a "Trust this host?" prompt, by host, port and fingerprint. Trusting
 /// stores exactly the key the server presented with the fingerprint the user saw, never a key
@@ -26,10 +34,69 @@ fn pending_key(host: &str, port: u16, fingerprint: &str) -> String {
     format!("{host}:{port} {fingerprint}")
 }
 
+/// Questions waiting for the user, by id.
+#[derive(Default, Clone)]
+pub struct Prompts(Arc<PromptsInner>);
+
+#[derive(Default)]
+pub struct PromptsInner {
+    next: AtomicU64,
+    waiting: Mutex<HashMap<u64, oneshot::Sender<Option<Answer>>>>,
+}
+
+/// An unanswered question gives up after this, so a forgotten prompt cannot hold a connection.
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+impl Prompts {
+    fn prompter(&self, ch: Channel<InvokeResponseBody>) -> Prompter {
+        let me = self.clone();
+        Arc::new(move |p: ssh::Prompt| {
+            let me = me.clone();
+            let ch = ch.clone();
+            Box::pin(async move {
+                let id = me.0.next.fetch_add(1, Ordering::Relaxed) + 1;
+                let (tx, rx) = oneshot::channel();
+                me.0.waiting.lock().unwrap().insert(id, tx);
+                let msg = serde_json::json!({ "prompt": { "id": id, "prompt": p } });
+                if ch.send(InvokeResponseBody::Json(msg.to_string())).is_err() {
+                    me.0.waiting.lock().unwrap().remove(&id);
+                    return None;
+                }
+                let answer = tokio::time::timeout(PROMPT_TIMEOUT, rx).await;
+                me.0.waiting.lock().unwrap().remove(&id);
+                answer.ok().and_then(Result::ok).flatten()
+            })
+        })
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AnswerIn {
+    values: Vec<String>,
+    save: bool,
+}
+
+/// The user's reply to a prompt; `None` cancels the login.
+#[tauri::command]
+pub fn ssh_prompt_answer(prompts: State<'_, Prompts>, id: u64, answer: Option<AnswerIn>) {
+    if let Some(tx) = prompts.0.waiting.lock().unwrap().remove(&id) {
+        let _ = tx.send(answer.map(|a| Answer {
+            values: a.values.into_iter().map(Zeroizing::new).collect(),
+            save: a.save,
+        }));
+    }
+}
+
 fn other(reason: impl Into<String>) -> Failure {
     Failure::Other {
         reason: reason.into(),
     }
+}
+
+#[derive(Serialize)]
+pub struct Opened {
+    id: u32,
+    method: Login,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -38,15 +105,13 @@ pub async fn ssh_open(
     sessions: State<'_, Sessions>,
     vault: State<'_, VaultState>,
     pending: State<'_, PendingKeys>,
+    prompts: State<'_, Prompts>,
     profile_id: String,
     cols: u16,
     rows: u16,
-    password: Option<String>,
-    save_password: bool,
     on_event: Channel<InvokeResponseBody>,
-) -> Result<u32, Failure> {
-    let typed = password.map(Zeroizing::new);
-    let (profile, known, saved) = {
+) -> Result<Opened, Failure> {
+    let (profile, known, saved, key_entry, key_text, passphrase) = {
         let open = vault.open.lock().unwrap();
         let v = open
             .as_ref()
@@ -64,25 +129,49 @@ pub async fn ssh_open(
             .iter()
             .find(|k| k.host == p.host && k.port == p.port)
             .cloned();
-        let saved = v
-            .store
-            .secrets
-            .get(&password_key(&p.id))
-            .map(|s| Zeroizing::new(s.clone()));
-        (p, known, saved)
+        let secret = |name: String| {
+            v.store
+                .secrets
+                .get(&name)
+                .map(|s| Zeroizing::new(s.clone()))
+        };
+        let saved = secret(password_key(&p.id));
+        let entry = p
+            .key
+            .as_ref()
+            .and_then(|k| v.store.keys.iter().find(|e| &e.id == k))
+            .cloned();
+        let text = entry
+            .as_ref()
+            .and_then(|e| secret(keys::secret_name(&e.id)));
+        let pass = entry
+            .as_ref()
+            .and_then(|e| secret(keys::passphrase_name(&e.id)));
+        (p, known, saved, entry, text, pass)
     };
-    if profile.login != Login::Password {
-        return Err(other(
-            "Key, agent and keyboard-interactive logins are not available in this build yet",
-        ));
-    }
     if profile.jump.is_some() {
         return Err(other(
             "Jump Hosts are not available in this build yet; clear it in the Profile to connect directly",
         ));
     }
+    // Only read a key file when a key login will be tried, and outside the Vault lock.
+    let key = match key_entry {
+        Some(e) if profile.logins.contains(&Login::Key) => {
+            let text = match (&e.path, key_text) {
+                (Some(path), _) => read_key_file(path).map_err(other)?,
+                (None, Some(t)) => t,
+                (None, None) => return Err(other("The key's contents are missing from the Vault")),
+            };
+            Some(KeyMaterial {
+                id: e.id,
+                name: e.name,
+                text,
+                passphrase,
+            })
+        }
+        _ => None,
+    };
 
-    let to_save = if save_password { typed.clone() } else { None };
     let opts = Options {
         target: Target {
             host: profile.host.clone(),
@@ -90,7 +179,11 @@ pub async fn ssh_open(
             user: profile.user.clone(),
         },
         known,
-        password: typed.or(saved),
+        methods: profile.logins.clone(),
+        password: saved,
+        key,
+        agent_socket: None,
+        prompter: prompts.prompter(on_event.clone()),
         size: Size { cols, rows },
         flow: Arc::new(Flow::default()),
     };
@@ -113,8 +206,8 @@ pub async fn ssh_open(
         .await
         .map_err(|e| other(e.to_string()))?;
 
-    let session = match result {
-        Ok(s) => s,
+    let connected = match result {
+        Ok(c) => c,
         Err(f) => {
             if let Failure::UnknownHost {
                 key, fingerprint, ..
@@ -128,24 +221,37 @@ pub async fn ssh_open(
             return Err(f);
         }
     };
-    if let Some(pw) = to_save {
-        // The Session is up either way; a failed save only means being asked next time.
-        // Only if the Profile still points where this password was just accepted.
+    // The Session is up either way; a failed save only means being asked again next time.
+    for save in connected.saves {
         let p = &profile;
-        let _ = save_secret(&vault, password_key(&p.id), &pw, |store| {
-            store
-                .profiles
-                .iter()
-                .any(|q| q.id == p.id && q.host == p.host && q.port == p.port && q.user == p.user)
-        });
+        let _ = match save {
+            // Only if the Profile still points where this password was just accepted.
+            Save::Password(pw) => save_secret(&vault, password_key(&p.id), &pw, |e| {
+                e.profiles.iter().any(|q| {
+                    q.id == p.id && q.host == p.host && q.port == p.port && q.user == p.user
+                })
+            }),
+            Save::Passphrase { key_id, value } => {
+                save_secret(&vault, keys::passphrase_name(&key_id), &value, |e| {
+                    e.keys.iter().any(|k| k.id == key_id)
+                })
+            }
+        };
     }
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
-    sessions.live.lock().unwrap().insert(id, Box::new(session));
-    Ok(id)
+    sessions
+        .live
+        .lock()
+        .unwrap()
+        .insert(id, Box::new(connected.session));
+    Ok(Opened {
+        id,
+        method: connected.method,
+    })
 }
 
-/// Trust the key last presented by `host:port`. A host that already has a Known Host keeps
-/// it: a changed key is never replaced from here.
+/// Trust the key the server presented with `fingerprint`. A host that already has a Known
+/// Host keeps it: a changed key is never replaced from here.
 #[tauri::command]
 pub fn known_host_trust(
     vault: State<'_, VaultState>,
@@ -160,15 +266,14 @@ pub fn known_host_trust(
         .unwrap()
         .remove(&pending_key(&host, port, &fingerprint))
         .ok_or("The host presented a different key; connect again")?;
-    edit_field(
-        &vault,
-        |s| &mut s.known_hosts,
-        |all| {
-            if all.iter().any(|k| k.host == host && k.port == port) {
-                return Err("This host already has a different trusted key".into());
-            }
-            all.push(KnownHost { host, port, key });
-            Ok(())
-        },
-    )
+    edit_vault(&vault, |e| {
+        if e.known_hosts
+            .iter()
+            .any(|k| k.host == host && k.port == port)
+        {
+            return Err("This host already has a different trusted key".into());
+        }
+        e.known_hosts.push(KnownHost { host, port, key });
+        Ok(())
+    })
 }

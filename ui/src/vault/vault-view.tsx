@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { vaultCreate, vaultUnlock } from "@/lib/ipc";
 import { useStore } from "@/store";
+import { KeysPanel } from "./keys-panel";
 import { strength } from "./strength";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -229,6 +230,11 @@ export function VaultView() {
             </p>
           </div>
         </aside>
+        {mode === "open" && (
+          <div className="md:col-span-2">
+            <KeysPanel />
+          </div>
+        )}
       </div>
     </div>
   );

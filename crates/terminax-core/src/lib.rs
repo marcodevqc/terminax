@@ -3,6 +3,7 @@
 pub mod config;
 pub mod flow;
 pub mod fsutil;
+pub mod keys;
 pub mod local;
 pub mod profile;
 pub mod session;
@@ -20,6 +21,8 @@ pub enum Error {
     Config(String),
     #[error("invalid theme: {0}")]
     Theme(String),
+    #[error("key: {0}")]
+    Key(String),
     #[error("invalid Profile: {0}")]
     Profile(String),
     #[error("wrong password, or the Vault file is damaged")]

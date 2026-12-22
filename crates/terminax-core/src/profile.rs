@@ -21,7 +21,12 @@ pub struct Profile {
     pub port: u16,
     #[serde(default)]
     pub user: String,
-    pub login: Login,
+    /// Login methods, tried in this order. Profiles saved with a single `login` still open.
+    #[serde(alias = "login", deserialize_with = "one_or_many")]
+    pub logins: Vec<Login>,
+    /// A key id from the Vault's keys, for `Login::Key`.
+    #[serde(default)]
+    pub key: Option<String>,
     /// Another Profile's id, used as the Jump Host.
     #[serde(default)]
     pub jump: Option<String>,
@@ -33,6 +38,21 @@ pub struct Profile {
     /// `#rrggbb`
     #[serde(default)]
     pub color: Option<String>,
+}
+
+fn one_or_many<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Login>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(Login),
+        Many(Vec<Login>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(l) => vec![l],
+        OneOrMany::Many(v) => v,
+    })
 }
 
 fn bad(msg: &str) -> Error {
@@ -95,6 +115,19 @@ impl Profile {
         {
             return Err(bad("the colour must be #rrggbb"));
         }
+        let mut seen = self.logins.clone();
+        seen.sort_by_key(|l| *l as u8);
+        seen.dedup();
+        if self.logins.is_empty() || seen.len() != self.logins.len() {
+            return Err(bad("choose at least one login method, each once"));
+        }
+        if let Some(k) = &self.key
+            && (k.is_empty()
+                || k.len() > 64
+                || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        {
+            return Err(bad("invalid key id"));
+        }
         if self.jump.as_deref() == Some(self.id.as_str()) {
             return Err(bad("a Profile cannot be its own Jump Host"));
         }
@@ -110,7 +143,8 @@ pub(crate) fn sample(id: &str) -> Profile {
         host: "prod.example.com".into(),
         port: 22,
         user: "deploy".into(),
-        login: Login::Password,
+        logins: vec![Login::Password],
+        key: None,
         jump: None,
         folder: "Work".into(),
         tags: vec!["web".into()],
@@ -141,6 +175,9 @@ mod tests {
             |p| p.tags = vec!["".into()],
             |p| p.jump = Some("a1".into()),
             |p| p.folder = "x\u{0}".into(),
+            |p| p.logins.clear(),
+            |p| p.logins = vec![Login::Key, Login::Key],
+            |p| p.key = Some("../k".into()),
         ];
         for (i, f) in cases.into_iter().enumerate() {
             let mut p = sample("a1");
@@ -152,12 +189,16 @@ mod tests {
     #[test]
     fn json_shape_matches_the_ui() {
         let v = serde_json::to_value(sample("a1")).unwrap();
-        assert_eq!(v["login"], "password");
+        assert_eq!(v["logins"], serde_json::json!(["password"]));
         let p: Profile = serde_json::from_value(serde_json::json!({
             "id": "b", "name": "n", "host": "h", "port": 2222, "login": "keyboard-interactive"
         }))
         .unwrap();
-        assert_eq!(p.login, Login::KeyboardInteractive);
+        assert_eq!(
+            p.logins,
+            vec![Login::KeyboardInteractive],
+            "a single legacy `login` still reads"
+        );
         assert!(p.folder.is_empty() && p.tags.is_empty() && p.jump.is_none());
     }
 }
