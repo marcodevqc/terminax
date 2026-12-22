@@ -18,7 +18,7 @@ use terminax_core::session::{Event, Size};
 use terminax_core::ssh::{
     self, Answer, Failure, KeyMaterial, KnownHost, Options, Prompter, Save, Target,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::Sessions;
@@ -41,8 +41,9 @@ pub struct Prompts(Arc<PromptsInner>);
 #[derive(Default)]
 pub struct PromptsInner {
     next: AtomicU64,
-    /// Bumped when the Vault locks: logins started before then may not ask or use an answer.
-    epoch: AtomicU64,
+    /// Bumped when the Vault locks, under the Vault's lock: a login that read its secrets
+    /// before then is dropped, and may not ask or use an answer.
+    epoch: watch::Sender<u64>,
     waiting: Mutex<HashMap<u64, oneshot::Sender<Option<Answer>>>>,
 }
 
@@ -50,21 +51,28 @@ pub struct PromptsInner {
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 impl Prompts {
-    /// Cancel every waiting prompt and refuse later ones from logins already running.
+    /// End every login already running. Call while holding the Vault's lock, so a login
+    /// either read its secrets and its epoch before, or finds the Vault locked.
     pub fn cancel_all(&self) {
-        self.0.epoch.fetch_add(1, Ordering::SeqCst);
+        self.0.epoch.send_modify(|e| *e += 1);
         // Dropping the senders ends each wait with no answer, so the login fails as cancelled.
         self.0.waiting.lock().unwrap().clear();
     }
 
-    fn prompter(&self, ch: Channel<InvokeResponseBody>) -> Prompter {
+    /// The current epoch and a receiver that wakes when it changes; take both under the Vault's lock.
+    fn watch(&self) -> (u64, watch::Receiver<u64>) {
+        let rx = self.0.epoch.subscribe();
+        let epoch = *rx.borrow();
+        (epoch, rx)
+    }
+
+    fn prompter(&self, ch: Channel<InvokeResponseBody>, epoch: u64) -> Prompter {
         let me = self.clone();
-        let epoch = self.0.epoch.load(Ordering::SeqCst);
         Arc::new(move |p: ssh::Prompt| {
             let me = me.clone();
             let ch = ch.clone();
             Box::pin(async move {
-                let current = || me.0.epoch.load(Ordering::SeqCst) == epoch;
+                let current = || *me.0.epoch.borrow() == epoch;
                 if !current() {
                     return None;
                 }
@@ -129,7 +137,7 @@ pub async fn ssh_open(
     rows: u16,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Opened, Failure> {
-    let (profile, known, saved, key_entry, key_text, passphrase) = {
+    let (profile, known, saved, key_entry, key_text, passphrase, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
         let v = open
             .as_ref()
@@ -165,7 +173,7 @@ pub async fn ssh_open(
         let pass = entry
             .as_ref()
             .and_then(|e| secret(keys::passphrase_name(&e.id)));
-        (p, known, saved, entry, text, pass)
+        (p, known, saved, entry, text, pass, prompts.watch())
     };
     if profile.jump.is_some() {
         return Err(other(
@@ -201,7 +209,7 @@ pub async fn ssh_open(
         password: saved,
         key,
         agent_socket: None,
-        prompter: prompts.prompter(on_event.clone()),
+        prompter: prompts.prompter(on_event.clone(), epoch),
         size: Size { cols, rows },
         flow: Arc::new(Flow::default()),
     };
@@ -219,10 +227,15 @@ pub async fn ssh_open(
             )),
         };
     };
-    let result = ssh::runtime()
-        .spawn(ssh::connect(opts, status, events))
-        .await
-        .map_err(|e| other(e.to_string()))?;
+    let mut task = ssh::runtime().spawn(ssh::connect(opts, status, events));
+    // Locking the Vault drops the login and the secrets it holds, whatever step it is at.
+    let result = tokio::select! {
+        r = &mut task => r.map_err(|e| other(e.to_string()))?,
+        _ = locked.changed() => {
+            task.abort();
+            return Err(Failure::Cancelled);
+        }
+    };
 
     let connected = match result {
         Ok(c) => c,
@@ -257,11 +270,18 @@ pub async fn ssh_open(
         };
     }
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
-    sessions
-        .live
-        .lock()
-        .unwrap()
-        .insert(id, Box::new(connected.session));
+    {
+        // Under the Vault's lock: a lock that came after the login finished still wins.
+        let _open = vault.open.lock().unwrap();
+        if *locked.borrow() != epoch {
+            return Err(Failure::Cancelled);
+        }
+        sessions
+            .live
+            .lock()
+            .unwrap()
+            .insert(id, Box::new(connected.session));
+    }
     Ok(Opened {
         id,
         method: connected.method,
@@ -313,7 +333,7 @@ mod tests {
     #[test]
     fn locking_cancels_waiting_and_later_prompts() {
         let prompts = Prompts::default();
-        let ask = prompts.prompter(Channel::new(|_| Ok(())));
+        let ask = prompts.prompter(Channel::new(|_| Ok(())), prompts.watch().0);
         let rt = ssh::runtime();
         let waiting = rt.spawn(ask(prompt()));
         while prompts.0.waiting.lock().unwrap().is_empty() {
@@ -330,7 +350,7 @@ mod tests {
         );
 
         // A login started after the lock asks as usual.
-        let fresh = prompts.prompter(Channel::new(|_| Ok(())));
+        let fresh = prompts.prompter(Channel::new(|_| Ok(())), prompts.watch().0);
         let asked = rt.spawn(fresh(prompt()));
         let id = loop {
             if let Some(id) = prompts.0.waiting.lock().unwrap().keys().next().copied() {
