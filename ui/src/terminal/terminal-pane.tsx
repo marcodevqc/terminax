@@ -43,6 +43,7 @@ function makeHost(paneId: string): TermHost {
       const tab = st.tabs.find((t) => t.id === st.activeTab);
       return tab?.kind === "terminal" && tab.activePane === paneId;
     },
+    connected: () => void useStore.getState().refreshRecent(),
   });
   host.profile = s.paneProfiles[paneId] ?? null;
   return host;

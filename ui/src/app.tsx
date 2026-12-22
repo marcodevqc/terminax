@@ -9,6 +9,7 @@ import { useShortcuts } from "@/workspace/shortcuts";
 import { VaultView } from "@/vault/vault-view";
 import { useAutoLock } from "@/vault/use-auto-lock";
 import { Sidebar } from "@/profiles/sidebar";
+import { CommandPalette } from "@/workspace/command-palette";
 
 export function App() {
   const ready = useStore((s) => s.ready);
@@ -53,6 +54,7 @@ export function App() {
         </div>
         <StatusBar />
       </div>
+      <CommandPalette />
     </TooltipProvider>
   );
 }

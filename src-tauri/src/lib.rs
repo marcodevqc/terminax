@@ -202,6 +202,7 @@ pub fn run() {
             ssh_cmd::known_host_trust,
             ssh_cmd::ssh_prompt_answer,
             vault_cmd::keys_list,
+            vault_cmd::recent_profiles,
             vault_cmd::key_import,
             vault_cmd::key_add_file,
             vault_cmd::key_generate,

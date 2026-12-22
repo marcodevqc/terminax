@@ -164,6 +164,7 @@ const demoSsh = (() => {
         cb.onAuthenticating();
         method = await this.login(p, cb, i < chain.length - 1);
       }
+      demoProfiles.remember(profileId);
       return { id: await demo.open(cb.onEvent), method };
     },
     async login(p: Profile, cb: SshCallbacks, isJump: boolean): Promise<Login> {
@@ -194,6 +195,7 @@ const demoSsh = (() => {
 
 export const profilesList = () => (inTauri ? invoke<Profile[]>("profiles_list") : demoProfiles.list());
 export const profileSave = (profile: Profile) => (inTauri ? invoke<void>("profile_save", { profile }) : demoProfiles.save(profile));
+export const recentProfiles = () => (inTauri ? invoke<string[]>("recent_profiles") : demoProfiles.recent());
 export const profileDelete = (id: string) => (inTauri ? invoke<void>("profile_delete", { id }) : demoProfiles.remove(id));
 
 // shortcut: browser-preview Profiles, in memory; `?profiles=500` seeds many for the filter check.
@@ -216,6 +218,7 @@ const demoProfiles = (() => {
   const unlocked = async () => {
     if (!(await demoVault.status()).unlocked) throw new Error("Unlock the Vault first");
   };
+  let history: string[] = [];
   return {
     list: async () => (await unlocked(), structuredClone(all)),
     save: async (p: Profile) => {
@@ -226,6 +229,8 @@ const demoProfiles = (() => {
       await unlocked();
       all = all.filter((x) => x.id !== id).map((x) => (x.jump === id ? { ...x, jump: null } : x));
     },
+    recent: async () => (await unlocked(), history.filter((h) => all.some((p) => p.id === h))),
+    remember: (id: string) => void (history = [id, ...history.filter((h) => h !== id)].slice(0, 50)),
     forgetKey: (id: string) => void (all = all.map((x) => (x.key === id ? { ...x, key: null } : x))),
   };
 })();

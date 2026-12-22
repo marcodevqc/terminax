@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { configLoad, configSave, profileDelete, profileSave, profilesList, themeDelete, themeImport, themesList, vaultLock, vaultStatus, vaultUnlockKeychain, type VaultStatus } from "@/lib/ipc";
+import { configLoad, configSave, profileDelete, profileSave, profilesList, recentProfiles, themeDelete, themeImport, themesList, vaultLock, vaultStatus, vaultUnlockKeychain, type VaultStatus } from "@/lib/ipc";
 import type { Profile } from "@/profiles/model";
 import { applyChrome, deriveChrome, type Chrome } from "@/theme/chrome";
 import { DEFAULT_CONFIG, type Config, type Theme } from "@/theme/types";
@@ -30,6 +30,9 @@ type State = {
   /** The Profile each Pane was opened from, as it was then: it outlives a lock or a delete. */
   paneProfiles: Record<string, Profile>;
   sidebar: boolean;
+  /** Profile ids connected to, most recent first (from the Vault). */
+  recent: string[];
+  palette: boolean;
 
   init: () => Promise<void>;
   newTab: (paneId?: string) => void;
@@ -56,6 +59,10 @@ type State = {
   deleteTheme: (id: string) => Promise<void>;
   toggleHud: () => void;
   toggleSidebar: () => void;
+  /** Open or close the command palette; no argument toggles it. */
+  setPalette: (open?: boolean) => void;
+  /** Re-read the recent Profiles after a connection. */
+  refreshRecent: () => Promise<void>;
   saveProfile: (p: Profile) => Promise<void>;
   deleteProfile: (id: string) => Promise<void>;
   /** In a new Tab, or with `split` beside the active Pane. `null` opens the local shell. */
@@ -138,6 +145,8 @@ export const useStore = create<State>((set, get) => {
     profiles: null,
     paneProfiles: {},
     sidebar: true,
+    recent: [],
+    palette: false,
 
     async init() {
       const [loaded, themes] = await Promise.all([configLoad(), themesList()]);
@@ -147,7 +156,7 @@ export const useStore = create<State>((set, get) => {
       const vault = await vaultStatus();
       // Keychain unlock is silent: on any failure the user just sees the password field later.
       if (vault.exists && vault.keychain && (await vaultUnlockKeychain().catch(() => false))) vault.unlocked = true;
-      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null });
+      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null, recent: vault.unlocked ? await recentProfiles().catch(() => []) : [] });
     },
 
     newTab(paneId) {
@@ -193,7 +202,7 @@ export const useStore = create<State>((set, get) => {
 
     async refreshVault() {
       const vault = await vaultStatus();
-      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null });
+      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null, recent: vault.unlocked ? await recentProfiles().catch(() => []) : [] });
     },
 
     async lockVault() {
@@ -309,6 +318,14 @@ export const useStore = create<State>((set, get) => {
 
     toggleSidebar() {
       set((s) => ({ sidebar: !s.sidebar }));
+    },
+
+    setPalette(open) {
+      set((s) => ({ palette: open ?? !s.palette }));
+    },
+
+    async refreshRecent() {
+      set({ recent: await recentProfiles().catch(() => get().recent) });
     },
 
     async saveProfile(p) {

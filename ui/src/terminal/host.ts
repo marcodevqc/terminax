@@ -39,6 +39,8 @@ export type HostEvents = {
   pasteRequest: (text: string) => void; // multi-line paste waiting for confirmation
   /** Whether this Pane is the one the user is working in; focus is never taken otherwise. */
   isActive: () => boolean;
+  /** An SSH Session just logged in. */
+  connected: () => void;
 };
 
 export const FONT_STACKS: Record<string, string> = {
@@ -360,6 +362,7 @@ export class TermHost {
       if (!this.adopt(id)) return;
       this.lastSize = { cols, rows };
       this.events.info({ ssh: null, login: method });
+      this.events.connected();
       if (this.events.isActive()) this.focus();
     } catch (e) {
       if (!this.disposed) this.events.info({ ssh: failureState(e) });

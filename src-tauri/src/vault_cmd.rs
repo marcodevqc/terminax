@@ -270,6 +270,8 @@ pub struct Edit<'a> {
     pub profiles: &'a mut Vec<Profile>,
     pub known_hosts: &'a mut Vec<KnownHost>,
     pub keys: &'a mut Vec<KeyEntry>,
+    /// Profile ids connected to, most recent first.
+    pub history: &'a mut Vec<String>,
     pub secrets: Secrets<'a>,
 }
 
@@ -290,11 +292,13 @@ pub fn edit_vault<R>(
         v.store.profiles.clone(),
         v.store.known_hosts.clone(),
         v.store.keys.clone(),
+        v.store.history.clone(),
     );
     let Store {
         profiles,
         known_hosts,
         keys,
+        history,
         secrets,
         ..
     } = &mut v.store;
@@ -302,6 +306,7 @@ pub fn edit_vault<R>(
         profiles,
         known_hosts,
         keys,
+        history,
         secrets: Secrets {
             map: secrets,
             undo: Vec::new(),
@@ -311,7 +316,12 @@ pub fn edit_vault<R>(
     let undo = e.secrets.undo;
     let result = result.and_then(|r| v.save().map(|_| r).map_err(|e| e.to_string()));
     if result.is_err() {
-        (v.store.profiles, v.store.known_hosts, v.store.keys) = before;
+        (
+            v.store.profiles,
+            v.store.known_hosts,
+            v.store.keys,
+            v.store.history,
+        ) = before;
         for (key, previous) in undo.into_iter().rev() {
             // The value being replaced is wiped as it drops.
             let _wiped = match previous {
@@ -392,6 +402,33 @@ pub fn profile_delete(state: State<'_, VaultState>, id: String) -> CmdResult<()>
             p.jump = None;
         }
         e.secrets.remove(&password_key(&id));
+        e.history.retain(|h| h != &id);
+        Ok(())
+    })
+}
+
+/// How many Profiles the history remembers.
+const HISTORY: usize = 50;
+
+/// Profile ids connected to, most recent first.
+#[tauri::command]
+pub fn recent_profiles(state: State<'_, VaultState>) -> CmdResult<Vec<String>> {
+    let open = state.open.lock().unwrap();
+    let store = &open.as_ref().ok_or("Unlock the Vault first")?.store;
+    Ok(store
+        .history
+        .iter()
+        .filter(|h| store.profiles.iter().any(|p| &p.id == *h))
+        .cloned()
+        .collect())
+}
+
+/// Put `id` first in the history.
+pub fn remember_connection(state: &VaultState, id: &str) -> CmdResult<()> {
+    edit_vault(state, |e| {
+        e.history.retain(|h| h != id);
+        e.history.insert(0, id.to_owned());
+        e.history.truncate(HISTORY);
         Ok(())
     })
 }
@@ -643,5 +680,42 @@ mod tests {
                 .unwrap_err()
                 .contains("no longer exists")
         );
+    }
+
+    #[test]
+    fn history_keeps_the_latest_first_and_forgets_deleted_profiles() {
+        let s = unlocked("history");
+        for id in ["a", "b"] {
+            save_profile(&s, profile(id, None)).unwrap();
+        }
+        for id in ["a", "b", "a"] {
+            remember_connection(&s, id).unwrap();
+        }
+        let history = |s: &VaultState| {
+            s.open
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .store
+                .history
+                .clone()
+        };
+        assert_eq!(history(&s), ["a", "b"]);
+        edit_vault(&s, |e| {
+            e.history.retain(|h| h != "a");
+            Err::<(), _>("refused".into())
+        })
+        .unwrap_err();
+        assert_eq!(
+            history(&s),
+            ["a", "b"],
+            "a failed edit puts the history back"
+        );
+        for i in 0..60 {
+            remember_connection(&s, &format!("x{i}")).unwrap();
+        }
+        assert_eq!(history(&s).len(), HISTORY);
+        assert_eq!(history(&s)[0], "x59");
     }
 }

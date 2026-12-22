@@ -22,7 +22,9 @@ use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::Sessions;
-use crate::vault_cmd::{VaultState, edit_vault, password_key, read_key_file, save_secret};
+use crate::vault_cmd::{
+    VaultState, edit_vault, password_key, read_key_file, remember_connection, save_secret,
+};
 
 /// Host keys shown in a "Trust this host?" prompt, by host, port and fingerprint. Trusting
 /// stores exactly the key the server presented with the fingerprint the user saw, never a key
@@ -302,6 +304,8 @@ pub async fn ssh_open(
             }
         };
     }
+    // The Session is up even if this fails; it only orders the command palette.
+    let _ = remember_connection(&vault, &profile_id);
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
     {
         // Under the Vault's lock: a lock that came after the login finished still wins.
