@@ -489,56 +489,6 @@ fn close_hangs_up_and_ends_the_reader() {
     );
 }
 
-/// Against a real OpenSSH server: `TERMINAX_SSH_SMOKE=host:port:user:password cargo test -- --ignored`.
-#[test]
-#[ignore]
-fn real_openssh_smoke() {
-    let spec =
-        std::env::var("TERMINAX_SSH_SMOKE").expect("TERMINAX_SSH_SMOKE=host:port:user:password");
-    let [host, port, user, pw] = spec.splitn(4, ':').collect::<Vec<_>>()[..] else {
-        panic!("bad spec")
-    };
-    let port: u16 = port.parse().unwrap();
-    let go = |known: Option<KnownHost>| {
-        let (tx, rx) = mpsc::channel();
-        let prompter: Prompter = Arc::new(|_| Box::pin(async { None }));
-        let opts = Options {
-            hops: vec![Hop {
-                target: Target {
-                    host: host.into(),
-                    port,
-                    user: user.into(),
-                },
-                known,
-                methods: vec![Login::Password],
-                password: Some(Zeroizing::new(pw.into())),
-                key: None,
-            }],
-            agent_socket: None,
-            prompter,
-            size: Size { cols: 90, rows: 25 },
-            flow: Arc::new(Flow::default()),
-        };
-        (
-            RUNTIME.block_on(connect(opts, |_| {}, move |e| drop(tx.send(e)))),
-            rx,
-        )
-    };
-    let Err(Failure::UnknownHost { key, .. }) = go(None).0 else {
-        panic!("first contact must ask for trust")
-    };
-    let (c, rx) = go(Some(KnownHost {
-        host: host.into(),
-        port,
-        key,
-    }));
-    let mut s = c.expect("logs in").session;
-    s.write(b"echo T=$TERM C=$COLUMNS; exit 3\n").unwrap();
-    let (out, exit) = read_until(&rx, "");
-    assert!(out.contains("T=xterm-256color C=90"), "{out}");
-    assert_eq!(exit, Some(Some(3)));
-}
-
 #[test]
 fn two_jump_hosts_carry_the_session() {
     let (outer, middle, dest) = (fixture::start(30), fixture::start(31), fixture::start(32));

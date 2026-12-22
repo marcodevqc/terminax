@@ -1,0 +1,6 @@
+# alice: password only. bob: password, then a TOTP code, in one keyboard-interactive login.
+auth     required                       pam_unix.so
+auth     [success=1 default=ignore]     pam_succeed_if.so quiet user notin bob
+auth     required                       pam_google_authenticator.so
+account  required                       pam_unix.so
+session  required                       pam_unix.so

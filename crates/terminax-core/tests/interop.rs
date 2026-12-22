@@ -1,0 +1,388 @@
+//! SSH interop: `terminax-core` against real OpenSSH servers in containers. Run with
+//! `scripts/conformance/ssh-interop.sh`, which starts them and sets `TERMINAX_INTEROP=1`;
+//! without it every test here returns at once.
+
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use russh::keys::PrivateKey;
+#[cfg(unix)]
+use russh::keys::agent::client::AgentClient;
+use terminax_core::flow::Flow;
+use terminax_core::profile::Login;
+use terminax_core::session::{Event, Size, TerminalSession};
+use terminax_core::ssh::{
+    self, Answer, Connected, Failure, Hop, KeyMaterial, KnownHost, Options, Prompt, Prompter,
+    Target,
+};
+use zeroize::Zeroizing;
+
+/// The servers from `scripts/conformance/ssh/compose.yaml`.
+const TARGET: u16 = 2231;
+const JUMP: u16 = 2232;
+const PASSWORD: &str = "interop-pw";
+
+const ED25519: &str = include_str!("../src/ssh/testkeys/ed25519");
+const ECDSA: &str = include_str!("../src/ssh/testkeys/ecdsa");
+const RSA: &str = include_str!("../src/ssh/testkeys/rsa");
+const ENCRYPTED: &str = include_str!("../src/ssh/testkeys/encrypted");
+
+fn enabled() -> bool {
+    let on = std::env::var_os("TERMINAX_INTEROP").is_some();
+    if !on {
+        eprintln!("skipped: run scripts/conformance/ssh-interop.sh");
+    }
+    on
+}
+
+fn hop(host: &str, port: u16, user: &str, methods: &[Login]) -> Hop {
+    Hop {
+        target: Target {
+            host: host.into(),
+            port,
+            user: user.into(),
+        },
+        known: None,
+        methods: methods.to_vec(),
+        password: None,
+        key: None,
+    }
+}
+
+fn key(text: &str) -> KeyMaterial {
+    KeyMaterial {
+        id: "k".into(),
+        name: "test".into(),
+        text: Zeroizing::new(text.into()),
+        passphrase: None,
+    }
+}
+
+/// Answers each prompt with `answer(prompt)`; `None` cancels. Records every prompt.
+fn prompter(
+    answer: impl Fn(&Prompt) -> Option<Vec<String>> + Send + Sync + 'static,
+) -> (Prompter, Arc<Mutex<Vec<Prompt>>>) {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    let p: Prompter = Arc::new(move |p| {
+        let a = answer(&p).map(|v| Answer {
+            values: v.into_iter().map(Zeroizing::new).collect(),
+            save: false,
+        });
+        seen.lock().unwrap().push(p);
+        Box::pin(async move { a })
+    });
+    (p, log)
+}
+
+fn no_prompts() -> Prompter {
+    prompter(|p| panic!("unexpected prompt: {p:?}")).0
+}
+
+fn connect(
+    hops: Vec<Hop>,
+    agent: Option<std::path::PathBuf>,
+    prompter: Prompter,
+) -> (Result<Connected, Failure>, Receiver<Event>) {
+    let (tx, rx) = mpsc::channel();
+    let opts = Options {
+        hops,
+        agent_socket: agent,
+        prompter,
+        size: Size {
+            cols: 120,
+            rows: 40,
+        },
+        flow: Arc::new(Flow::default()),
+    };
+    let r = ssh::runtime().block_on(ssh::connect(opts, |_| {}, move |e| drop(tx.send(e))));
+    (r, rx)
+}
+
+/// The key a server presents, learned the way the app does: from the first-contact failure.
+fn learn(mut hops: Vec<Hop>) -> KnownHost {
+    let last = hops.last_mut().unwrap();
+    last.known = None;
+    let (host, port) = (last.target.host.clone(), last.target.port);
+    match connect(hops, None, no_prompts()).0.err() {
+        Some(Failure::UnknownHost {
+            key,
+            host: h,
+            port: p,
+            ..
+        }) if (h.as_str(), p) == (host.as_str(), port) => KnownHost { host, port, key },
+        other => panic!("expected UnknownHost for {host}:{port}, got {other:?}"),
+    }
+}
+
+fn trusted(mut h: Hop) -> Hop {
+    h.known = Some(learn(vec![hop(
+        &h.target.host,
+        h.target.port,
+        &h.target.user,
+        &[],
+    )]));
+    h
+}
+
+fn alice(methods: &[Login]) -> Hop {
+    trusted(hop("127.0.0.1", TARGET, "alice", methods))
+}
+
+fn up(r: (Result<Connected, Failure>, Receiver<Event>)) -> (Connected, Receiver<Event>) {
+    match r.0 {
+        Ok(c) => (c, r.1),
+        Err(f) => panic!("expected a Session, got {f:?}"),
+    }
+}
+
+/// Output until `want` appears (acking as a UI would), or what came within `limit`.
+fn read_until(
+    c: &Connected,
+    rx: &Receiver<Event>,
+    want: &str,
+    limit: Duration,
+) -> (String, Option<Option<u32>>) {
+    let mut out = String::new();
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(Event::Data(d)) => {
+                c.session.ack(d.len());
+                out.push_str(&String::from_utf8_lossy(&d));
+                if !want.is_empty() && out.contains(want) {
+                    break;
+                }
+            }
+            Ok(Event::Exit(code)) => return (out, Some(code)),
+            Err(_) => {}
+        }
+    }
+    (out, None)
+}
+
+fn shell_works(mut c: Connected, rx: Receiver<Event>) {
+    c.session
+        .write(b"echo T=$TERM C=$COLUMNS U=$(whoami); exit 3\n")
+        .unwrap();
+    let (out, exit) = read_until(&c, &rx, "", Duration::from_secs(10));
+    assert!(out.contains("T=xterm-256color C=120 U=alice"), "{out}");
+    assert_eq!(exit, Some(Some(3)));
+}
+
+#[test]
+fn password() {
+    if !enabled() {
+        return;
+    }
+    let mut h = alice(&[Login::Password]);
+    h.password = Some(Zeroizing::new(PASSWORD.into()));
+    let (c, rx) = up(connect(vec![h], None, no_prompts()));
+    assert_eq!(c.method, Login::Password);
+    shell_works(c, rx);
+}
+
+#[test]
+fn each_key_type() {
+    if !enabled() {
+        return;
+    }
+    for (name, text) in [("ed25519", ED25519), ("ecdsa", ECDSA), ("rsa", RSA)] {
+        let mut h = alice(&[Login::Key]);
+        h.key = Some(key(text));
+        let (c, rx) = connect(vec![h], None, no_prompts());
+        let (c, rx) = up((c.map_err(|f| panic!("{name}: {f:?}")), rx));
+        assert_eq!(c.method, Login::Key, "{name}");
+        shell_works(c, rx);
+    }
+}
+
+#[test]
+fn encrypted_key_with_wrong_then_right_passphrase() {
+    if !enabled() {
+        return;
+    }
+    let tries = Arc::new(Mutex::new(vec!["wrong", "correct horse"].into_iter()));
+    let (ask, asked) = prompter(move |_| tries.lock().unwrap().next().map(|s| vec![s.to_owned()]));
+    let mut h = alice(&[Login::Key]);
+    h.key = Some(key(ENCRYPTED));
+    let (c, rx) = up(connect(vec![h], None, ask));
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    shell_works(c, rx);
+}
+
+#[cfg(unix)]
+#[test]
+fn agent() {
+    if !enabled() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("terminax-interop-agent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("agent.sock");
+    // A real OpenSSH agent, in the foreground so it ends with this test.
+    let mut agent = std::process::Command::new("ssh-agent")
+        .arg("-D")
+        .arg("-a")
+        .arg(&sock)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("ssh-agent is installed");
+    let end = Instant::now() + Duration::from_secs(5);
+    while !sock.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ssh::runtime().block_on(async {
+        let mut a = AgentClient::connect_uds(&sock).await.unwrap();
+        a.add_identity(&PrivateKey::from_openssh(RSA.trim()).unwrap(), &[])
+            .await
+            .unwrap();
+    });
+    let result = connect(vec![alice(&[Login::Agent])], Some(sock), no_prompts());
+    let _ = agent.kill();
+    let _ = agent.wait();
+    let (c, rx) = up(result);
+    assert_eq!(c.method, Login::Agent);
+    shell_works(c, rx);
+}
+
+/// RFC 6238 code for the secret in `scripts/conformance/ssh/google_authenticator`.
+fn totp() -> String {
+    let step = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 30;
+    let k = ring::hmac::Key::new(
+        ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+        b"Hello!\xde\xad\xbe\xef",
+    );
+    let h = ring::hmac::sign(&k, &step.to_be_bytes());
+    let h = h.as_ref();
+    let o = usize::from(h[19] & 0xf);
+    let n = u32::from_be_bytes([h[o] & 0x7f, h[o + 1], h[o + 2], h[o + 3]]);
+    format!("{:06}", n % 1_000_000)
+}
+
+#[test]
+fn keyboard_interactive_password_then_code() {
+    if !enabled() {
+        return;
+    }
+    let (ask, asked) = prompter(|p| {
+        let label = p
+            .fields
+            .first()
+            .map(|f| f.label.to_lowercase())
+            .unwrap_or_default();
+        Some(vec![if label.contains("verification") {
+            totp()
+        } else {
+            PASSWORD.to_owned()
+        }])
+    });
+    let h = trusted(hop(
+        "127.0.0.1",
+        TARGET,
+        "bob",
+        &[Login::KeyboardInteractive],
+    ));
+    let (mut c, rx) = up(connect(vec![h], None, ask));
+    assert_eq!(c.method, Login::KeyboardInteractive);
+    let labels: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|p| p.fields.iter().map(|f| (f.label.clone(), f.echo)))
+        .collect();
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    assert!(
+        labels[0].0.contains("Password") && !labels[0].1,
+        "{labels:?}"
+    );
+    assert!(labels[1].0.contains("Verification code"), "{labels:?}");
+    c.session.write(b"whoami; exit\n").unwrap();
+    assert!(
+        read_until(&c, &rx, "", Duration::from_secs(10))
+            .0
+            .contains("bob")
+    );
+}
+
+#[test]
+fn jump_host() {
+    if !enabled() {
+        return;
+    }
+    let mut jump = trusted(hop("127.0.0.1", JUMP, "alice", &[Login::Key]));
+    jump.key = Some(key(ED25519));
+    // The Jump Host reaches the destination by its name on the private network.
+    let mut dest = hop("target", 22, "alice", &[Login::Password]);
+    dest.known = Some(learn(vec![
+        Hop {
+            key: Some(key(ED25519)),
+            ..trusted(hop("127.0.0.1", JUMP, "alice", &[Login::Key]))
+        },
+        hop("target", 22, "alice", &[]),
+    ]));
+    dest.password = Some(Zeroizing::new(PASSWORD.into()));
+    let (c, rx) = up(connect(vec![jump, dest], None, no_prompts()));
+    shell_works(c, rx);
+}
+
+#[test]
+fn changed_host_key_is_refused() {
+    if !enabled() {
+        return;
+    }
+    let real = learn(vec![hop("127.0.0.1", TARGET, "alice", &[])]);
+    let other = learn(vec![hop("127.0.0.1", JUMP, "alice", &[])]);
+    assert_ne!(real.key, other.key, "each container has its own host key");
+    let mut h = hop("127.0.0.1", TARGET, "alice", &[Login::Password]);
+    h.known = Some(KnownHost {
+        key: other.key,
+        ..real
+    });
+    h.password = Some(Zeroizing::new(PASSWORD.into()));
+    assert!(matches!(
+        connect(vec![h], None, no_prompts()).0,
+        Err(Failure::ChangedHost { .. })
+    ));
+}
+
+#[test]
+fn ctrl_c_stops_a_100_mb_cat() {
+    if !enabled() {
+        return;
+    }
+    let mut h = alice(&[Login::Key]);
+    h.key = Some(key(ED25519));
+    let (mut c, rx) = up(connect(vec![h], None, no_prompts()));
+    c.session.write(b"cat /srv/big.txt\n").unwrap();
+    // Wait for the flood to be well under way.
+    let mut got = 0usize;
+    let end = Instant::now() + Duration::from_secs(20);
+    while got < 4_000_000 && Instant::now() < end {
+        if let Ok(Event::Data(d)) = rx.recv_timeout(Duration::from_millis(50)) {
+            c.session.ack(d.len());
+            got += d.len();
+        }
+    }
+    assert!(got >= 4_000_000, "only {got} bytes in 20 s");
+    let sent = Instant::now();
+    c.session.write(b"\x03").unwrap();
+    c.session.write(b"echo done-$((40+2))\n").unwrap();
+    let (out, _) = read_until(&c, &rx, "done-42", Duration::from_secs(10));
+    let took = sent.elapsed();
+    got += out.len();
+    assert!(
+        out.contains("done-42"),
+        "the shell did not come back after Ctrl+C"
+    );
+    assert!(got < 90_000_000, "Ctrl+C did not stop cat: {got} bytes");
+    eprintln!("Ctrl+C to prompt: {took:?}, {got} bytes in all");
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+}

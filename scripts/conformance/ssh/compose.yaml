@@ -1,0 +1,12 @@
+# The SSH interop suite's servers: `target`, and `jump` (a Jump Host that reaches `target`
+# by name on the private network). Bound to 127.0.0.1 only.
+name: terminax-ssh-interop
+services:
+  target:
+    build: { context: ../../.., dockerfile: scripts/conformance/ssh/Dockerfile }
+    image: terminax-ssh-interop
+    ports: ["127.0.0.1:2231:22"]
+  jump:
+    image: terminax-ssh-interop
+    depends_on: [target]
+    ports: ["127.0.0.1:2232:22"]

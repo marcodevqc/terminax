@@ -4839,6 +4839,7 @@ dependencies = [
  "getrandom 0.4.4",
  "plist",
  "portable-pty",
+ "ring",
  "russh",
  "serde",
  "serde_json",

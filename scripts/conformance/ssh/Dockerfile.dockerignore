@@ -1,0 +1,3 @@
+*
+!crates/terminax-core/src/ssh/testkeys/*.pub
+!scripts/conformance/ssh/
