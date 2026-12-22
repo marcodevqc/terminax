@@ -1,0 +1,450 @@
+//! The Vault: one encrypted file holding everything sensitive (ADR 0007).
+//!
+//! Layout of `vault.bin`, all integers little-endian:
+//!
+//! ```text
+//! magic "TMXV" | version u16 | argon2 m_kib u32, t u32, p u32 | salt [16]
+//! | wrap nonce [24] | wrapped data key [32 + 16 tag] | body nonce [24] | body ciphertext
+//! ```
+//!
+//! The password key (Argon2id) only wraps a random data key; the data key seals the body.
+//! Both seals use XChaCha20-Poly1305 with the header bytes before them as associated data,
+//! so any edit to the header fails decryption instead of being trusted.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use argon2::{Algorithm, Argon2, Params, Version};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::fsutil::write_atomic;
+use crate::{Error, Result};
+
+const MAGIC: &[u8; 4] = b"TMXV";
+pub const FORMAT_VERSION: u16 = 1;
+const SALT_LEN: usize = 16;
+const NONCE_LEN: usize = 24;
+const KEY_LEN: usize = 32;
+const TAG_LEN: usize = 16;
+/// Bytes covered by the key wrap: magic, version, KDF parameters, salt.
+const KDF_END: usize = 4 + 2 + 12 + SALT_LEN;
+const WRAPPED_END: usize = KDF_END + NONCE_LEN + KEY_LEN + TAG_LEN;
+const HEADER_LEN: usize = WRAPPED_END + NONCE_LEN;
+
+/// Argon2id cost. A file can name any value inside the limits below; larger ones are refused
+/// so a planted file cannot make unlock eat gigabytes or hang.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KdfParams {
+    pub m_kib: u32,
+    pub t: u32,
+    pub p: u32,
+}
+
+impl Default for KdfParams {
+    fn default() -> Self {
+        Self {
+            m_kib: 128 * 1024,
+            t: 4,
+            p: 4,
+        }
+    }
+}
+
+impl KdfParams {
+    fn check(self) -> Result<Self> {
+        let ok = (8..=1024 * 1024).contains(&self.m_kib)
+            && (1..=16).contains(&self.t)
+            && (1..=16).contains(&self.p)
+            && self.m_kib >= 8 * self.p;
+        ok.then_some(self)
+            .ok_or_else(|| Error::VaultDamaged("key derivation settings out of range".into()))
+    }
+
+    fn derive(self, password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; KEY_LEN]>> {
+        let params = Params::new(self.m_kib, self.t, self.p, Some(KEY_LEN))
+            .map_err(|e| Error::VaultDamaged(format!("key derivation settings: {e}")))?;
+        let mut key = Zeroizing::new([0u8; KEY_LEN]);
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password_into(password.as_bytes(), salt, key.as_mut())
+            .map_err(|e| Error::VaultDamaged(format!("key derivation: {e}")))?;
+        Ok(key)
+    }
+}
+
+/// Everything the Vault holds. New collections are added with `#[serde(default)]`, so
+/// files written before they existed still open.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Store {
+    /// Passwords, passphrases and private keys, by id.
+    pub secrets: BTreeMap<String, String>,
+    pub history: Vec<String>,
+}
+
+impl Store {
+    fn wipe(&mut self) {
+        for v in self.secrets.values_mut() {
+            v.zeroize();
+        }
+        self.history.zeroize();
+    }
+}
+
+/// An unlocked Vault. Dropping it is locking it: the keys are wiped from memory.
+pub struct Vault {
+    path: PathBuf,
+    kdf: KdfParams,
+    salt: [u8; SALT_LEN],
+    password_key: Zeroizing<[u8; KEY_LEN]>,
+    data_key: Zeroizing<[u8; KEY_LEN]>,
+    pub store: Store,
+}
+
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b).map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+    Ok(b)
+}
+
+fn seal(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], aad: &[u8], msg: &[u8]) -> Result<Vec<u8>> {
+    XChaCha20Poly1305::new(&(*key).into())
+        .encrypt(&XNonce::from(*nonce), Payload { msg, aad })
+        .map_err(|_| Error::VaultDamaged("encryption failed".into()))
+}
+
+fn open(key: &[u8; KEY_LEN], nonce: &[u8], aad: &[u8], msg: &[u8]) -> Option<Vec<u8>> {
+    let nonce: [u8; NONCE_LEN] = nonce.try_into().ok()?;
+    XChaCha20Poly1305::new(&(*key).into())
+        .decrypt(&XNonce::from(nonce), Payload { msg, aad })
+        .ok()
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+impl Vault {
+    /// Create a new Vault file. Refuses to replace an existing one.
+    pub fn create(path: &Path, password: &str) -> Result<Self> {
+        Self::create_with(path, password, KdfParams::default())
+    }
+
+    pub fn create_with(path: &Path, password: &str, kdf: KdfParams) -> Result<Self> {
+        if path.exists() {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "a Vault already exists here",
+            )));
+        }
+        let salt = random()?;
+        let vault = Self {
+            path: path.to_path_buf(),
+            kdf: kdf.check()?,
+            salt,
+            password_key: kdf.derive(password, &salt)?,
+            data_key: Zeroizing::new(random()?),
+            store: Store::default(),
+        };
+        vault.save()?;
+        Ok(vault)
+    }
+
+    pub fn unlock(path: &Path, password: &str) -> Result<Self> {
+        let file = fs::read(path)?;
+        let (kdf, salt) = Self::read_header(&file)?;
+        let password_key = kdf.derive(password, &salt)?;
+        // A wrong password and a damaged wrapped key look the same to AEAD; say both.
+        let data_key = open(
+            &password_key,
+            &file[KDF_END..KDF_END + NONCE_LEN],
+            &file[..KDF_END],
+            &file[KDF_END + NONCE_LEN..WRAPPED_END],
+        )
+        .ok_or(Error::WrongPassword)?;
+        let data_key = Zeroizing::new(
+            <[u8; KEY_LEN]>::try_from(data_key.as_slice())
+                .map_err(|_| Error::VaultDamaged("bad key length".into()))?,
+        );
+        let body = Zeroizing::new(
+            open(
+                &data_key,
+                &file[WRAPPED_END..HEADER_LEN],
+                &file[..HEADER_LEN],
+                &file[HEADER_LEN..],
+            )
+            .ok_or_else(|| Error::VaultDamaged("the contents fail their integrity check".into()))?,
+        );
+        let store = serde_json::from_slice(&body)
+            .map_err(|e| Error::VaultDamaged(format!("unreadable contents: {e}")))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            kdf,
+            salt,
+            password_key,
+            data_key,
+            store,
+        })
+    }
+
+    fn read_header(file: &[u8]) -> Result<(KdfParams, [u8; SALT_LEN])> {
+        if file.len() < 6 || &file[..4] != MAGIC {
+            return Err(Error::VaultDamaged("not a Terminax Vault".into()));
+        }
+        let version = u16::from_le_bytes([file[4], file[5]]);
+        if version > FORMAT_VERSION {
+            return Err(Error::VaultNewer(version));
+        }
+        if version != FORMAT_VERSION || file.len() < HEADER_LEN + TAG_LEN {
+            return Err(Error::VaultDamaged(
+                "the file is truncated or malformed".into(),
+            ));
+        }
+        let kdf = KdfParams {
+            m_kib: u32_at(file, 6),
+            t: u32_at(file, 10),
+            p: u32_at(file, 14),
+        }
+        .check()?;
+        Ok((kdf, file[18..KDF_END].try_into().unwrap()))
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(HEADER_LEN + 4096);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        for v in [self.kdf.m_kib, self.kdf.t, self.kdf.p] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&self.salt);
+        let wrap_nonce = random::<NONCE_LEN>()?;
+        let wrapped = seal(
+            &self.password_key,
+            &wrap_nonce,
+            &out,
+            self.data_key.as_ref(),
+        )?;
+        out.extend_from_slice(&wrap_nonce);
+        out.extend_from_slice(&wrapped);
+        out.extend_from_slice(&random::<NONCE_LEN>()?);
+        let body = Zeroizing::new(
+            serde_json::to_vec(&self.store).map_err(|e| Error::VaultDamaged(e.to_string()))?,
+        );
+        let nonce: [u8; NONCE_LEN] = out[WRAPPED_END..].try_into().unwrap();
+        let sealed = seal(&self.data_key, &nonce, &out, &body)?;
+        out.extend_from_slice(&sealed);
+        Ok(out)
+    }
+
+    /// Save atomically. The previous file stays as `vault.bin.bak` until the new one has been
+    /// read back and verified.
+    pub fn save(&self) -> Result<()> {
+        let bytes = self.encode()?;
+        let bak = self.backup_path();
+        if self.path.exists() {
+            fs::copy(&self.path, &bak)?;
+        }
+        write_atomic(&self.path, &bytes)?;
+        let back = fs::read(&self.path)?;
+        let ok = back == bytes
+            && open(
+                &self.data_key,
+                &back[WRAPPED_END..HEADER_LEN],
+                &back[..HEADER_LEN],
+                &back[HEADER_LEN..],
+            )
+            .is_some_and(|mut b| {
+                b.zeroize();
+                true
+            });
+        if !ok {
+            return Err(Error::VaultDamaged(
+                "the saved file did not read back; the previous one is kept as vault.bin.bak"
+                    .into(),
+            ));
+        }
+        let _ = fs::remove_file(bak);
+        Ok(())
+    }
+
+    /// Re-wrap the data key under a new password (fresh salt) and save.
+    pub fn change_password(&mut self, new_password: &str) -> Result<()> {
+        let salt = random()?;
+        self.password_key = self.kdf.derive(new_password, &salt)?;
+        self.salt = salt;
+        self.save()
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn backup_path(&self) -> PathBuf {
+        let mut p = self.path.clone().into_os_string();
+        p.push(".bak");
+        p.into()
+    }
+}
+
+/// Locking: wipe the decrypted contents (the keys wipe themselves through `Zeroizing`).
+/// shortcut: copies of `Store` made by callers are not wiped; keep secrets inside the Vault.
+impl Drop for Vault {
+    fn drop(&mut self) {
+        self.store.wipe();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// Cheap settings: the KDF cost is not what these tests are about.
+    const FAST: KdfParams = KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("terminax-vault-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("vault.bin")
+    }
+
+    fn sample(path: &Path) -> Vault {
+        let mut v = Vault::create_with(path, "correct horse", FAST).unwrap();
+        v.store.secrets.insert("prod-db".into(), "hunter2".into());
+        v.store.history.push("ssh deploy@prod".into());
+        v.save().unwrap();
+        v
+    }
+
+    #[test]
+    fn round_trip() {
+        let p = temp("round");
+        let v = sample(&p);
+        let back = Vault::unlock(&p, "correct horse").unwrap();
+        assert_eq!(back.store, v.store);
+        assert!(
+            !v.backup_path().exists(),
+            "backup removed after a verified save"
+        );
+        let raw = fs::read(&p).unwrap();
+        assert!(
+            !raw.windows(7).any(|w| w == b"hunter2"),
+            "no plaintext on disk"
+        );
+    }
+
+    #[test]
+    fn create_refuses_to_overwrite() {
+        let p = temp("exists");
+        sample(&p);
+        assert!(Vault::create_with(&p, "x", FAST).is_err());
+        assert!(
+            Vault::unlock(&p, "correct horse").is_ok(),
+            "original untouched"
+        );
+    }
+
+    #[test]
+    fn wrong_password_fails_cleanly() {
+        let p = temp("wrong");
+        sample(&p);
+        assert!(matches!(
+            Vault::unlock(&p, "Correct horse"),
+            Err(Error::WrongPassword)
+        ));
+    }
+
+    #[test]
+    fn every_flipped_byte_is_caught() {
+        let p = temp("flip");
+        sample(&p);
+        let good = fs::read(&p).unwrap();
+        for i in 0..good.len() {
+            let mut bad = good.clone();
+            bad[i] ^= 0x01;
+            fs::write(&p, &bad).unwrap();
+            assert!(
+                Vault::unlock(&p, "correct horse").is_err(),
+                "flip at byte {i} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn truncated_files_fail_cleanly() {
+        let p = temp("trunc");
+        sample(&p);
+        let good = fs::read(&p).unwrap();
+        for len in [0, 3, 6, 20, HEADER_LEN - 1, HEADER_LEN, good.len() - 1] {
+            fs::write(&p, &good[..len]).unwrap();
+            assert!(
+                Vault::unlock(&p, "correct horse").is_err(),
+                "length {len} accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn newer_format_is_refused_not_overwritten() {
+        let p = temp("newer");
+        sample(&p);
+        let mut raw = fs::read(&p).unwrap();
+        raw[4..6].copy_from_slice(&(FORMAT_VERSION + 1).to_le_bytes());
+        fs::write(&p, &raw).unwrap();
+        assert!(matches!(
+            Vault::unlock(&p, "correct horse"),
+            Err(Error::VaultNewer(2))
+        ));
+        assert_eq!(fs::read(&p).unwrap(), raw);
+    }
+
+    #[test]
+    fn hostile_kdf_settings_are_refused_before_deriving() {
+        let p = temp("kdf");
+        sample(&p);
+        let mut raw = fs::read(&p).unwrap();
+        raw[6..10].copy_from_slice(&u32::MAX.to_le_bytes()); // 4 TiB of memory
+        fs::write(&p, &raw).unwrap();
+        let start = Instant::now();
+        assert!(matches!(
+            Vault::unlock(&p, "correct horse"),
+            Err(Error::VaultDamaged(_))
+        ));
+        assert!(start.elapsed().as_millis() < 100);
+    }
+
+    #[test]
+    fn change_password() {
+        let p = temp("change");
+        let mut v = sample(&p);
+        v.change_password("battery staple").unwrap();
+        assert!(matches!(
+            Vault::unlock(&p, "correct horse"),
+            Err(Error::WrongPassword)
+        ));
+        assert_eq!(Vault::unlock(&p, "battery staple").unwrap().store, v.store);
+    }
+
+    /// Default cost should make unlock take roughly 0.3–1 s on a desktop (optimized build).
+    #[test]
+    fn default_cost_is_measured() {
+        let p = temp("cost");
+        let start = Instant::now();
+        drop(Vault::create(&p, "pw").unwrap());
+        let create = start.elapsed();
+        let start = Instant::now();
+        drop(Vault::unlock(&p, "pw").unwrap());
+        println!(
+            "vault default cost: create {create:?}, unlock {:?}",
+            start.elapsed()
+        );
+    }
+}

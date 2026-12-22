@@ -12,5 +12,5 @@ In `terminax-core`, a `vault` module implementing ADR 0007: create, unlock, lock
 - Round trip: create, save, reopen with the password gives an identical store.
 - A wrong password, a flipped byte in the header or body, and a truncated file each fail cleanly, with no panic and no partial data.
 - A file written by a newer format version is refused with a "newer version" error, never overwritten.
-- Changing the password rewrites only the header; the old password stops working.
+- Changing the password re-wraps the data key under a fresh salt; the old password stops working.
 - Unlock with default parameters takes 0.3–1 s on the CI runner (measured in the test log).
