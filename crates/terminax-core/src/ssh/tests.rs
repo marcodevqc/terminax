@@ -29,6 +29,23 @@ struct Try {
     key: Option<(&'static str, Option<&'static str>)>,
     agent: Option<std::path::PathBuf>,
     answers: Vec<Option<(Vec<&'static str>, bool)>>,
+    /// Jump Hosts ahead of the destination, outermost first.
+    jumps: Vec<Hop>,
+}
+
+/// A Jump Host hop for `f`: trusted, with its password saved.
+fn jump(f: &Fixture) -> Hop {
+    Hop {
+        target: Target {
+            host: "127.0.0.1".into(),
+            port: f.addr.port(),
+            user: USER.into(),
+        },
+        known: Some(known(f)),
+        methods: vec![Login::Password],
+        password: Some(Zeroizing::new(PASSWORD.into())),
+        key: None,
+    }
 }
 
 impl Try {
@@ -40,6 +57,7 @@ impl Try {
             key: None,
             agent: None,
             answers: Vec::new(),
+            jumps: Vec::new(),
         }
     }
 }
@@ -71,7 +89,7 @@ fn run(f: &Fixture, t: Try) -> Outcome {
         Box::pin(async move { a })
     });
     let (tx, rx) = mpsc::channel();
-    let opts = Options {
+    let dest = Hop {
         target: Target {
             host: "127.0.0.1".into(),
             port: f.addr.port(),
@@ -86,6 +104,9 @@ fn run(f: &Fixture, t: Try) -> Outcome {
             text: Zeroizing::new(text.into()),
             passphrase: pass.map(|p| Zeroizing::new(p.into())),
         }),
+    };
+    let opts = Options {
+        hops: t.jumps.into_iter().chain([dest]).collect(),
         agent_socket: t.agent,
         prompter,
         size: Size {
@@ -189,7 +210,7 @@ fn refused_password_asks_again_and_offers_to_save() {
     );
     assert!(o.prompts[0].offer_save && !o.prompts[0].fields[0].echo);
     let (c, _) = connected(o);
-    assert!(matches!(&c.saves[..], [Save::Password(p)] if p.as_str() == PASSWORD));
+    assert!(matches!(&c.saves[..], [(0, Save::Password(p))] if p.as_str() == PASSWORD));
 }
 
 #[test]
@@ -244,7 +265,7 @@ fn encrypted_key_asks_until_the_passphrase_is_right() {
     );
     let (c, _) = connected(o);
     assert!(
-        matches!(&c.saves[..], [Save::Passphrase { key_id, value }] if key_id == "k1" && value.as_str() == "correct horse")
+        matches!(&c.saves[..], [(0, Save::Passphrase { key_id, value })] if key_id == "k1" && value.as_str() == "correct horse")
     );
 }
 
@@ -387,10 +408,13 @@ fn unknown_host_is_reported_before_any_credential() {
     );
     match o.result.err().expect("not trusted") {
         Failure::UnknownHost {
+            host,
+            port,
             key_type,
             fingerprint: fp,
             key,
         } => {
+            assert_eq!((host.as_str(), port), ("127.0.0.1", f.addr.port()));
             assert_eq!(key_type, "ssh-ed25519");
             assert_eq!(fp, fingerprint(&f.key));
             assert!(fp.starts_with("SHA256:"));
@@ -479,15 +503,17 @@ fn real_openssh_smoke() {
         let (tx, rx) = mpsc::channel();
         let prompter: Prompter = Arc::new(|_| Box::pin(async { None }));
         let opts = Options {
-            target: Target {
-                host: host.into(),
-                port,
-                user: user.into(),
-            },
-            known,
-            methods: vec![Login::Password],
-            password: Some(Zeroizing::new(pw.into())),
-            key: None,
+            hops: vec![Hop {
+                target: Target {
+                    host: host.into(),
+                    port,
+                    user: user.into(),
+                },
+                known,
+                methods: vec![Login::Password],
+                password: Some(Zeroizing::new(pw.into())),
+                key: None,
+            }],
             agent_socket: None,
             prompter,
             size: Size { cols: 90, rows: 25 },
@@ -511,4 +537,138 @@ fn real_openssh_smoke() {
     let (out, exit) = read_until(&rx, "");
     assert!(out.contains("T=xterm-256color C=90"), "{out}");
     assert_eq!(exit, Some(Some(3)));
+}
+
+#[test]
+fn two_jump_hosts_carry_the_session() {
+    let (outer, middle, dest) = (fixture::start(30), fixture::start(31), fixture::start(32));
+    let mut t = Try::new(&dest, &[Login::Password]);
+    t.jumps = vec![jump(&outer), jump(&middle)];
+    t.answers = vec![Some((vec![PASSWORD], true))];
+    let o = run(&dest, t);
+    assert_eq!(o.prompts.len(), 1, "only the destination asks");
+    assert_eq!(o.prompts[0].hop, format!("{USER}@127.0.0.1"));
+    let (mut c, rx) = connected(o);
+    assert!(
+        matches!(&c.saves[..], [(2, Save::Password(_))]),
+        "a save names its hop"
+    );
+    read_until(&rx, "ready");
+    c.session.write(b"through").unwrap();
+    assert!(read_until(&rx, "through").0.contains("through"));
+    // Each Jump Host forwarded exactly the next hop, and every hop logged in on its own.
+    assert_eq!(
+        *outer.seen.forwards.lock().unwrap(),
+        [format!("127.0.0.1:{}", middle.addr.port())]
+    );
+    assert_eq!(
+        *middle.seen.forwards.lock().unwrap(),
+        [format!("127.0.0.1:{}", dest.addr.port())]
+    );
+    for f in [&outer, &middle, &dest] {
+        assert_eq!(*f.seen.accepted.lock().unwrap(), ["password"]);
+    }
+    c.session.close();
+    assert!(
+        read_until(&rx, "").1.is_some(),
+        "closing ends the whole chain"
+    );
+}
+
+#[test]
+fn changed_key_on_the_middle_hop_blocks_the_chain() {
+    let (outer, middle, dest, impostor) = (
+        fixture::start(33),
+        fixture::start(34),
+        fixture::start(35),
+        fixture::start(36),
+    );
+    let mut t = Try::new(&dest, &[Login::Password]);
+    t.password = Some(PASSWORD);
+    let mut mid = jump(&middle);
+    mid.known = Some(KnownHost {
+        port: middle.addr.port(),
+        ..known(&impostor)
+    });
+    t.jumps = vec![jump(&outer), mid];
+    match run(&dest, t).result.err().expect("blocked") {
+        Failure::ChangedHost {
+            host,
+            port,
+            fingerprint: fp,
+            ..
+        } => {
+            assert_eq!(
+                (host.as_str(), port),
+                ("127.0.0.1", middle.addr.port()),
+                "names the hop"
+            );
+            assert_eq!(fp, fingerprint(&middle.key));
+        }
+        other => panic!("expected ChangedHost, got {other:?}"),
+    }
+    assert_eq!(
+        middle.seen.auths(),
+        0,
+        "no credential goes to the changed hop"
+    );
+    assert_eq!(dest.seen.auths(), 0);
+    assert!(
+        dest.seen.forwards.lock().unwrap().is_empty()
+            && middle.seen.forwards.lock().unwrap().is_empty()
+    );
+}
+
+#[test]
+fn an_unknown_destination_behind_a_jump_host_is_reported_by_name() {
+    let (outer, dest) = (fixture::start(37), fixture::start(38));
+    let mut t = Try::new(&dest, &[Login::Password]);
+    t.known = None;
+    t.jumps = vec![jump(&outer)];
+    match run(&dest, t).result.err() {
+        Some(Failure::UnknownHost {
+            port,
+            fingerprint: fp,
+            ..
+        }) => {
+            assert_eq!(port, dest.addr.port());
+            assert_eq!(fp, fingerprint(&dest.key));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(dest.seen.auths(), 0);
+}
+
+#[test]
+fn jump_host_failures_say_which_hop() {
+    let (outer, dest) = (fixture::start(39), fixture::start(40));
+    let mut t = Try::new(&dest, &[Login::Password]);
+    t.password = Some(PASSWORD);
+    let mut j = jump(&outer);
+    j.password = Some(Zeroizing::new("wrong".into()));
+    t.jumps = vec![j];
+    t.answers = vec![None];
+    // The Jump Host's own prompt is labelled with its hop, then cancelling stops everything.
+    let o = run(&dest, t);
+    assert_eq!(o.prompts[0].hop, format!("{USER}@127.0.0.1"));
+    assert_eq!(o.result.err(), Some(Failure::Cancelled));
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut t = Try::new(&dest, &[Login::Password]);
+    t.jumps = vec![jump(&outer)];
+    let gone = Fixture {
+        addr: ([127, 0, 0, 1], port).into(),
+        key: dest.key.clone(),
+        seen: dest.seen.clone(),
+    };
+    match run(&gone, t).result.err() {
+        Some(Failure::Unreachable { reason }) => {
+            assert!(reason.contains("the Jump Host could not reach"), "{reason}")
+        }
+        other => panic!("{other:?}"),
+    }
 }

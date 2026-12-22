@@ -57,14 +57,16 @@ export const vaultSetKeychain = (enabled: boolean) =>
 
 /** What the backend reports when an SSH connection does not become a Session (ssh.rs `Failure`). */
 type Failure =
-  | { kind: "unknown-host"; keyType: string; fingerprint: string; key: string }
-  | { kind: "changed-host"; keyType: string; fingerprint: string; knownFingerprint: string }
+  | { kind: "unknown-host"; host: string; port: number; keyType: string; fingerprint: string; key: string }
+  | { kind: "changed-host"; host: string; port: number; keyType: string; fingerprint: string; knownFingerprint: string }
   | { kind: "auth-failed"; detail: string }
   | { kind: "cancelled" }
   | { kind: "unreachable" | "other"; reason: string };
 
 /** A question the server or a key needs answered (ssh/auth.rs `Prompt`). Hidden fields are masked. */
 export type SshPrompt = {
+  /** The server asking, `user@host`: a Jump Host or the destination. */
+  hop: string;
   title: string;
   instructions: string;
   fields: { label: string; echo: boolean }[];
@@ -76,8 +78,9 @@ export type SshPrompt = {
 export type SshState =
   | { phase: "connecting" | "authenticating" }
   | { phase: "prompt"; id: number; prompt: SshPrompt }
-  | { phase: "unknown-host"; keyType: string; fingerprint: string }
-  | { phase: "changed-host"; keyType: string; fingerprint: string; knownFingerprint: string }
+  /** `host` and `port` name the hop that answered: a Jump Host or the destination. */
+  | { phase: "unknown-host"; host: string; port: number; keyType: string; fingerprint: string }
+  | { phase: "changed-host"; host: string; port: number; keyType: string; fingerprint: string; knownFingerprint: string }
   | { phase: "failed"; reason: string };
 
 const capital = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
@@ -86,9 +89,9 @@ export function failureState(e: unknown): SshState {
   const f = (typeof e === "object" && e && "kind" in e ? e : { kind: "other", reason: String(e) }) as Failure;
   switch (f.kind) {
     case "unknown-host":
-      return { phase: "unknown-host", keyType: f.keyType, fingerprint: f.fingerprint };
+      return { phase: "unknown-host", host: f.host, port: f.port, keyType: f.keyType, fingerprint: f.fingerprint };
     case "changed-host":
-      return { phase: "changed-host", keyType: f.keyType, fingerprint: f.fingerprint, knownFingerprint: f.knownFingerprint };
+      return { phase: "changed-host", host: f.host, port: f.port, keyType: f.keyType, fingerprint: f.fingerprint, knownFingerprint: f.knownFingerprint };
     case "cancelled":
       return { phase: "failed", reason: "Not connected." };
     case "auth-failed":
@@ -127,8 +130,9 @@ export const sshPromptAnswer = (id: number, answer: { values: string[]; save: bo
 export const knownHostTrust = (host: string, port: number, fingerprint: string) =>
   inTauri ? invoke<void>("known_host_trust", { host, port, fingerprint }) : demoSsh.trust(`${host}:${port}`);
 
-// shortcut: browser-preview SSH. The first contact asks for trust; hosts named "staging*" have a
-// changed key; "mfa*" hosts ask for a password and then a code (any 6 digits); others take "demo".
+// shortcut: browser-preview SSH. The first contact with each hop asks for trust; hosts named
+// "staging*" have a changed key; "mfa*" hosts ask for a password and then a code (any 6
+// digits); others take "demo". Jump Hosts are walked like the backend does, outermost first.
 const demoSsh = (() => {
   const trusted = new Set<string>();
   const waiting = new Map<number, (a: { values: string[]; save: boolean } | null) => void>();
@@ -140,31 +144,45 @@ const demoSsh = (() => {
       waiting.set(id, (a) => (a ? resolve(a.values) : reject({ kind: "cancelled" })));
       cb.onPrompt(id, prompt);
     });
-  const secret = (title: string, label: string, error: string | null, offerSave = true): SshPrompt => ({ title, instructions: "", fields: [{ label, echo: false }], offerSave, error });
+  const secret = (title: string, label: string, error: string | null) => ({ title, instructions: "", fields: [{ label, echo: false }], offerSave: true, error });
   return {
     async open(profileId: string, cb: SshCallbacks): Promise<{ id: number; method: Login }> {
-      const p = (await demoProfiles.list()).find((x) => x.id === profileId);
-      if (!p) throw { kind: "other", reason: "this Profile no longer exists" };
-      await wait(400);
-      const addr = `${p.host}:${p.port}`;
-      if (p.host.startsWith("staging")) throw { kind: "changed-host", keyType: "ssh-ed25519", fingerprint: "SHA256:Xn2v0dQ8pH6Jk1y9aTqLr4mWcZb7sEuNfGhI3oPdK5A", knownFingerprint: "SHA256:qF7cM2hR9tVw1xYz4LbN8eKd6sJpA3uG0iOoTnBmC5E" };
-      if (!trusted.has(addr)) throw { kind: "unknown-host", keyType: "ssh-ed25519", fingerprint: "SHA256:jR4m9Qx2Lw7TzN1bVc8KdF5hYs3pGeA6uIoWnMtXq0E", key: "" };
-      cb.onAuthenticating();
-      const who = `${p.user || "you"}@${p.host}`;
+      const all = await demoProfiles.list();
+      const chain: Profile[] = [];
+      for (let id: string | null = profileId; id; id = chain[chain.length - 1]!.jump) {
+        const p = all.find((x) => x.id === id);
+        if (!p) throw { kind: "other", reason: "the Jump Host Profile no longer exists" };
+        chain.push(p);
+      }
+      let method: Login = "password";
+      // Outermost Jump Host first, as the backend does.
+      for (const [i, p] of chain.reverse().entries()) {
+        await wait(400);
+        const hostKey = { host: p.host, port: p.port, keyType: "ssh-ed25519" };
+        if (p.host.startsWith("staging")) throw { kind: "changed-host", ...hostKey, fingerprint: "SHA256:Xn2v0dQ8pH6Jk1y9aTqLr4mWcZb7sEuNfGhI3oPdK5A", knownFingerprint: "SHA256:qF7cM2hR9tVw1xYz4LbN8eKd6sJpA3uG0iOoTnBmC5E" };
+        if (!trusted.has(`${p.host}:${p.port}`)) throw { kind: "unknown-host", ...hostKey, fingerprint: "SHA256:jR4m9Qx2Lw7TzN1bVc8KdF5hYs3pGeA6uIoWnMtXq0E", key: "" };
+        cb.onAuthenticating();
+        method = await this.login(p, cb, i < chain.length - 1);
+      }
+      return { id: await demo.open(cb.onEvent), method };
+    },
+    async login(p: Profile, cb: SshCallbacks, isJump: boolean): Promise<Login> {
+      const hop = `${p.user || "you"}@${p.host}`;
+      const fail = (detail: string) => ({ kind: "auth-failed", detail: isJump ? `Jump Host ${hop}: ${detail}` : detail });
       if (p.host.startsWith("mfa")) {
-        await ask(cb, { title: "Two-step login", instructions: "", fields: [{ label: "Password: ", echo: false }], offerSave: false, error: null });
-        const [code] = await ask(cb, { title: "Two-step login", instructions: "Open your authenticator app.", fields: [{ label: "Verification code: ", echo: true }], offerSave: false, error: null });
-        if (!/^\d{6}$/.test(code ?? "")) throw { kind: "auth-failed", detail: "keyboard-interactive: refused" };
-        return { id: await demo.open(cb.onEvent), method: "keyboard-interactive" };
+        await ask(cb, { hop, title: "Two-step login", instructions: "", fields: [{ label: "Password: ", echo: false }], offerSave: false, error: null });
+        const [code] = await ask(cb, { hop, title: "Two-step login", instructions: "Open your authenticator app.", fields: [{ label: "Verification code: ", echo: true }], offerSave: false, error: null });
+        if (!/^\d{6}$/.test(code ?? "")) throw fail("keyboard-interactive: refused");
+        return "keyboard-interactive";
       }
       let error: string | null = null;
       for (let i = 0; i < 3; i++) {
-        const [pw] = await ask(cb, secret(`Password for ${who}`, "Password", error));
+        const [pw] = await ask(cb, { hop, ...secret(`Password for ${hop}`, "Password", error) });
         await wait(300);
-        if (pw === "demo") return { id: await demo.open(cb.onEvent), method: p.logins[0] ?? "password" };
+        if (pw === "demo") return p.logins[0] ?? "password";
         error = "The server refused this password.";
       }
-      throw { kind: "auth-failed", detail: "password: refused" };
+      throw fail("password: refused");
     },
     trust: async (addr: string) => void trusted.add(addr),
     async answer(id: number, a: { values: string[]; save: boolean } | null) {
@@ -193,6 +211,7 @@ const demoProfiles = (() => {
         mk(4, "build-runner", "Staging", ["ci"]),
         mk(5, "nas", "", ["home"], "#56b6c2"),
         mk(6, "mfa-bastion", "Production", ["mfa"]),
+        { ...mk(7, "app-internal", "Production", ["web"]), jump: "demo-6" },
       ];
   const unlocked = async () => {
     if (!(await demoVault.status()).unlocked) throw new Error("Unlock the Vault first");

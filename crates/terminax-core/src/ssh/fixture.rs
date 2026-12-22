@@ -1,6 +1,7 @@
 //! An in-process SSH server for tests: user `alice`, password `s3cret-pw`. It echoes input,
 //! reports PTY sizes, and `exit N` ends the shell with code N.
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,7 +11,7 @@ use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::{PrivateKey, PublicKey};
 use russh::server::{self, Auth, Msg, Server as _, Session};
 use russh::{Channel, ChannelId};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 use super::RUNTIME;
 
@@ -39,6 +40,8 @@ pub struct Seen {
     /// The PTY size requested, then each resize.
     pub sizes: Arc<Mutex<Vec<(u32, u32)>>>,
     pub term: Arc<Mutex<String>>,
+    /// `host:port` of each forwarding asked of this server as a Jump Host.
+    pub forwards: Arc<Mutex<Vec<String>>>,
 }
 
 impl Seen {
@@ -69,6 +72,7 @@ pub fn start(seed: u8) -> Fixture {
     let mut srv = Srv {
         seen: seen.clone(),
         ki_step: 0,
+        shells: HashSet::new(),
     };
     RUNTIME.spawn(async move {
         let _ = srv.run_on_socket(config, &listener).await;
@@ -85,6 +89,8 @@ struct Srv {
     seen: Seen,
     /// Keyboard-interactive: 0 nothing asked, 1 password asked, 2 code asked.
     ki_step: u8,
+    /// Shell channels; forwarded (Jump Host) channels are not echoed.
+    shells: HashSet<ChannelId>,
 }
 
 impl server::Server for Srv {
@@ -156,12 +162,43 @@ impl server::Handler for Srv {
         Ok(next.1)
     }
 
-    async fn channel_open_session(
+    /// Acts as a Jump Host: connects to `host:port` and joins it to the channel.
+    async fn channel_open_direct_tcpip(
         &mut self,
-        _: Channel<Msg>,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _: &str,
+        _: u32,
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.seen
+            .forwards
+            .lock()
+            .unwrap()
+            .push(format!("{host}:{port}"));
+        let port = u16::try_from(port).unwrap_or(0);
+        match TcpStream::connect((host, port)).await {
+            Ok(mut tcp) => {
+                reply.accept().await;
+                RUNTIME.spawn(async move {
+                    let mut ch = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut ch, &mut tcp).await;
+                });
+            }
+            Err(_) => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
+        }
+        Ok(())
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.shells.insert(channel.id());
         reply.accept().await;
         Ok(())
     }
@@ -210,6 +247,9 @@ impl server::Handler for Srv {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if !self.shells.contains(&channel) {
+            return Ok(());
+        }
         let text = String::from_utf8_lossy(data);
         if let Some(code) = text
             .trim()

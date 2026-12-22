@@ -12,6 +12,7 @@ use terminax_core::Error;
 use terminax_core::profile::Profile;
 
 use terminax_core::keys::{self, KeyEntry};
+use terminax_core::profile;
 use terminax_core::ssh::KnownHost;
 use terminax_core::vault::{Store, Vault};
 use zeroize::Zeroizing;
@@ -342,13 +343,12 @@ pub fn profiles_list(state: State<'_, VaultState>) -> CmdResult<Vec<Profile>> {
 /// Insert or replace by id.
 #[tauri::command]
 pub fn profile_save(state: State<'_, VaultState>, profile: Profile) -> CmdResult<()> {
+    save_profile(&state, profile)
+}
+
+fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<()> {
     profile.validate().map_err(|e| e.to_string())?;
-    edit_vault(&state, |e| {
-        if let Some(j) = &profile.jump
-            && !e.profiles.iter().any(|p| &p.id == j)
-        {
-            return Err("The Jump Host Profile no longer exists".into());
-        }
+    edit_vault(state, |e| {
         if let Some(k) = &profile.key
             && !e.keys.iter().any(|x| &x.id == k)
         {
@@ -363,6 +363,17 @@ pub fn profile_save(state: State<'_, VaultState>, profile: Profile) -> CmdResult
                 *p = profile;
             }
             None => e.profiles.push(profile),
+        }
+        // One change can close a loop or lengthen chains through it: check every chain. A
+        // failure here puts the Profiles back.
+        for p in e.profiles.iter() {
+            profile::chain(e.profiles, &p.id).map_err(|err| {
+                let m = crate::ssh_cmd::reason(err);
+                let mut c = m.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().chain(c).collect())
+                    .unwrap_or(m)
+            })?;
         }
         Ok(())
     })
@@ -606,5 +617,31 @@ mod tests {
         assert_eq!(store.profiles[0].key, None);
         drop(open);
         assert!(secrets(&s).is_empty());
+    }
+
+    fn profile(id: &str, jump: Option<&str>) -> Profile {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id.to_uppercase(), "host": "h", "port": 22, "user": "u",
+            "logins": ["password"], "jump": jump,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_jump_host_loop_is_refused_and_nothing_changes() {
+        let s = unlocked("loop");
+        save_profile(&s, profile("a", None)).unwrap();
+        save_profile(&s, profile("b", Some("a"))).unwrap();
+        let e = save_profile(&s, profile("a", Some("b"))).unwrap_err();
+        assert_eq!(e, "These Jump Hosts form a loop: A → B → A");
+        let open = s.open.lock().unwrap();
+        let a = &open.as_ref().unwrap().store.profiles[0];
+        assert_eq!(a.jump, None, "the refused edit was undone");
+        drop(open);
+        assert!(
+            save_profile(&s, profile("c", Some("gone")))
+                .unwrap_err()
+                .contains("no longer exists")
+        );
     }
 }

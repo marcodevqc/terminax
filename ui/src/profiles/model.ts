@@ -73,6 +73,20 @@ export function moveLogin(chosen: Login[], l: Login, by: -1 | 1): Login[] {
   return next;
 }
 
+/** Profiles `id` may use as its Jump Host: not itself, nor any whose own chain reaches it. */
+export function jumpCandidates(all: Profile[], id: string): Profile[] {
+  const byId = new Map(all.map((p) => [p.id, p]));
+  const reaches = (p: Profile) => {
+    const seen = new Set<string>();
+    for (let at: Profile | undefined = p; at && !seen.has(at.id); at = at.jump ? byId.get(at.jump) : undefined) {
+      if (at.id === id) return true;
+      seen.add(at.id);
+    }
+    return false;
+  };
+  return all.filter((p) => !reaches(p));
+}
+
 export const parseTags = (s: string) => [...new Set(s.split(",").map((t) => t.trim()).filter(Boolean))];
 
 export function toForm(p: Profile): ProfileForm {

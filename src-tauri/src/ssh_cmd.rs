@@ -13,10 +13,10 @@ use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use terminax_core::flow::Flow;
 use terminax_core::keys;
-use terminax_core::profile::Login;
+use terminax_core::profile::{self, Login, Profile};
 use terminax_core::session::{Event, Size};
 use terminax_core::ssh::{
-    self, Answer, Failure, KeyMaterial, KnownHost, Options, Prompter, Save, Target,
+    self, Answer, Failure, Hop, KeyMaterial, KnownHost, Options, Prompter, Save, Target,
 };
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
@@ -119,6 +119,24 @@ fn other(reason: impl Into<String>) -> Failure {
     }
 }
 
+/// What one hop needs from the Vault.
+struct Loaded {
+    profile: Profile,
+    known: Option<KnownHost>,
+    saved: Option<Zeroizing<String>>,
+    key: Option<keys::KeyEntry>,
+    key_text: Option<Zeroizing<String>>,
+    passphrase: Option<Zeroizing<String>>,
+}
+
+/// A Profile error's message without the "invalid Profile" prefix, for the user.
+pub fn reason(e: terminax_core::Error) -> String {
+    match e {
+        terminax_core::Error::Profile(m) => m,
+        e => e.to_string(),
+    }
+}
+
 #[derive(Serialize)]
 pub struct Opened {
     id: u32,
@@ -137,77 +155,86 @@ pub async fn ssh_open(
     rows: u16,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Opened, Failure> {
-    let (profile, known, saved, key_entry, key_text, passphrase, (epoch, mut locked)) = {
+    // Everything comes from one look at the Vault, under its lock (see `Prompts::watch`).
+    let (loaded, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
         let v = open
             .as_ref()
             .ok_or_else(|| other("Unlock the Vault to connect"))?;
-        let p = v
-            .store
-            .profiles
-            .iter()
-            .find(|p| p.id == profile_id)
-            .cloned()
-            .ok_or_else(|| other("This Profile no longer exists"))?;
-        let known = v
-            .store
-            .known_hosts
-            .iter()
-            .find(|k| k.host == p.host && k.port == p.port)
-            .cloned();
+        let chain = profile::chain(&v.store.profiles, &profile_id).map_err(|e| other(reason(e)))?;
         let secret = |name: String| {
             v.store
                 .secrets
                 .get(&name)
                 .map(|s| Zeroizing::new(s.clone()))
         };
-        let saved = secret(password_key(&p.id));
-        let entry = p
-            .key
-            .as_ref()
-            .and_then(|k| v.store.keys.iter().find(|e| &e.id == k))
-            .cloned();
-        let text = entry
-            .as_ref()
-            .and_then(|e| secret(keys::secret_name(&e.id)));
-        let pass = entry
-            .as_ref()
-            .and_then(|e| secret(keys::passphrase_name(&e.id)));
-        (p, known, saved, entry, text, pass, prompts.watch())
-    };
-    if profile.jump.is_some() {
-        return Err(other(
-            "Jump Hosts are not available in this build yet; clear it in the Profile to connect directly",
-        ));
-    }
-    // Only read a key file when a key login will be tried, and outside the Vault lock.
-    let key = match key_entry {
-        Some(e) if profile.logins.contains(&Login::Key) => {
-            let text = match (&e.path, key_text) {
-                (Some(path), _) => read_key_file(path).map_err(other)?,
-                (None, Some(t)) => t,
-                (None, None) => return Err(other("The key's contents are missing from the Vault")),
-            };
-            Some(KeyMaterial {
-                id: e.id,
-                name: e.name,
-                text,
-                passphrase,
+        let loaded: Vec<Loaded> = chain
+            .into_iter()
+            .rev() // outermost Jump Host first
+            .map(|p| {
+                let key = p
+                    .key
+                    .as_ref()
+                    .and_then(|k| v.store.keys.iter().find(|e| &e.id == k))
+                    .cloned();
+                Loaded {
+                    known: v
+                        .store
+                        .known_hosts
+                        .iter()
+                        .find(|k| k.host == p.host && k.port == p.port)
+                        .cloned(),
+                    saved: secret(password_key(&p.id)),
+                    key_text: key.as_ref().and_then(|e| secret(keys::secret_name(&e.id))),
+                    passphrase: key
+                        .as_ref()
+                        .and_then(|e| secret(keys::passphrase_name(&e.id))),
+                    key,
+                    profile: p.clone(),
+                }
             })
-        }
-        _ => None,
+            .collect();
+        (loaded, prompts.watch())
     };
+    let mut profiles = Vec::with_capacity(loaded.len());
+    let mut hops = Vec::with_capacity(loaded.len());
+    for l in loaded {
+        // Only read a key file when a key login will be tried, and outside the Vault lock.
+        let key = match l.key {
+            Some(e) if l.profile.logins.contains(&Login::Key) => {
+                let text = match (&e.path, l.key_text) {
+                    (Some(path), _) => read_key_file(path).map_err(other)?,
+                    (None, Some(t)) => t,
+                    (None, None) => {
+                        return Err(other("The key's contents are missing from the Vault"));
+                    }
+                };
+                Some(KeyMaterial {
+                    id: e.id,
+                    name: e.name,
+                    text,
+                    passphrase: l.passphrase,
+                })
+            }
+            _ => None,
+        };
+        let p = &l.profile;
+        hops.push(Hop {
+            target: Target {
+                host: p.host.clone(),
+                port: p.port,
+                user: p.user.clone(),
+            },
+            known: l.known,
+            methods: p.logins.clone(),
+            password: l.saved,
+            key,
+        });
+        profiles.push(l.profile);
+    }
 
     let opts = Options {
-        target: Target {
-            host: profile.host.clone(),
-            port: profile.port,
-            user: profile.user.clone(),
-        },
-        known,
-        methods: profile.logins.clone(),
-        password: saved,
-        key,
+        hops,
         agent_socket: None,
         prompter: prompts.prompter(on_event.clone(), epoch),
         size: Size { cols, rows },
@@ -240,21 +267,27 @@ pub async fn ssh_open(
     let connected = match result {
         Ok(c) => c,
         Err(f) => {
+            // The hop that answered: a Jump Host or the destination.
             if let Failure::UnknownHost {
-                key, fingerprint, ..
+                host,
+                port,
+                key,
+                fingerprint,
+                ..
             } = &f
             {
-                pending.0.lock().unwrap().insert(
-                    pending_key(&profile.host, profile.port, fingerprint),
-                    key.clone(),
-                );
+                pending
+                    .0
+                    .lock()
+                    .unwrap()
+                    .insert(pending_key(host, *port, fingerprint), key.clone());
             }
             return Err(f);
         }
     };
     // The Session is up either way; a failed save only means being asked again next time.
-    for save in connected.saves {
-        let p = &profile;
+    for (hop, save) in connected.saves {
+        let p = &profiles[hop];
         let _ = match save {
             // Only if the Profile still points where this password was just accepted.
             Save::Password(pw) => save_secret(&vault, password_key(&p.id), &pw, |e| {
@@ -322,6 +355,7 @@ mod tests {
 
     fn prompt() -> ssh::Prompt {
         ssh::Prompt {
+            hop: "alice@h".into(),
             title: "t".into(),
             instructions: String::new(),
             fields: vec![],

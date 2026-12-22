@@ -48,17 +48,22 @@ pub struct KnownHost {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Failure {
-    #[error("this host is not a Known Host yet")]
+    /// `host` and `port` name the hop that answered: a Jump Host, or the destination.
+    #[error("{host} is not a Known Host yet")]
     #[serde(rename_all = "camelCase")]
     UnknownHost {
+        host: String,
+        port: u16,
         key_type: String,
         fingerprint: String,
         /// What to store if the user trusts it.
         key: String,
     },
-    #[error("the host key has changed")]
+    #[error("the host key of {host} has changed")]
     #[serde(rename_all = "camelCase")]
     ChangedHost {
+        host: String,
+        port: u16,
         key_type: String,
         fingerprint: String,
         known_fingerprint: String,
@@ -81,24 +86,33 @@ pub struct Target {
     pub user: String,
 }
 
-pub struct Options {
+/// One SSH server on the way: a Jump Host or the destination, each with its own Known Host
+/// and login.
+pub struct Hop {
     pub target: Target,
     pub known: Option<KnownHost>,
     pub methods: Vec<Login>,
     /// A password saved in the Vault, tried before asking.
     pub password: Option<Zeroizing<String>>,
     pub key: Option<KeyMaterial>,
+}
+
+pub struct Options {
+    /// Jump Hosts first, outermost first; the destination last. Each inner hop's connection
+    /// runs over a `direct-tcpip` channel of the one before it.
+    pub hops: Vec<Hop>,
     pub agent_socket: Option<std::path::PathBuf>,
     pub prompter: Prompter,
     pub size: Size,
     pub flow: Arc<Flow>,
 }
 
-/// A logged-in Session, the method that worked, and what the user asked to save.
+/// A logged-in Session, the method that logged in to the destination, and what the user asked
+/// to save, each with the index of its hop.
 pub struct Connected {
     pub session: SshSession,
     pub method: Login,
-    pub saves: Vec<Save>,
+    pub saves: Vec<(usize, Save)>,
 }
 
 pub fn fingerprint(key: &PublicKey) -> String {
@@ -164,28 +178,57 @@ fn local_user() -> String {
         .unwrap_or_default()
 }
 
-/// Connect, check the host key, log in and start a shell. `status("authenticating")` is called
-/// once the host is trusted. Events go to `on_event` from a reader thread, as for the local shell.
-pub async fn connect(
-    opts: Options,
-    status: impl Fn(&str) + Send + 'static,
-    on_event: impl FnMut(Event) + Send + 'static,
-) -> std::result::Result<Connected, Failure> {
-    let Options {
+type Handle = client::Handle<Checker>;
+
+async fn bye(s: Handle) {
+    let _ = s.disconnect(Disconnect::ByApplication, "", "en").await;
+}
+
+/// `user@host` as shown in prompts and messages.
+fn hop_label(t: &Target) -> String {
+    let user = if t.user.is_empty() {
+        local_user()
+    } else {
+        t.user.clone()
+    };
+    format!("{user}@{}", t.host)
+}
+
+/// Says which Jump Host a failure came from. Host key failures already name their host.
+fn on_jump(f: Failure, label: &str) -> Failure {
+    match f {
+        Failure::AuthFailed { detail } => Failure::AuthFailed {
+            detail: format!("Jump Host {label}: {detail}"),
+        },
+        Failure::Unreachable { reason } => Failure::Unreachable {
+            reason: format!("Jump Host {label}: {reason}"),
+        },
+        Failure::Other { reason } => Failure::Other {
+            reason: format!("Jump Host {label}: {reason}"),
+        },
+        f => f,
+    }
+}
+
+/// Connect one hop (directly, or through `via`), check its host key and log in.
+async fn open_hop(
+    hop: Hop,
+    via: Option<&Handle>,
+    agent_socket: Option<std::path::PathBuf>,
+    prompter: Prompter,
+    status: &(impl Fn(&str) + Send),
+) -> std::result::Result<(Handle, Login, Vec<Save>), Failure> {
+    let Hop {
         target,
         known,
         methods,
         password,
         key,
-        agent_socket,
-        prompter,
-        size,
-        flow,
-    } = opts;
+    } = hop;
     let known = match known {
         Some(k) => Some(
             PublicKey::from_openssh(&k.key).map_err(|_| Failure::Unreachable {
-                reason: "the saved Known Host key is unreadable".into(),
+                reason: format!("the saved Known Host key of {} is unreadable", target.host),
             })?,
         ),
         None => None,
@@ -201,41 +244,62 @@ pub async fn connect(
         known,
         verdict: verdict.clone(),
     };
-    let addr = (target.host.as_str(), target.port);
-    let mut session =
-        match tokio::time::timeout(CONNECT_TIMEOUT, client::connect(config, addr, handler)).await {
-            Err(_) => {
-                return Err(Failure::Unreachable {
-                    reason: format!(
-                        "no answer from {} within {} s",
-                        target.host,
-                        CONNECT_TIMEOUT.as_secs()
-                    ),
-                });
+    let (host, port) = (target.host.clone(), target.port);
+    // The error says whether the Jump Host could not open the channel (true) or the hop itself
+    // failed: refused its key, or did not answer.
+    let transport = async {
+        match via {
+            None => client::connect(config, (host.as_str(), port), handler)
+                .await
+                .map_err(|e| (false, e)),
+            Some(outer) => {
+                let ch = outer
+                    .channel_open_direct_tcpip(host.clone(), port.into(), "127.0.0.1", 0)
+                    .await
+                    .map_err(|e| (true, e))?;
+                client::connect_stream(config, ch.into_stream(), handler)
+                    .await
+                    .map_err(|e| (false, e))
             }
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                return Err(match verdict.lock().unwrap().take() {
-                    Some(Verdict::Unknown(key)) => Failure::UnknownHost {
-                        key_type: key.algorithm().as_str().to_owned(),
-                        fingerprint: fingerprint(&key),
-                        key: openssh_line(&key),
-                    },
-                    Some(Verdict::Changed { presented, known }) => Failure::ChangedHost {
-                        key_type: presented.algorithm().as_str().to_owned(),
-                        fingerprint: fingerprint(&presented),
-                        known_fingerprint: fingerprint(&known),
-                    },
-                    None => Failure::Unreachable {
-                        reason: e.to_string(),
-                    },
-                });
-            }
-        };
-    let bye = |s: client::Handle<Checker>| async move {
-        let _ = s.disconnect(Disconnect::ByApplication, "", "en").await;
+        }
     };
-
+    let mut session = match tokio::time::timeout(CONNECT_TIMEOUT, transport).await {
+        Err(_) => {
+            return Err(Failure::Unreachable {
+                reason: format!(
+                    "no answer from {host} within {} s",
+                    CONNECT_TIMEOUT.as_secs()
+                ),
+            });
+        }
+        Ok(Ok(s)) => s,
+        Ok(Err((true, e))) => {
+            return Err(Failure::Unreachable {
+                reason: format!("the Jump Host could not reach {host}:{port} ({e})"),
+            });
+        }
+        Ok(Err((false, e))) => {
+            return Err(match verdict.lock().unwrap().take() {
+                Some(Verdict::Unknown(key)) => Failure::UnknownHost {
+                    host,
+                    port,
+                    key_type: key.algorithm().as_str().to_owned(),
+                    fingerprint: fingerprint(&key),
+                    key: openssh_line(&key),
+                },
+                Some(Verdict::Changed { presented, known }) => Failure::ChangedHost {
+                    host,
+                    port,
+                    key_type: presented.algorithm().as_str().to_owned(),
+                    fingerprint: fingerprint(&presented),
+                    known_fingerprint: fingerprint(&known),
+                },
+                None => Failure::Unreachable {
+                    reason: e.to_string(),
+                },
+            });
+        }
+    };
     status("authenticating");
     let user = if target.user.is_empty() {
         local_user()
@@ -243,7 +307,7 @@ pub async fn connect(
         target.user.clone()
     };
     let creds = Creds {
-        label: format!("{user}@{}", target.host),
+        label: hop_label(&target),
         user,
         methods,
         password,
@@ -251,13 +315,72 @@ pub async fn connect(
         agent_socket,
         prompter,
     };
-    let (method, saves) = match auth::login(&mut session, creds).await {
-        Ok(r) => r,
+    match auth::login(&mut session, creds).await {
+        Ok((method, saves)) => Ok((session, method, saves)),
         Err(f) => {
             bye(session).await;
-            return Err(f);
+            Err(f)
         }
-    };
+    }
+}
+
+// shortcut: an unknown host key ends the attempt (UnknownHost) and trusting it reconnects the
+// whole chain, so a Jump Host's login is asked again once per new hop behind it; ask inside the
+// key exchange instead if that repeat bothers users of MFA Jump Hosts.
+/// Connect through each Jump Host in turn, check every host key, log in at every hop and start
+/// a shell at the last. `status("authenticating")` is called as each host is trusted. Events
+/// go to `on_event` from a reader thread, as for the local shell.
+pub async fn connect(
+    opts: Options,
+    status: impl Fn(&str) + Send + 'static,
+    on_event: impl FnMut(Event) + Send + 'static,
+) -> std::result::Result<Connected, Failure> {
+    let Options {
+        hops,
+        agent_socket,
+        prompter,
+        size,
+        flow,
+    } = opts;
+    let n = hops.len();
+    if n == 0 {
+        return Err(Failure::Other {
+            reason: "nothing to connect to".into(),
+        });
+    }
+    // Every hop so far, outermost first; each carries the next one's connection.
+    let mut chain: Vec<Handle> = Vec::with_capacity(n);
+    let mut saves = Vec::new();
+    let mut method = Login::Password;
+    for (i, hop) in hops.into_iter().enumerate() {
+        if i > 0 {
+            status("connecting");
+        }
+        let label = hop_label(&hop.target);
+        match open_hop(
+            hop,
+            chain.last(),
+            agent_socket.clone(),
+            prompter.clone(),
+            &status,
+        )
+        .await
+        {
+            Ok((h, m, s)) => {
+                chain.push(h);
+                method = m;
+                saves.extend(s.into_iter().map(|s| (i, s)));
+            }
+            Err(f) => {
+                for h in chain.into_iter().rev() {
+                    bye(h).await;
+                }
+                return Err(if i + 1 < n { on_jump(f, &label) } else { f });
+            }
+        }
+    }
+    let session = chain.pop().expect("one Handle per hop");
+    let jumps = chain;
 
     let lost = |e: russh::Error| Failure::Unreachable {
         reason: format!("the server would not start a shell: {e}"),
@@ -308,6 +431,10 @@ pub async fn connect(
         }
         let _ = tokio::time::timeout(Duration::from_secs(2), write.close()).await;
         let _ = tokio::time::timeout(Duration::from_secs(2), bye(session)).await;
+        // Innermost first: each Jump Host carries the connection inside it.
+        for j in jumps.into_iter().rev() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), bye(j)).await;
+        }
     });
 
     let reader_flow = flow.clone();

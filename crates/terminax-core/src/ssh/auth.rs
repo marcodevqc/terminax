@@ -19,6 +19,8 @@ use crate::profile::Login;
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Prompt {
+    /// The server this is for, `user@host`: a Jump Host or the destination.
+    pub hop: String,
     pub title: String,
     pub instructions: String,
     pub fields: Vec<Field>,
@@ -134,6 +136,7 @@ async fn password(
                 let mut a = ask(
                     c,
                     Prompt {
+                        hop: c.label.clone(),
                         title: format!("Password for {}", c.label),
                         instructions: String::new(),
                         fields: vec![Field {
@@ -210,6 +213,7 @@ async fn key(s: &mut Session, c: &mut Creds, saves: &mut Vec<Save>) -> Result<Ou
         let mut a = ask(
             c,
             Prompt {
+                hop: c.label.clone(),
                 title: format!("Passphrase for the key {}", km.name),
                 instructions: String::new(),
                 fields: vec![Field {
@@ -322,6 +326,7 @@ async fn interactive(s: &mut Session, c: &Creds) -> Result<Outcome, Failure> {
                     let a = ask(
                         c,
                         Prompt {
+                            hop: c.label.clone(),
                             title: if name.trim().is_empty() {
                                 format!("{} asks", c.label)
                             } else {

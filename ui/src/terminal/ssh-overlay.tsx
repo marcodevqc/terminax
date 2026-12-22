@@ -7,6 +7,9 @@ import type { Profile } from "@/profiles/model";
 import { useStore } from "@/store";
 import { getHost } from "./host";
 
+/** Whether the hop that answered is a Jump Host rather than the destination. */
+const isJump = (s: { host: string; port: number }, p: Profile) => s.host !== p.host || s.port !== p.port;
+
 const address = (p: Profile) => `${p.user ? `${p.user}@` : ""}${p.host}${p.port === 22 ? "" : `:${p.port}`}`;
 
 function Card({ children, label }: { children: ReactNode; label: string }) {
@@ -28,7 +31,7 @@ function Fingerprint({ label, value }: { label: string; value: string }) {
   );
 }
 
-function PromptForm({ paneId, profile, s, active }: { paneId: string; profile: Profile; s: Extract<SshState, { phase: "prompt" }>; active: boolean }) {
+function PromptForm({ paneId, s, active }: { paneId: string; s: Extract<SshState, { phase: "prompt" }>; active: boolean }) {
   const id = useId();
   const { prompt } = s;
   const [values, setValues] = useState(() => prompt.fields.map(() => ""));
@@ -54,7 +57,7 @@ function PromptForm({ paneId, profile, s, active }: { paneId: string; profile: P
           {/* offerSave marks Terminax's own questions; everything else is text the server chose. */}
           {!prompt.offerSave && (
             <p className="text-muted-foreground">
-              Asked by the server at <span className="font-mono">{address(profile)}</span>
+              Asked by the server at <span className="font-mono">{prompt.hop}</span>
             </p>
           )}
           {prompt.instructions && <p className="whitespace-pre-wrap text-[var(--color-ink-2)]">{prompt.instructions}</p>}
@@ -108,7 +111,7 @@ function TrustPrompt({ paneId, profile, s, active }: { paneId: string; profile: 
   const [error, setError] = useState<string | null>(null);
   const trust = async () => {
     try {
-      await knownHostTrust(profile.host, profile.port, s.fingerprint);
+      await knownHostTrust(s.host, s.port, s.fingerprint);
       await getHost(paneId)?.connectSsh();
     } catch (e) {
       setError(String(e));
@@ -119,7 +122,8 @@ function TrustPrompt({ paneId, profile, s, active }: { paneId: string; profile: 
       <div className="flex items-start gap-[var(--space-sm)]">
         <ShieldQuestion className="mt-0.5 size-5 shrink-0 text-[var(--color-accent)]" aria-hidden />
         <div className="grid gap-[var(--space-2xs)]">
-          <h2 className="font-semibold text-foreground">First connection to {profile.host}</h2>
+          <h2 className="font-semibold text-foreground">First connection to {s.host}</h2>
+          {isJump(s, profile) && <p className="text-[var(--color-ink-2)]">It is a Jump Host on the way to {profile.host}.</p>}
           <p className="text-[var(--color-ink-2)]">Terminax has not seen this server before. Compare the fingerprint with the one its administrator gives you, then trust it.</p>
         </div>
       </div>
@@ -148,7 +152,8 @@ function ChangedHost({ paneId, profile, s, active }: { paneId: string; profile: 
     <div role="alert" className="absolute inset-0 z-[var(--z-raised)] overflow-y-auto bg-background p-[var(--space-xl)]">
       <div className="grid max-w-[44rem] gap-[var(--space-md)]">
         <ShieldAlert className="size-7 text-[var(--color-error)]" aria-hidden />
-        <h2 className="text-[length:var(--text-lg)] font-semibold text-foreground">The host key of {profile.host} has changed</h2>
+        <h2 className="text-[length:var(--text-lg)] font-semibold text-foreground">The host key of {s.host} has changed</h2>
+        {isJump(s, profile) && <p className="text-[var(--color-ink-2)]">It is a Jump Host on the way to {profile.host}, so the whole connection is blocked.</p>}
         <p className="text-[var(--color-ink-2)]">
           The server answered with a different key than the one you trusted. Either it was reinstalled or its key was replaced, or someone between you and it is
           pretending to be it. Terminax did not send your password and will not connect.
@@ -186,7 +191,7 @@ export function SshOverlay({ paneId, profile, state, active }: { paneId: string;
         </div>
       );
     case "prompt":
-      return <PromptForm key={state.id} paneId={paneId} profile={profile} s={state} active={active} />;
+      return <PromptForm key={state.id} paneId={paneId} s={state} active={active} />;
     case "unknown-host":
       return <TrustPrompt paneId={paneId} profile={profile} s={state} active={active} />;
     case "changed-host":

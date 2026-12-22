@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { keysList, type KeyEntry } from "@/lib/ipc";
 import { useStore } from "@/store";
-import { allFolders, fromForm, loginRows, LOGINS, moveLogin, toggleLogin, validate, type FormErrors, type Profile, type ProfileForm } from "./model";
+import { allFolders, fromForm, jumpCandidates, loginRows, LOGINS, moveLogin, toggleLogin, validate, type FormErrors, type Profile, type ProfileForm } from "./model";
 
 export const SWATCHES = ["#e06c75", "#d19a66", "#e5c07b", "#98c379", "#56b6c2", "#61afef", "#c678dd", "#abb2bf"];
 
@@ -81,7 +81,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
     }
   };
 
-  const jumps = profiles.filter((p) => p.id !== f.id);
+  const jumps = jumpCandidates(profiles, f.id);
   const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags` };
 
   return (

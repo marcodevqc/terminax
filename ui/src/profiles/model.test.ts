@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blank, buildTree, fromForm, loginRows, moveLogin, moveToFolder, toggleLogin, validate, type Profile } from "./model";
+import { blank, buildTree, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, toggleLogin, validate, type Profile } from "./model";
 
 const form = (over: Partial<ReturnType<typeof blank>> = {}) => ({ ...blank(), host: "prod.example.com", ...over });
 
@@ -82,5 +82,19 @@ describe("login methods", () => {
     expect(moveLogin(["password", "agent"], "agent", -1)).toEqual(["agent", "password"]);
     expect(moveLogin(["password", "agent"], "password", -1)).toEqual(["password", "agent"]);
     expect(moveLogin(["password", "agent"], "key", 1)).toEqual(["password", "agent"]);
+  });
+});
+
+describe("Jump Host choices", () => {
+  it("leaves out the Profile itself and any whose chain comes back to it", () => {
+    const all = [
+      { ...p("a", "a"), jump: null },
+      { ...p("b", "b"), jump: "a" },
+      { ...p("c", "c"), jump: "b" },
+      { ...p("d", "d"), jump: null },
+      { ...p("e", "e"), jump: "e" },
+    ];
+    expect(jumpCandidates(all, "a").map((x) => x.id)).toEqual(["d", "e"]);
+    expect(jumpCandidates(all, "c").map((x) => x.id)).toEqual(["a", "b", "d", "e"]);
   });
 });

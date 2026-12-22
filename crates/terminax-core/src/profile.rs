@@ -135,6 +135,40 @@ impl Profile {
     }
 }
 
+/// Most Jump Hosts in front of one Profile; OpenSSH has no limit, but a longer chain is a mistake.
+pub const MAX_JUMPS: usize = 8;
+
+/// The Profile `id` and its Jump Hosts, destination first, then each Jump Host in turn. Fails
+/// on a missing Profile, a loop, or more than [`MAX_JUMPS`] Jump Hosts.
+pub fn chain<'a>(all: &'a [Profile], id: &str) -> Result<Vec<&'a Profile>> {
+    let find = |id: &str| all.iter().find(|p| p.id == id);
+    let mut out =
+        vec![find(id).ok_or_else(|| Error::Profile("this Profile no longer exists".into()))?];
+    while let Some(next) = out.last().and_then(|p| p.jump.as_deref()) {
+        if let Some(at) = out.iter().position(|p| p.id == next) {
+            let names: Vec<&str> = out[at..]
+                .iter()
+                .map(|p| p.name.as_str())
+                .chain([out[at].name.as_str()])
+                .collect();
+            return Err(Error::Profile(format!(
+                "these Jump Hosts form a loop: {}",
+                names.join(" → ")
+            )));
+        }
+        if out.len() > MAX_JUMPS {
+            return Err(Error::Profile(format!(
+                "more than {MAX_JUMPS} Jump Hosts in a row"
+            )));
+        }
+        out.push(
+            find(next)
+                .ok_or_else(|| Error::Profile("the Jump Host Profile no longer exists".into()))?,
+        );
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 pub(crate) fn sample(id: &str) -> Profile {
     Profile {
@@ -200,5 +234,56 @@ mod tests {
             "a single legacy `login` still reads"
         );
         assert!(p.folder.is_empty() && p.tags.is_empty() && p.jump.is_none());
+    }
+
+    fn linked(links: &[(&str, Option<&str>)]) -> Vec<Profile> {
+        links
+            .iter()
+            .map(|(id, jump)| Profile {
+                name: id.to_uppercase(),
+                jump: jump.map(Into::into),
+                ..sample(id)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn chains_follow_jump_hosts_and_refuse_loops() {
+        let ids =
+            |r: Result<Vec<&Profile>>| r.unwrap().iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        let all = linked(&[("a", Some("b")), ("b", Some("c")), ("c", None)]);
+        assert_eq!(ids(chain(&all, "a")), ["a", "b", "c"]);
+        assert_eq!(ids(chain(&all, "c")), ["c"]);
+
+        let looped = linked(&[("a", Some("b")), ("b", Some("c")), ("c", Some("b"))]);
+        let e = chain(&looped, "a").unwrap_err().to_string();
+        assert!(e.contains("B → C → B"), "{e}");
+
+        assert!(chain(&linked(&[("a", Some("gone"))]), "a").is_err());
+        let long: Vec<(String, Option<String>)> = (0..=MAX_JUMPS + 1)
+            .map(|i| (format!("p{i}"), Some(format!("p{}", i + 1))))
+            .collect();
+        let long: Vec<Profile> = long
+            .iter()
+            .map(|(id, j)| Profile {
+                jump: if id == &format!("p{}", MAX_JUMPS + 1) {
+                    None
+                } else {
+                    j.clone()
+                },
+                ..sample(id)
+            })
+            .collect();
+        assert!(
+            chain(&long, "p0")
+                .unwrap_err()
+                .to_string()
+                .contains("more than")
+        );
+        assert_eq!(
+            chain(&long, "p1").unwrap().len(),
+            MAX_JUMPS + 1,
+            "exactly the limit is fine"
+        );
     }
 }
