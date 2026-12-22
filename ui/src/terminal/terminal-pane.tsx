@@ -38,6 +38,11 @@ function makeHost(paneId: string): TermHost {
       else if (bell === "visual") useStore.getState().ringBell(paneId);
     },
     pasteRequest: (text) => useStore.getState().requestPaste(paneId, text),
+    isActive: () => {
+      const st = useStore.getState();
+      const tab = st.tabs.find((t) => t.id === st.activeTab);
+      return tab?.kind === "terminal" && tab.activePane === paneId;
+    },
   });
   host.profile = s.paneProfiles[paneId] ?? null;
   return host;
@@ -63,9 +68,11 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
     return () => ro.disconnect();
   }, [paneId]);
 
+  // While an SSH prompt covers the Pane, it owns focus, not the terminal underneath.
+  const covered = useStore((s) => (s.panes[paneId]?.ssh ?? null) !== null);
   useEffect(() => {
-    if (active && visible) getHost(paneId)?.focus();
-  }, [active, visible, paneId]);
+    if (active && visible && !covered) getHost(paneId)?.focus();
+  }, [active, visible, paneId, covered]);
 
   useEffect(() => {
     if (!active) return;
@@ -101,7 +108,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
         className={`pointer-events-none absolute inset-0 bg-background transition-opacity duration-[var(--dur-short)] ${dimmed ? "opacity-35" : "opacity-0"}`}
       />
       {bell > 0 && <div key={bell} aria-hidden className="pointer-events-none absolute inset-0 bg-[var(--color-paper-3)] animate-out fade-out-0 duration-200 fill-mode-forwards" />}
-      {profile && ssh && <SshOverlay paneId={paneId} profile={profile} state={ssh} />}
+      {profile && ssh && <SshOverlay paneId={paneId} profile={profile} state={ssh} active={active && visible} />}
       {exited && (
         <div className="absolute bottom-[var(--space-sm)] right-[var(--space-md)] flex items-center gap-[var(--space-xs)] rounded-[var(--radius-card)] border border-border bg-card px-[var(--space-sm)] py-[var(--space-2xs)] text-muted-foreground">
           {profile ? "Disconnected." : "Session ended."}

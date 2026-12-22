@@ -10,7 +10,7 @@ use russh::client;
 use russh::keys::{HashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
 use crate::flow::Flow;
@@ -265,25 +265,33 @@ pub async fn connect(
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
     let queued = Arc::new(AtomicUsize::new(0));
     let q = queued.clone();
-    // The writer owns the connection: when every sender is gone it hangs up.
+    let (cancel, cancelled) = oneshot::channel::<()>();
+    // The writer owns the connection. It hangs up when the queue ends or on close(), which
+    // also interrupts a write stuck on a server that stopped reading.
     RUNTIME.spawn(async move {
-        while let Some(cmd) = rx.recv().await {
-            let ok = match cmd {
-                Cmd::Data(d) => {
-                    q.fetch_sub(d.len(), Ordering::SeqCst);
-                    write.data(&d[..]).await.is_ok()
+        let work = async {
+            while let Some(cmd) = rx.recv().await {
+                let ok = match cmd {
+                    Cmd::Data(d) => {
+                        q.fetch_sub(d.len(), Ordering::SeqCst);
+                        write.data(&d[..]).await.is_ok()
+                    }
+                    Cmd::Resize(s) => write
+                        .window_change(s.cols.max(1).into(), s.rows.max(1).into(), 0, 0)
+                        .await
+                        .is_ok(),
+                };
+                if !ok {
+                    break;
                 }
-                Cmd::Resize(s) => write
-                    .window_change(s.cols.max(1).into(), s.rows.max(1).into(), 0, 0)
-                    .await
-                    .is_ok(),
-            };
-            if !ok {
-                break;
             }
+        };
+        tokio::select! {
+            _ = work => {}
+            _ = cancelled => {}
         }
-        let _ = write.close().await;
-        bye(session).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), write.close()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), bye(session)).await;
     });
 
     let reader_flow = flow.clone();
@@ -317,6 +325,7 @@ pub async fn connect(
         })?;
 
     Ok(SshSession {
+        cancel: Some(cancel),
         tx: Some(tx),
         queued,
         flow,
@@ -325,6 +334,7 @@ pub async fn connect(
 }
 
 pub struct SshSession {
+    cancel: Option<oneshot::Sender<()>>,
     tx: Option<mpsc::UnboundedSender<Cmd>>,
     queued: Arc<AtomicUsize>,
     flow: Arc<Flow>,
@@ -364,7 +374,10 @@ impl TerminalSession for SshSession {
             return;
         }
         self.closed = true;
-        self.tx = None; // the writer hangs up once its queue drains
+        self.tx = None; // queued input is dropped, never sent to a closing Session
+        if let Some(c) = self.cancel.take() {
+            let _ = c.send(());
+        }
         self.flow.close();
     }
 }

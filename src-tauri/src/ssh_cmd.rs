@@ -130,7 +130,14 @@ pub async fn ssh_open(
     };
     if let Some(pw) = to_save {
         // The Session is up either way; a failed save only means being asked next time.
-        let _ = save_secret(&vault, password_key(&profile.id), &pw);
+        // Only if the Profile still points where this password was just accepted.
+        let p = &profile;
+        let _ = save_secret(&vault, password_key(&p.id), &pw, |store| {
+            store
+                .profiles
+                .iter()
+                .any(|q| q.id == p.id && q.host == p.host && q.port == p.port && q.user == p.user)
+        });
     }
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
     sessions.live.lock().unwrap().insert(id, Box::new(session));

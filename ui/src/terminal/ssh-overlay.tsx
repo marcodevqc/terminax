@@ -28,12 +28,15 @@ function Fingerprint({ label, value }: { label: string; value: string }) {
   );
 }
 
-function PasswordPrompt({ paneId, profile, error }: { paneId: string; profile: Profile; error?: string }) {
+function PasswordPrompt({ paneId, profile, error, active }: { paneId: string; profile: Profile; error?: string; active: boolean }) {
   const id = useId();
   const [pw, setPw] = useState("");
   const [save, setSave] = useState(false);
   const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => ref.current?.focus(), [error]);
+  // Only the Pane being worked in takes focus: typing meant for another Pane must never land here.
+  useEffect(() => {
+    if (active) ref.current?.focus();
+  }, [error, active]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (pw) void getHost(paneId)?.connectSsh(pw, save);
@@ -83,7 +86,7 @@ function PasswordPrompt({ paneId, profile, error }: { paneId: string; profile: P
 
 const cancel = (paneId: string) => useStore.getState().setPaneInfo(paneId, { ssh: { phase: "failed", reason: "Not connected." } });
 
-function TrustPrompt({ paneId, profile, s }: { paneId: string; profile: Profile; s: Extract<SshState, { phase: "unknown-host" }> }) {
+function TrustPrompt({ paneId, profile, s, active }: { paneId: string; profile: Profile; s: Extract<SshState, { phase: "unknown-host" }>; active: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const trust = async () => {
     try {
@@ -112,10 +115,9 @@ function TrustPrompt({ paneId, profile, s }: { paneId: string; profile: Profile;
         </p>
       )}
       <div className="flex gap-[var(--space-xs)]">
-        <Button autoFocus onClick={() => void trust()}>
-          Trust and connect
-        </Button>
-        <Button variant="outline" onClick={() => cancel(paneId)}>
+        {/* Focus rests on Cancel, so a stray Enter or Space never trusts a key. */}
+        <Button onClick={() => void trust()}>Trust and connect</Button>
+        <Button variant="outline" autoFocus={active} onClick={() => cancel(paneId)}>
           Cancel
         </Button>
       </div>
@@ -123,7 +125,7 @@ function TrustPrompt({ paneId, profile, s }: { paneId: string; profile: Profile;
   );
 }
 
-function ChangedHost({ paneId, profile, s }: { paneId: string; profile: Profile; s: Extract<SshState, { phase: "changed-host" }> }) {
+function ChangedHost({ paneId, profile, s, active }: { paneId: string; profile: Profile; s: Extract<SshState, { phase: "changed-host" }>; active: boolean }) {
   return (
     <div role="alert" className="absolute inset-0 z-[var(--z-raised)] overflow-y-auto bg-background p-[var(--space-xl)]">
       <div className="grid max-w-[44rem] gap-[var(--space-md)]">
@@ -139,7 +141,7 @@ function ChangedHost({ paneId, profile, s }: { paneId: string; profile: Profile;
         </dl>
         <p className="text-[var(--color-ink-2)]">Ask the server's administrator whether the key changed, and check the new fingerprint with them.</p>
         <div>
-          <Button variant="outline" autoFocus onClick={() => useStore.getState().closePane(paneId)}>
+          <Button variant="outline" autoFocus={active} onClick={() => useStore.getState().closePane(paneId)}>
             Close pane
           </Button>
         </div>
@@ -148,11 +150,11 @@ function ChangedHost({ paneId, profile, s }: { paneId: string; profile: Profile;
   );
 }
 
-export function SshOverlay({ paneId, profile, state }: { paneId: string; profile: Profile; state: SshState }) {
+export function SshOverlay({ paneId, profile, state, active }: { paneId: string; profile: Profile; state: SshState; active: boolean }) {
   const retryRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (state.phase === "failed") retryRef.current?.focus();
-  }, [state]);
+    if (active && state.phase === "failed") retryRef.current?.focus();
+  }, [state, active]);
 
   switch (state.phase) {
     case "connecting":
@@ -166,11 +168,11 @@ export function SshOverlay({ paneId, profile, state }: { paneId: string; profile
         </div>
       );
     case "password":
-      return <PasswordPrompt key={state.error ?? ""} paneId={paneId} profile={profile} error={state.error} />;
+      return <PasswordPrompt key={state.error ?? ""} paneId={paneId} profile={profile} error={state.error} active={active} />;
     case "unknown-host":
-      return <TrustPrompt paneId={paneId} profile={profile} s={state} />;
+      return <TrustPrompt paneId={paneId} profile={profile} s={state} active={active} />;
     case "changed-host":
-      return <ChangedHost paneId={paneId} profile={profile} s={state} />;
+      return <ChangedHost paneId={paneId} profile={profile} s={state} active={active} />;
     case "failed":
       return (
         <Card label="Not connected">

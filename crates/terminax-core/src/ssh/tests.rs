@@ -233,3 +233,17 @@ fn real_openssh_smoke() {
     assert!(out.contains("T=xterm-256color C=90"), "{out}");
     assert_eq!(exit, Some(Some(3)));
 }
+
+#[test]
+fn close_hangs_up_and_ends_the_reader() {
+    let f = fixture::start(9);
+    let (s, rx) = open(&f, Some(known(&f)), Some(PASSWORD));
+    let mut s = s.unwrap();
+    read_until(&rx, "ready");
+    s.close();
+    assert!(s.write(b"late").is_err());
+    assert!(
+        read_until(&rx, "").1.is_some(),
+        "the connection must end after close"
+    );
+}

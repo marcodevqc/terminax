@@ -339,13 +339,22 @@ pub fn profile_delete(state: State<'_, VaultState>, id: String) -> CmdResult<()>
     })
 }
 
-/// Store a secret (a password, a passphrase) under `key` and save.
-pub fn save_secret(state: &VaultState, key: String, value: &str) -> CmdResult<()> {
+/// Store a secret (a password, a passphrase) under `key` and save, if `still_valid` holds for
+/// the store at that moment (checked under the lock).
+pub fn save_secret(
+    state: &VaultState,
+    key: String,
+    value: &str,
+    still_valid: impl FnOnce(&Store) -> bool,
+) -> CmdResult<()> {
     let mut open = state.open.lock().unwrap();
     if state.changing.load(Ordering::SeqCst) {
         return Err("The master password is being changed; try again in a moment".into());
     }
     let v = open.as_mut().ok_or("Unlock the Vault first")?;
+    if !still_valid(&v.store) {
+        return Err("The Profile changed meanwhile".into());
+    }
     let old = v
         .store
         .secrets

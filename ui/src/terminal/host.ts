@@ -35,6 +35,8 @@ export type HostEvents = {
   activity: () => void;
   bell: () => void;
   pasteRequest: (text: string) => void; // multi-line paste waiting for confirmation
+  /** Whether this Pane is the one the user is working in; focus is never taken otherwise. */
+  isActive: () => boolean;
 };
 
 export const FONT_STACKS: Record<string, string> = {
@@ -316,23 +318,40 @@ export class TermHost {
   async start() {
     if (this.profile) return this.connectSsh();
     const { cols, rows } = this.term;
-    this.sessionId = await sessionOpen(this.config.shell, cols, rows, (e) => this.onEvent(e));
+    this.adopt(await sessionOpen(this.config.shell, cols, rows, (e) => this.onEvent(e)));
     this.lastSize = { cols, rows };
+  }
+
+  private disposed = false;
+  private connecting = false;
+
+  /** Keep a newly opened Session, unless the Pane was closed while it was opening. */
+  private adopt(id: number): boolean {
+    if (this.disposed) {
+      void sessionClose(id);
+      return false;
+    }
+    this.sessionId = id;
+    return true;
   }
 
   /** (Re)connect an SSH Pane. `password` is what the user typed, if anything. */
   async connectSsh(password: string | null = null, savePassword = false) {
     const p = this.profile;
-    if (!p || this.sessionId !== null) return;
+    if (!p || this.sessionId !== null || this.connecting || this.disposed) return;
+    this.connecting = true;
     this.events.info({ ssh: { phase: "connecting" }, exited: false });
     const { cols, rows } = this.term;
     try {
-      this.sessionId = await sshOpen(p.id, cols, rows, password, savePassword, (e) => this.onEvent(e), () => this.events.info({ ssh: { phase: "authenticating" } }));
+      const id = await sshOpen(p.id, cols, rows, password, savePassword, (e) => this.onEvent(e), () => this.events.info({ ssh: { phase: "authenticating" } }));
+      if (!this.adopt(id)) return;
       this.lastSize = { cols, rows };
       this.events.info({ ssh: null });
-      this.focus();
+      if (this.events.isActive()) this.focus();
     } catch (e) {
-      this.events.info({ ssh: failureState(e, password !== null) });
+      if (!this.disposed) this.events.info({ ssh: failureState(e, password !== null) });
+    } finally {
+      this.connecting = false;
     }
   }
 
@@ -346,6 +365,8 @@ export class TermHost {
       this.events.info({ exited: true, exitCode: e.code });
       const what = this.profile && e.code === null ? "Disconnected" : "Session ended";
       this.term.write(`\r\n\x1b[2m${what}${e.code !== null ? ` with code ${e.code}` : ""}.\x1b[0m\r\n`);
+      // The backend still holds the ended Session (and for SSH, its connection): release it.
+      if (this.sessionId !== null) void sessionClose(this.sessionId);
       this.sessionId = null;
     }
   }
@@ -396,6 +417,7 @@ export class TermHost {
   }
 
   dispose() {
+    this.disposed = true;
     cancelAnimationFrame(this.resizeFrame);
     if (this.ackTimer !== null) clearTimeout(this.ackTimer);
     if (this.sessionId !== null) void sessionClose(this.sessionId);
