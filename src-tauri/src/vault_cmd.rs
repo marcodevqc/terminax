@@ -44,6 +44,11 @@ impl VaultState {
         if self.generation() != since {
             return Err("The Vault was locked while this was running".into());
         }
+        // A Vault read before a password change finishes holds the old key; saving it later
+        // would undo the change. The change installs its own result (see vault_change_password).
+        if self.changing.load(Ordering::SeqCst) {
+            return Err("The master password is being changed; try again in a moment".into());
+        }
         *open = Some(v);
         Ok(())
     }
@@ -205,7 +210,12 @@ pub async fn vault_change_password(
         let _ = k.delete_credential();
     }
     // The file already has the new password; if a lock came in meanwhile, just stay locked.
-    let _ = state.install(since, v);
+    let mut open = state.open.lock().unwrap();
+    if state.generation() == since {
+        *open = Some(v);
+    }
+    // Unlocks still in flight read the file under the old password: make them fail.
+    state.generation.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
 
