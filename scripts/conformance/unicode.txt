@@ -1,0 +1,17 @@
+Width fixture: every row's final | must sit under the ruler's.
+012345678901234567890123456789|
+ascii text, plain width 1     |
+Ünïcödé àccénts precomposed   |
+e​x​a​m​p​l​e zero-width spaces     |
+combining: é ñ ö a̧ q̃          |
+CJK wide: 漢字かなカナ한국어  |
+fullwidth: ＡＢＣ１２３       |
+emoji: 😀🚀🔥                 |
+ZWJ family: 👨‍👩‍👧‍👦                |
+flags: 🇨🇦🇫🇷🇯🇵                 |
+skin tone: 👍🏽👋🏿               |
+keycap: 1️⃣ 2️⃣ #️⃣              |
+VS16: ❤️ ✈️ ☀️                |
+box: ┌──┬──┐ ╔══╗ ▁▂▃▄▅▆▇█    |
+braille: ⣿⣷⣯⣟⡿⢿⣻⣽             |
+nerd:                     |

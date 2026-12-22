@@ -1,0 +1,407 @@
+// One TermHost per Pane: the xterm instance, its addons and its Session. It lives outside React,
+// so a Pane that moves in the split tree keeps its terminal and scrollback.
+
+import { Terminal, type IDisposable, type IMarker, type ITheme } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { SearchAddon } from "@xterm/addon-search";
+import { ImageAddon } from "@xterm/addon-image";
+import { LigaturesAddon } from "@xterm/addon-ligatures";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, inTauri } from "@/lib/ipc";
+import { readClipboard, writeClipboard } from "@/lib/clipboard";
+import type { Config, Theme } from "@/theme/types";
+import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
+import { pasteLines, pastePayload, sanitizePaste } from "./paste";
+
+export type PaneInfo = {
+  cwd: string | null;
+  title: string | null;
+  renderer: "webgl" | "dom";
+  cols: number;
+  rows: number;
+  exited: boolean;
+  exitCode: number | null;
+  latencyMs: number | null;
+};
+
+export type HostEvents = {
+  info: (info: Partial<PaneInfo>) => void;
+  activity: () => void;
+  bell: () => void;
+  pasteRequest: (text: string) => void; // multi-line paste waiting for confirmation
+};
+
+export const FONT_STACKS: Record<string, string> = {
+  "JetBrains Mono": '"JetBrains Mono Variable", "Symbols Nerd Font Mono", monospace',
+  "Geist Mono": '"Geist Mono Variable", "Symbols Nerd Font Mono", monospace',
+};
+export const fontStack = (family: string) => FONT_STACKS[family] ?? `"${family.replace(/["\\]/g, "")}", "Symbols Nerd Font Mono", monospace`;
+
+export function xtermTheme(t: Theme, rule: string): ITheme {
+  const [black, red, green, yellow, blue, magenta, cyan, white, brightBlack, brightRed, brightGreen, brightYellow, brightBlue, brightMagenta, brightCyan, brightWhite] = t.ansi;
+  return {
+    background: t.background,
+    foreground: t.foreground,
+    cursor: t.cursor,
+    cursorAccent: t.background,
+    selectionBackground: t.selection,
+    selectionInactiveBackground: t.selection + "99",
+    scrollbarSliderBackground: rule + "aa",
+    scrollbarSliderHoverBackground: rule,
+    scrollbarSliderActiveBackground: rule,
+    overviewRulerBorder: "#00000000",
+    black, red, green, yellow, blue, magenta, cyan, white,
+    brightBlack, brightRed, brightGreen, brightYellow, brightBlue, brightMagenta, brightCyan, brightWhite,
+  };
+}
+
+const ACK_BATCH = 64 * 1024;
+const enc = new TextEncoder();
+
+export class TermHost {
+  readonly term: Terminal;
+  readonly el: HTMLDivElement;
+  readonly search = new SearchAddon();
+  private fit = new FitAddon();
+  private webgl: WebglAddon | null = null;
+  private ligatures: LigaturesAddon | null = null;
+  private opened = false;
+  private sessionId: number | null = null;
+  private pendingAck = 0;
+  private ackTimer: number | null = null;
+  private resizeFrame = 0;
+  private lastSize = { cols: 0, rows: 0 };
+  private disposables: IDisposable[] = [];
+  private config: Config;
+  private keyAt: number | null = null;
+  /** Prompt marks (OSC 133;A), oldest first. */
+  readonly prompts: IMarker[] = [];
+  private outputStart: IMarker | null = null;
+  private lastOutput: { start: IMarker; end: IMarker } | null = null;
+  events: HostEvents;
+
+  constructor(config: Config, theme: Theme, rule: string, events: HostEvents) {
+    this.config = config;
+    this.events = events;
+    this.el = document.createElement("div");
+    this.el.className = "term-host";
+    const t = config.terminal;
+    this.term = new Terminal({
+      allowProposedApi: true,
+      fontFamily: fontStack(t.font_family),
+      fontSize: t.font_size,
+      lineHeight: t.line_height,
+      cursorStyle: t.cursor_style,
+      cursorBlink: t.cursor_blink,
+      cursorInactiveStyle: "outline",
+      scrollback: t.scrollback,
+      rightClickSelectsWord: t.right_click === "select-word",
+      theme: xtermTheme(theme, rule),
+      overviewRuler: { width: 8 },
+      minimumContrastRatio: 1,
+      rescaleOverlappingGlyphs: true,
+      customGlyphs: true,
+      drawBoldTextInBrightColors: false,
+      smoothScrollDuration: 0,
+      windowsPty: navigator.userAgent.includes("Windows") ? { backend: "conpty" } : undefined,
+    });
+    this.term.loadAddon(this.fit);
+    this.term.loadAddon(this.search);
+    // Emoji ZWJ sequences, flags and combining marks take their real width (sets "15-graphemes").
+    this.term.loadAddon(new UnicodeGraphemesAddon());
+    this.term.loadAddon(
+      new WebLinksAddon((ev, uri) => {
+        // Links open only on Ctrl/Cmd+click, and only http(s).
+        if ((ev.ctrlKey || ev.metaKey) && isSafeLink(uri)) void (inTauri ? openUrl(uri) : window.open(uri, "_blank", "noopener"));
+      }),
+    );
+    // Caps keep a hostile image stream from eating memory.
+    this.term.loadAddon(new ImageAddon({ pixelLimit: 16_777_216, storageLimit: 64, sixelSizeLimit: 25_000_000 }));
+    this.wire();
+  }
+
+  private wire() {
+    const term = this.term;
+    this.disposables.push(
+      term.onData((s) => {
+        this.keyAt = performance.now();
+        this.send(enc.encode(s));
+      }),
+      term.onBinary((s) => this.send(Uint8Array.from(s, (c) => c.charCodeAt(0) & 255))),
+      term.onTitleChange((title) => this.events.info({ title })),
+      term.onBell(() => this.events.bell()),
+      term.onRender(() => {
+        if (this.keyAt !== null) {
+          this.events.info({ latencyMs: performance.now() - this.keyAt });
+          this.keyAt = null;
+        }
+      }),
+      term.onSelectionChange(() => {
+        if (this.config.terminal.copy_on_select && term.hasSelection()) void writeClipboard(term.getSelection());
+      }),
+      term.parser.registerOscHandler(7, (data) => {
+        const cwd = parseOsc7(data);
+        if (cwd) this.events.info({ cwd });
+        return true;
+      }),
+      term.parser.registerOscHandler(133, (data) => {
+        const m = parseOsc133(data);
+        if (!m) return false;
+        if (m.kind === "prompt-start") {
+          const marker = term.registerMarker(0);
+          if (marker) {
+            this.prompts.push(marker);
+            marker.onDispose(() => this.prompts.splice(this.prompts.indexOf(marker), 1));
+            term.registerDecoration({ marker, overviewRulerOptions: { color: getComputedStyle(document.documentElement).getPropertyValue("--color-accent").trim() || "#ffb547", position: "full" } });
+          }
+        } else if (m.kind === "command-executed") {
+          this.outputStart = term.registerMarker(0) ?? null;
+        } else if (m.kind === "command-finished" && this.outputStart) {
+          const end = term.registerMarker(0);
+          if (end) this.lastOutput = { start: this.outputStart, end };
+          this.outputStart = null;
+        }
+        return true;
+      }),
+    );
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== "keydown") return true;
+      const k = e.key.toLowerCase();
+      if (e.ctrlKey && e.shiftKey && k === "c") {
+        if (term.hasSelection()) void writeClipboard(term.getSelection());
+        return false;
+      }
+      if (e.ctrlKey && e.shiftKey && k === "v") {
+        e.preventDefault();
+        void this.pasteFromClipboard();
+        return false;
+      }
+      return true;
+    });
+    // Intercept native paste (context menu, middle click on Linux) to guard multi-line text.
+    this.el.addEventListener(
+      "paste",
+      (e) => {
+        const text = e.clipboardData?.getData("text/plain") ?? "";
+        e.preventDefault();
+        e.stopPropagation();
+        this.paste(text);
+      },
+      true,
+    );
+  }
+
+  async pasteFromClipboard() {
+    const text = await readClipboard();
+    if (text) this.paste(text);
+  }
+
+  /** Paste sanitized text, asking first when it holds more than one line. */
+  paste(text: string, confirmed = false) {
+    const clean = sanitizePaste(text);
+    if (!clean) return;
+    if (pasteLines(clean).length > 1 && !confirmed) return this.events.pasteRequest(clean);
+    this.term.paste(pastePayload(clean));
+    this.term.focus();
+  }
+
+  copySelection() {
+    if (this.term.hasSelection()) void writeClipboard(this.term.getSelection());
+  }
+
+  /** Copy the output of the last finished command (needs OSC 133 C and D). */
+  copyLastOutput(): boolean {
+    const o = this.lastOutput;
+    if (!o || o.start.isDisposed || o.end.isDisposed) return false;
+    const buf = this.term.buffer.active;
+    const lines: string[] = [];
+    for (let y = o.start.line; y < o.end.line; y++) lines.push(buf.getLine(y)?.translateToString(true) ?? "");
+    void writeClipboard(lines.join("\n").replace(/\n+$/, ""));
+    return true;
+  }
+
+  /** Scroll to the previous or next prompt relative to the top of the viewport. */
+  jumpPrompt(dir: -1 | 1) {
+    const top = this.term.buffer.active.viewportY;
+    const lines = this.prompts.filter((m) => !m.isDisposed).map((m) => m.line);
+    const target = dir < 0 ? [...lines].reverse().find((l) => l < top) : lines.find((l) => l > top);
+    if (target !== undefined) this.term.scrollToLine(target);
+    else if (dir > 0) this.term.scrollToBottom();
+  }
+
+  /** Put the terminal into `container` (first call opens it). */
+  attach(container: HTMLElement) {
+    if (this.el.parentElement !== container) container.appendChild(this.el);
+    if (!this.opened) {
+      this.term.open(this.el);
+      this.opened = true;
+      // Ligatures must load before WebGL so its glyph atlas is built with them.
+      this.setLigatures(this.config.terminal.ligatures);
+      this.loadRenderer();
+    }
+    this.scheduleFit();
+  }
+
+  private loadRenderer() {
+    if (this.config.terminal.renderer === "dom") return this.events.info({ renderer: "dom" });
+    try {
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => this.fallbackToDom());
+      this.term.loadAddon(webgl);
+      this.webgl = webgl;
+      this.events.info({ renderer: "webgl" });
+    } catch {
+      // shortcut: falls back only on load failure or context loss, not on slow frames; add a frame-time probe if users report jank.
+      this.fallbackToDom();
+    }
+  }
+
+  private setLigatures(on: boolean) {
+    if (on === (this.ligatures !== null)) return;
+    if (on) {
+      try {
+        this.ligatures = new LigaturesAddon();
+        this.term.loadAddon(this.ligatures);
+      } catch {
+        this.ligatures = null;
+      }
+    } else {
+      this.ligatures?.dispose();
+      this.ligatures = null;
+    }
+    if (this.webgl) {
+      // Rebuild the WebGL atlas so the change shows.
+      this.webgl.dispose();
+      this.webgl = null;
+      this.loadRenderer();
+    }
+  }
+
+  /** Drop WebGL and keep going on the DOM renderer; the buffer is untouched. */
+  fallbackToDom() {
+    this.webgl?.dispose();
+    this.webgl = null;
+    this.events.info({ renderer: "dom" });
+    this.term.refresh(0, this.term.rows - 1);
+  }
+
+  /** Test hook for the renderer fallback (ticket M1-03). */
+  loseContextForTest() {
+    const canvas = this.el.querySelector("canvas");
+    const gl = canvas?.getContext("webgl2");
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+  }
+
+  scheduleFit() {
+    cancelAnimationFrame(this.resizeFrame);
+    this.resizeFrame = requestAnimationFrame(() => {
+      if (!this.opened || !this.el.isConnected || this.el.clientWidth === 0) return;
+      this.fit.fit();
+      const { cols, rows } = this.term;
+      if (cols === this.lastSize.cols && rows === this.lastSize.rows) return;
+      this.lastSize = { cols, rows };
+      this.events.info({ cols, rows });
+      if (this.sessionId !== null) void sessionResize(this.sessionId, cols, rows);
+    });
+  }
+
+  async start() {
+    const { cols, rows } = this.term;
+    this.sessionId = await sessionOpen(this.config.shell, cols, rows, (e) => {
+      if (e.kind === "data") {
+        this.events.activity();
+        const n = e.bytes.length;
+        // Ack only once xterm has parsed the bytes: that is what keeps the UI responsive.
+        this.term.write(e.bytes, () => this.ack(n));
+      } else {
+        this.events.info({ exited: true, exitCode: e.code });
+        this.term.write(`\r\n\x1b[2mSession ended${e.code !== null ? ` with code ${e.code}` : ""}.\x1b[0m\r\n`);
+        this.sessionId = null;
+      }
+    });
+    this.lastSize = { cols, rows };
+  }
+
+  private ack(n: number) {
+    this.pendingAck += n;
+    const flush = () => {
+      if (this.ackTimer !== null) clearTimeout(this.ackTimer);
+      this.ackTimer = null;
+      const bytes = this.pendingAck;
+      this.pendingAck = 0;
+      if (bytes && this.sessionId !== null) void sessionAck(this.sessionId, bytes);
+    };
+    if (this.pendingAck >= ACK_BATCH) flush();
+    else if (this.ackTimer === null) this.ackTimer = window.setTimeout(flush, 30);
+  }
+
+  private send(bytes: Uint8Array) {
+    if (this.sessionId !== null) void sessionWrite(this.sessionId, bytes);
+  }
+
+  setTheme(theme: Theme, rule: string) {
+    this.term.options.theme = xtermTheme(theme, rule);
+  }
+
+  setConfig(config: Config) {
+    const prev = this.config.terminal;
+    this.config = config;
+    const t = config.terminal;
+    const o = this.term.options;
+    o.fontFamily = fontStack(t.font_family);
+    o.fontSize = t.font_size;
+    o.lineHeight = t.line_height;
+    o.cursorStyle = t.cursor_style;
+    o.cursorBlink = t.cursor_blink;
+    o.scrollback = t.scrollback;
+    o.rightClickSelectsWord = t.right_click === "select-word";
+    if (prev.ligatures !== t.ligatures && this.opened) this.setLigatures(t.ligatures);
+    if (prev.renderer !== t.renderer && this.opened) {
+      if (t.renderer === "dom") this.fallbackToDom();
+      else if (!this.webgl) this.loadRenderer();
+    }
+    this.scheduleFit();
+  }
+
+  focus() {
+    this.term.focus();
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.resizeFrame);
+    if (this.ackTimer !== null) clearTimeout(this.ackTimer);
+    if (this.sessionId !== null) void sessionClose(this.sessionId);
+    this.sessionId = null;
+    this.disposables.forEach((d) => d.dispose());
+    this.term.dispose();
+    this.el.remove();
+  }
+}
+
+const hosts = new Map<string, TermHost>();
+
+export function getHost(paneId: string): TermHost | undefined {
+  return hosts.get(paneId);
+}
+
+export function createHost(paneId: string, make: () => TermHost): TermHost {
+  let h = hosts.get(paneId);
+  if (!h) {
+    h = make();
+    hosts.set(paneId, h);
+    void h.start();
+  }
+  return h;
+}
+
+export function disposeHost(paneId: string) {
+  hosts.get(paneId)?.dispose();
+  hosts.delete(paneId);
+}
+
+export function allHosts(): IterableIterator<TermHost> {
+  return hosts.values();
+}

@@ -1,0 +1,50 @@
+import { useEffect } from "react";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useStore } from "@/store";
+import { TitleBar } from "@/workspace/title-bar";
+import { Workspace } from "@/workspace/workspace";
+import { StatusBar } from "@/workspace/status-bar";
+import { Settings } from "@/settings/settings";
+import { useShortcuts } from "@/workspace/shortcuts";
+
+export function App() {
+  const ready = useStore((s) => s.ready);
+  const tabs = useStore((s) => s.tabs);
+  const activeTab = useStore((s) => s.activeTab);
+  useShortcuts();
+
+  const density = useStore((s) => s.config.appearance.density);
+
+  useEffect(() => {
+    void useStore.getState().init();
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.density = density;
+  }, [density]);
+
+  if (!ready) return <div className="h-full bg-background" aria-busy="true" />;
+
+  return (
+    <TooltipProvider delayDuration={900}>
+      <div className="grid h-full grid-rows-[var(--h-titlebar)_minmax(0,1fr)_var(--h-statusbar)] bg-background text-foreground">
+        <TitleBar />
+        <main className="relative min-h-0">
+          {tabs.map((t) => (
+            <section
+              key={t.id}
+              id={`tabpanel-${t.id}`}
+              role="tabpanel"
+              aria-labelledby={`tab-${t.id}`}
+              hidden={t.id !== activeTab}
+              className="absolute inset-0"
+            >
+              {t.kind === "terminal" ? <Workspace tab={t} visible={t.id === activeTab} /> : <Settings />}
+            </section>
+          ))}
+        </main>
+        <StatusBar />
+      </div>
+    </TooltipProvider>
+  );
+}

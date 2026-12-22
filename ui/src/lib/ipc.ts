@@ -1,0 +1,67 @@
+// Typed wrappers over the Tauri commands. Outside Tauri (plain browser, for design review and
+// screenshots) a small demo backend stands in so the UI still renders and echoes input.
+
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { Config, ShellSpec, Theme } from "@/theme/types";
+import { DEFAULT_CONFIG } from "@/theme/types";
+import builtinThemes from "../../../crates/terminax-core/src/themes.json";
+
+export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export type SessionEvent = { kind: "data"; bytes: Uint8Array } | { kind: "exit"; code: number | null };
+
+export type Loaded = { config: Config; warning: string | null };
+
+export async function sessionOpen(shell: ShellSpec, cols: number, rows: number, onEvent: (e: SessionEvent) => void): Promise<number> {
+  if (!inTauri) return demo.open(onEvent);
+  const ch = new Channel<ArrayBuffer | { exit: number | null }>();
+  ch.onmessage = (m) => {
+    if (m instanceof ArrayBuffer) onEvent({ kind: "data", bytes: new Uint8Array(m) });
+    else onEvent({ kind: "exit", code: m.exit });
+  };
+  return invoke<number>("session_open", { shell, cols, rows, onEvent: ch });
+}
+
+export function sessionWrite(id: number, bytes: Uint8Array): Promise<void> {
+  if (!inTauri) return demo.write(id, bytes);
+  return invoke("session_write", bytes, { headers: { "x-session": String(id) } });
+}
+
+export const sessionResize = (id: number, cols: number, rows: number) =>
+  inTauri ? invoke<void>("session_resize", { id, cols, rows }) : Promise.resolve();
+export const sessionAck = (id: number, bytes: number) => (inTauri ? invoke<void>("session_ack", { id, bytes }) : Promise.resolve());
+export const sessionClose = (id: number) => (inTauri ? invoke<void>("session_close", { id }) : Promise.resolve());
+
+export const configLoad = () =>
+  inTauri ? invoke<Loaded>("config_load") : Promise.resolve<Loaded>({ config: structuredClone(DEFAULT_CONFIG), warning: null });
+export const configSave = (config: Config) => (inTauri ? invoke<void>("config_save", { config }) : Promise.resolve());
+
+export const themesList = () =>
+  inTauri ? invoke<Theme[]>("themes_list") : Promise.resolve((builtinThemes as Theme[]).map((t) => ({ ...t, builtin: true })));
+export const themeImport = (fileName: string, data: Uint8Array) =>
+  inTauri ? invoke<Theme>("theme_import", { fileName, data: Array.from(data) }) : Promise.reject(new Error("Importing themes needs the desktop app."));
+export const themeDelete = (id: string) => (inTauri ? invoke<void>("theme_delete", { id }) : Promise.resolve());
+
+// shortcut: the demo backend only echoes; it exists for browser-based design review, not as a shell.
+const demo = (() => {
+  const sinks = new Map<number, (e: SessionEvent) => void>();
+  let next = 0;
+  const enc = new TextEncoder();
+  const send = (id: number, s: string) => sinks.get(id)?.({ kind: "data", bytes: enc.encode(s) });
+  const prompt = "\x1b]7;file://demo/home/you/terminax\x07\x1b]133;A\x07\x1b[38;5;244m~/terminax\x1b[0m \x1b[33mmain\x1b[0m\r\n\x1b[32m❯\x1b[0m \x1b]133;B\x07";
+  return {
+    open(onEvent: (e: SessionEvent) => void) {
+      const id = ++next;
+      sinks.set(id, onEvent);
+      setTimeout(() => {
+        send(id, "Browser preview: no shell runs here. Start the desktop app for a real Session.\r\n\r\n" + prompt);
+      }, 30);
+      return Promise.resolve(id);
+    },
+    write(id: number, bytes: Uint8Array) {
+      const s = new TextDecoder().decode(bytes);
+      send(id, s.replace(/\r/g, "\r\n" + "\x1b]133;C\x07\x1b]133;D;0\x07" + prompt));
+      return Promise.resolve();
+    },
+  };
+})();

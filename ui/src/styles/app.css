@@ -1,0 +1,96 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: custom · idea: "the window is the terminal's own colour" · vibe: "graphite, exact, quiet, one warm signal"
+ * paper: oklch(16% 0.006 265) derived at runtime from the active terminal theme · accent: oklch(81% 0.14 72) amber, the theme's own accent when it has one · display: IBM Plex Sans 600 · body: IBM Plex Sans 400 · terminal: JetBrains Mono, Geist Mono
+ * nav: top bar holding the tab strip and window controls, status bar below · signature: the Pane, edge to edge, with prompt marks in its scrollbar · states: session starting, running, ended, renderer fallback, paste guard, find, settings load warning, theme import error
+ * axes: dark/grotesk-sans/chromatic-amber · posture: restrained · contrast: pass (AA enforced in deriveChrome for every theme, tested) · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H3 E4 S4 R3 V4 · weakest: H (no hero in a tool), the Pane carries the screen instead */
+/* Hallmark · waive 47a: the title bar is this frameless app's real window chrome, not a drawing of an OS window */
+/* Hallmark · answered: 39b app controls 28 to 32px in chrome rows with 36px hit areas on tab and window buttons, matching desktop terminal density */
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource-variable/jetbrains-mono";
+@import "@fontsource-variable/geist-mono";
+@import "@xterm/xterm/css/xterm.css";
+@import "./tokens.css";
+@import "./base.css";
+
+@font-face {
+  font-family: "Symbols Nerd Font Mono";
+  src: url("../assets/fonts/SymbolsNerdFontMono-Regular.woff2") format("woff2");
+  font-display: swap;
+}
+
+@custom-variant dark (&:is(.dark *));
+
+/* shadcn components read these; they all resolve to the Hallmark tokens. */
+@theme inline {
+  --font-sans: var(--font-body);
+  --font-heading: var(--font-display);
+  --font-mono: var(--font-code);
+  --color-background: var(--color-paper);
+  --color-foreground: var(--color-ink);
+  --color-card: var(--color-paper-2);
+  --color-card-foreground: var(--color-ink);
+  --color-popover: var(--color-paper-2);
+  --color-popover-foreground: var(--color-ink);
+  --color-primary: var(--color-accent);
+  --color-primary-foreground: var(--color-accent-ink);
+  --color-secondary: var(--color-paper-3);
+  --color-secondary-foreground: var(--color-ink);
+  --color-muted: var(--color-paper-3);
+  --color-muted-foreground: var(--color-muted);
+  --color-accent: var(--color-paper-3);
+  --color-accent-foreground: var(--color-ink);
+  --color-destructive: var(--color-error);
+  --color-border: var(--color-rule);
+  --color-input: var(--color-rule);
+  --color-ring: var(--color-focus);
+  --radius-sm: calc(var(--radius-card) - 2px);
+  --radius-md: var(--radius-card);
+  --radius-lg: calc(var(--radius-card) + 2px);
+  --radius-xl: calc(var(--radius-card) + 4px);
+}
+
+[data-density="compact"] {
+  --h-titlebar: 34px;
+  --h-statusbar: 22px;
+}
+
+/* A few shadcn class strings read the raw names. */
+:root {
+  --foreground: var(--color-ink);
+  --secondary: var(--color-paper-3);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-rule) transparent;
+}
+body {
+  font-size: var(--text-sm);
+  /* clip, not hidden: a hidden box can still be scrolled by focus or scrollIntoView. */
+  overflow: clip;
+  user-select: none;
+}
+input,
+textarea {
+  user-select: text;
+}
+
+.term-host {
+  position: absolute;
+  inset: var(--space-2xs) 0 0 var(--space-xs);
+}
+.term-host .xterm {
+  height: 100%;
+}
+.term-host .xterm-viewport {
+  background: transparent !important;
+}
