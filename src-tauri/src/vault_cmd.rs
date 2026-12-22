@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -21,6 +21,17 @@ pub struct VaultState {
     /// Bumped by every lock. Slow operations note it first and install their Vault only if
     /// no lock happened meanwhile, so a lock can never be undone by an unlock in flight.
     generation: AtomicU64,
+    /// Set while a password change runs. It saves a copy of the store outside the lock, so any
+    /// other write in that window would be lost or saved under the old password.
+    changing: AtomicBool,
+}
+
+/// Clears `changing` however the password change ends.
+struct Changing<'a>(&'a AtomicBool);
+impl Drop for Changing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl VaultState {
@@ -167,6 +178,10 @@ pub async fn vault_change_password(
     if new.chars().count() < 8 {
         return Err("Use at least 8 characters".into());
     }
+    if state.changing.swap(true, Ordering::SeqCst) {
+        return Err("A password change is already running".into());
+    }
+    let _changing = Changing(&state.changing);
     let since = state.generation();
     if state.open.lock().unwrap().is_none() {
         return Err("Unlock the Vault first".into());
@@ -216,6 +231,10 @@ fn edit_profiles(
     f: impl FnOnce(&mut Vec<Profile>) -> CmdResult<()>,
 ) -> CmdResult<()> {
     let mut open = state.open.lock().unwrap();
+    // Checked under the lock: the password change sets it before taking its copy of the store.
+    if state.changing.load(Ordering::SeqCst) {
+        return Err("The master password is being changed; try again in a moment".into());
+    }
     let v = open.as_mut().ok_or("Unlock the Vault first")?;
     let before = v.store.profiles.clone();
     f(&mut v.store.profiles)?;
