@@ -87,7 +87,7 @@ function TrustPrompt({ paneId, profile, s }: { paneId: string; profile: Profile;
   const [error, setError] = useState<string | null>(null);
   const trust = async () => {
     try {
-      await knownHostTrust(profile.host, profile.port);
+      await knownHostTrust(profile.host, profile.port, s.fingerprint);
       await getHost(paneId)?.connectSsh();
     } catch (e) {
       setError(String(e));

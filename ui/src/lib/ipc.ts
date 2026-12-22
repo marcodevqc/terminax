@@ -106,8 +106,9 @@ export async function sshOpen(
   return invoke<number>("ssh_open", { profileId, cols, rows, password, savePassword, onEvent: ch });
 }
 
-export const knownHostTrust = (host: string, port: number) =>
-  inTauri ? invoke<void>("known_host_trust", { host, port }) : demoSsh.trust(`${host}:${port}`);
+/** Trust the key the server presented with `fingerprint`, the one the user was shown. */
+export const knownHostTrust = (host: string, port: number, fingerprint: string) =>
+  inTauri ? invoke<void>("known_host_trust", { host, port, fingerprint }) : demoSsh.trust(`${host}:${port}`);
 
 // shortcut: browser-preview SSH: the first contact asks for trust, the password is "demo", then it echoes.
 const demoSsh = (() => {

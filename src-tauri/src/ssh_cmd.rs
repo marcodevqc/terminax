@@ -14,21 +14,22 @@ use terminax_core::ssh::{self, Failure, KnownHost, Options, Target};
 use zeroize::Zeroizing;
 
 use crate::Sessions;
-use crate::vault_cmd::{VaultState, edit_field, save_secret};
+use crate::vault_cmd::{VaultState, edit_field, password_key, save_secret};
 
-/// Host keys shown in a "Trust this host?" prompt, by `host:port`. Trusting stores exactly the
-/// key the server presented, never one the UI supplies.
+/// Host keys shown in a "Trust this host?" prompt, by host, port and fingerprint. Trusting
+/// stores exactly the key the server presented with the fingerprint the user saw, never a key
+/// the UI supplies, and a later connection presenting another key cannot take its place.
 #[derive(Default)]
 pub struct PendingKeys(Mutex<HashMap<String, String>>);
+
+fn pending_key(host: &str, port: u16, fingerprint: &str) -> String {
+    format!("{host}:{port} {fingerprint}")
+}
 
 fn other(reason: impl Into<String>) -> Failure {
     Failure::Other {
         reason: reason.into(),
     }
-}
-
-fn password_key(profile: &str) -> String {
-    format!("password:{profile}")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -115,12 +116,14 @@ pub async fn ssh_open(
     let session = match result {
         Ok(s) => s,
         Err(f) => {
-            if let Failure::UnknownHost { key, .. } = &f {
-                pending
-                    .0
-                    .lock()
-                    .unwrap()
-                    .insert(format!("{}:{}", profile.host, profile.port), key.clone());
+            if let Failure::UnknownHost {
+                key, fingerprint, ..
+            } = &f
+            {
+                pending.0.lock().unwrap().insert(
+                    pending_key(&profile.host, profile.port, fingerprint),
+                    key.clone(),
+                );
             }
             return Err(f);
         }
@@ -142,14 +145,14 @@ pub fn known_host_trust(
     pending: State<'_, PendingKeys>,
     host: String,
     port: u16,
+    fingerprint: String,
 ) -> Result<(), String> {
-    let addr = format!("{host}:{port}");
     let key = pending
         .0
         .lock()
         .unwrap()
-        .remove(&addr)
-        .ok_or("Connect again to see this host's key")?;
+        .remove(&pending_key(&host, port, &fingerprint))
+        .ok_or("The host presented a different key; connect again")?;
     edit_field(
         &vault,
         |s| &mut s.known_hosts,

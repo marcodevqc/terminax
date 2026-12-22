@@ -256,11 +256,36 @@ pub fn edit_field<T: Clone>(
     Ok(())
 }
 
+/// Where a Profile's saved password is kept in `secrets`.
+pub fn password_key(profile: &str) -> String {
+    format!("password:{profile}")
+}
+
+/// Like [`edit_field`] for Profiles; `f` returns the id of a Profile whose saved password must
+/// go in the same save (it was deleted, or now points at another host, port or user).
 fn edit_profiles(
     state: &VaultState,
-    f: impl FnOnce(&mut Vec<Profile>) -> CmdResult<()>,
+    f: impl FnOnce(&mut Vec<Profile>) -> CmdResult<Option<String>>,
 ) -> CmdResult<()> {
-    edit_field(state, |s| &mut s.profiles, f)
+    let mut open = state.open.lock().unwrap();
+    if state.changing.load(Ordering::SeqCst) {
+        return Err("The master password is being changed; try again in a moment".into());
+    }
+    let v = open.as_mut().ok_or("Unlock the Vault first")?;
+    let before = v.store.profiles.clone();
+    let forget = f(&mut v.store.profiles)?.map(|id| password_key(&id));
+    let dropped = forget
+        .as_ref()
+        .and_then(|k| v.store.secrets.remove(k))
+        .map(Zeroizing::new);
+    if let Err(e) = v.save() {
+        v.store.profiles = before;
+        if let (Some(k), Some(pw)) = (forget, dropped) {
+            v.store.secrets.insert(k, pw.to_string());
+        }
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -284,11 +309,18 @@ pub fn profile_save(state: State<'_, VaultState>, profile: Profile) -> CmdResult
         {
             return Err("The Jump Host Profile no longer exists".into());
         }
+        // A saved password belongs to one destination: never send it to a new one.
+        let mut forget = None;
         match all.iter_mut().find(|p| p.id == profile.id) {
-            Some(p) => *p = profile,
+            Some(p) => {
+                if (&p.host, p.port, &p.user) != (&profile.host, profile.port, &profile.user) {
+                    forget = Some(profile.id.clone());
+                }
+                *p = profile;
+            }
             None => all.push(profile),
         }
-        Ok(())
+        Ok(forget)
     })
 }
 
@@ -303,7 +335,7 @@ pub fn profile_delete(state: State<'_, VaultState>, id: String) -> CmdResult<()>
         {
             p.jump = None;
         }
-        Ok(())
+        Ok(Some(id))
     })
 }
 
