@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { configLoad, configSave, themeDelete, themeImport, themesList, vaultLock, vaultStatus, vaultUnlockKeychain, type VaultStatus } from "@/lib/ipc";
+import { configLoad, configSave, profileDelete, profileSave, profilesList, themeDelete, themeImport, themesList, vaultLock, vaultStatus, vaultUnlockKeychain, type VaultStatus } from "@/lib/ipc";
+import type { Profile } from "@/profiles/model";
 import { applyChrome, deriveChrome, type Chrome } from "@/theme/chrome";
 import { DEFAULT_CONFIG, type Config, type Theme } from "@/theme/types";
 import { allHosts, disposeHost, getHost, type PaneInfo } from "@/terminal/host";
@@ -24,9 +25,14 @@ type State = {
   bells: Record<string, number>;
   hud: boolean;
   vault: VaultStatus | null;
+  /** null while the Vault is locked. */
+  profiles: Profile[] | null;
+  /** The Profile each Pane was opened from, as it was then: it outlives a lock or a delete. */
+  paneProfiles: Record<string, Profile>;
+  sidebar: boolean;
 
   init: () => Promise<void>;
-  newTab: () => void;
+  newTab: (paneId?: string) => void;
   closeTab: (id: string) => void;
   activateTab: (id: string) => void;
   renameTab: (id: string, title: string) => void;
@@ -35,7 +41,7 @@ type State = {
   openVault: () => void;
   refreshVault: () => Promise<void>;
   lockVault: () => Promise<void>;
-  splitPane: (dir: Dir, paneId?: string) => void;
+  splitPane: (dir: Dir, paneId?: string, newPane?: string) => void;
   closePane: (paneId?: string) => void;
   focusPane: (paneId: string) => void;
   toggleZoom: () => void;
@@ -49,12 +55,16 @@ type State = {
   importTheme: (file: File) => Promise<Theme>;
   deleteTheme: (id: string) => Promise<void>;
   toggleHud: () => void;
+  toggleSidebar: () => void;
+  saveProfile: (p: Profile) => Promise<void>;
+  deleteProfile: (id: string) => Promise<void>;
+  /** In a new Tab, or with `split` beside the active Pane. `null` opens the local shell. */
+  openProfile: (id: string | null, split: boolean) => void;
 };
 
 const uid = () => crypto.randomUUID().slice(0, 8);
 
-function newTerminalTab(): TerminalTab {
-  const p = uid();
+function newTerminalTab(p = uid()): TerminalTab {
   return { kind: "terminal", id: uid(), title: null, layout: pane(p), activePane: p, activity: false, zoomed: false };
 }
 
@@ -97,12 +107,19 @@ export const useStore = create<State>((set, get) => {
       const i = s.tabs.findIndex((t) => t.id === id);
       const tab = s.tabs[i];
       if (!tab) return s;
-      if (tab.kind === "terminal") paneIds(tab.layout).forEach(disposeHost);
+      if (tab.kind === "terminal") paneIds(tab.layout).forEach(forgetPane);
       let tabs = s.tabs.filter((t) => t.id !== id);
       if (tabs.length === 0) tabs = [newTerminalTab()];
       const activeTab = s.activeTab === id ? (tabs[Math.min(i, tabs.length - 1)] ?? tabs[0]!).id : s.activeTab;
       return { tabs, activeTab };
     });
+
+  // Callers update `panes`/`paneProfiles` state themselves where they already set().
+  const forgetPane = (id: string) => {
+    disposeHost(id);
+    const { [id]: _p, ...paneProfiles } = get().paneProfiles;
+    set({ paneProfiles });
+  };
 
   return {
     ready: false,
@@ -118,6 +135,9 @@ export const useStore = create<State>((set, get) => {
     bells: {},
     hud: false,
     vault: null,
+    profiles: null,
+    paneProfiles: {},
+    sidebar: true,
 
     async init() {
       const [loaded, themes] = await Promise.all([configLoad(), themesList()]);
@@ -127,11 +147,11 @@ export const useStore = create<State>((set, get) => {
       const vault = await vaultStatus();
       // Keychain unlock is silent: on any failure the user just sees the password field later.
       if (vault.exists && vault.keychain && (await vaultUnlockKeychain().catch(() => false))) vault.unlocked = true;
-      set({ vault });
+      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null });
     },
 
-    newTab() {
-      const t = newTerminalTab();
+    newTab(paneId) {
+      const t = newTerminalTab(paneId);
       set((s) => ({ tabs: [...s.tabs, t], activeTab: t.id }));
     },
 
@@ -172,7 +192,8 @@ export const useStore = create<State>((set, get) => {
     },
 
     async refreshVault() {
-      set({ vault: await vaultStatus() });
+      const vault = await vaultStatus();
+      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null });
     },
 
     async lockVault() {
@@ -180,11 +201,10 @@ export const useStore = create<State>((set, get) => {
       await get().refreshVault();
     },
 
-    splitPane(dir, paneId) {
+    splitPane(dir, paneId, p = uid()) {
       const tab = currentTerminal();
       if (!tab) return;
       const target = paneId ?? tab.activePane;
-      const p = uid();
       updateTab(tab.id, (t) => ({ ...t, layout: split(t.layout, target, dir, p, uid()), activePane: p, zoomed: false }));
     },
 
@@ -193,7 +213,7 @@ export const useStore = create<State>((set, get) => {
       if (!tab) return;
       const target = paneId ?? tab.activePane;
       const layout = close(tab.layout, target);
-      disposeHost(target);
+      forgetPane(target);
       set((s) => {
         const { [target]: _gone, ...panes } = s.panes;
         return { panes };
@@ -285,6 +305,31 @@ export const useStore = create<State>((set, get) => {
 
     toggleHud() {
       set((s) => ({ hud: !s.hud }));
+    },
+
+    toggleSidebar() {
+      set((s) => ({ sidebar: !s.sidebar }));
+    },
+
+    async saveProfile(p) {
+      await profileSave(p);
+      set({ profiles: await profilesList() });
+    },
+
+    async deleteProfile(id) {
+      await profileDelete(id);
+      set({ profiles: await profilesList() });
+    },
+
+    openProfile(id, splitIt) {
+      const profile = id === null ? undefined : get().profiles?.find((p) => p.id === id);
+      if (id !== null && !profile) return;
+      const p = uid();
+      // Recorded before the Pane mounts: its host reads it when it starts the Session.
+      if (profile) set((s) => ({ paneProfiles: { ...s.paneProfiles, [p]: profile } }));
+      if (splitIt && currentTerminal()) get().splitPane("row", undefined, p);
+      else get().newTab(p);
+      requestAnimationFrame(() => getHost(p)?.focus());
     },
   };
 });

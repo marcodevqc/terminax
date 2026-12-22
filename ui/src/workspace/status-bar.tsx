@@ -36,6 +36,10 @@ export function StatusBar() {
     const t = s.tabs.find((t) => t.id === s.activeTab);
     return t?.kind === "terminal" ? s.panes[t.activePane] : undefined;
   });
+  const profile = useStore((s) => {
+    const t = s.tabs.find((t) => t.id === s.activeTab);
+    return t?.kind === "terminal" ? s.paneProfiles[t.activePane] : undefined;
+  });
   const themeName = useStore((s) => (s.themes.length ? activeTheme(s).name : ""));
   const hud = useStore((s) => s.hud);
   const zoomed = useStore((s) => s.tabs.some((t) => t.id === s.activeTab && t.kind === "terminal" && t.zoomed));
@@ -50,7 +54,7 @@ export function StatusBar() {
             {prettyPath(info.cwd, home)}
           </span>
         ) : (
-          <span>Local shell</span>
+          <span className={profile ? "truncate font-mono" : undefined}>{profile ? `${profile.user ? `${profile.user}@` : ""}${profile.host}:${profile.port}` : "Local shell"}</span>
         )}
         {info?.exited && <span className="text-foreground">ended{info.exitCode !== null && info.exitCode !== undefined ? `, code ${info.exitCode}` : ""}</span>}
       </div>

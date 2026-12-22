@@ -1,0 +1,119 @@
+// Profile model: the same rules as terminax-core's profile.rs, shown inline before saving.
+
+export type Login = "password" | "key" | "agent" | "keyboard-interactive";
+
+export type Profile = {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  login: Login;
+  jump: string | null;
+  folder: string;
+  tags: string[];
+  color: string | null;
+};
+
+export const LOGINS: [Login, string][] = [
+  ["password", "Password"],
+  ["key", "Private key"],
+  ["agent", "SSH agent"],
+  ["keyboard-interactive", "Keyboard-interactive"],
+];
+
+/** What the dialog edits: the port and tags as typed. */
+export type ProfileForm = Omit<Profile, "port" | "tags"> & { port: string; tags: string };
+
+export type FormErrors = Partial<Record<"name" | "host" | "port" | "user" | "folder" | "tags", string>>;
+
+const control = /\p{Cc}/u;
+
+export function validate(f: ProfileForm): FormErrors {
+  const e: FormErrors = {};
+  const host = f.host.trim();
+  if (!host) e.host = "Enter a host name or address.";
+  else if (/\s/.test(host) || control.test(host)) e.host = "A host cannot contain spaces.";
+  else if (host.startsWith("-")) e.host = "A host cannot start with a dash.";
+  else if (host.length > 253) e.host = "That host name is too long.";
+  const port = f.port.trim();
+  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) e.port = "1 to 65535.";
+  if (/\s/.test(f.user.trim()) || control.test(f.user) || f.user.trim().startsWith("-")) e.user = "A user name cannot contain spaces.";
+  else if (f.user.trim().length > 64) e.user = "That user name is too long.";
+  if ([...(f.name.trim() || host)].length > 100) e.name = "Keep the name under 100 characters.";
+  if (control.test(f.name)) e.name = "The name contains an invisible control character.";
+  if ([...f.folder.trim()].length > 100 || control.test(f.folder)) e.folder = "Keep the folder name under 100 characters.";
+  const tags = parseTags(f.tags);
+  if (tags.length > 32 || tags.some((t) => [...t].length > 32 || control.test(t))) e.tags = "Up to 32 tags, each under 32 characters.";
+  return e;
+}
+
+export const parseTags = (s: string) => [...new Set(s.split(",").map((t) => t.trim()).filter(Boolean))];
+
+export function toForm(p: Profile): ProfileForm {
+  return { ...p, port: String(p.port), tags: p.tags.join(", ") };
+}
+
+/** Call only once `validate` returned no errors. The name falls back to the host. */
+export function fromForm(f: ProfileForm): Profile {
+  const host = f.host.trim();
+  return {
+    ...f,
+    name: f.name.trim() || host,
+    host,
+    port: Number(f.port.trim()),
+    user: f.user.trim(),
+    folder: f.folder.trim(),
+    tags: parseTags(f.tags),
+  };
+}
+
+export const newId = () => crypto.randomUUID();
+
+export function blank(folder = ""): ProfileForm {
+  return { id: newId(), name: "", host: "", port: "22", user: "", login: "password", jump: null, folder, tags: "", color: null };
+}
+
+export function duplicate(p: Profile): Profile {
+  return { ...p, id: newId(), name: `${p.name} copy` };
+}
+
+export function moveToFolder(p: Profile, folder: string): Profile {
+  return { ...p, folder: folder.trim() };
+}
+
+export type Tree = { folders: { name: string; profiles: Profile[] }[]; loose: Profile[] };
+
+const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+
+/**
+ * Group into folders, keeping only Profiles that match every word of `query` (in the name, host,
+ * user, folder or a tag) and, if given, carry `tag`. Folders left empty are dropped.
+ */
+export function buildTree(profiles: Profile[], query: string, tag: string | null): Tree {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const match = (p: Profile) => {
+    if (tag && !p.tags.includes(tag)) return false;
+    if (!words.length) return true;
+    const hay = `${p.name}\n${p.host}\n${p.user}\n${p.folder}\n${p.tags.join("\n")}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  };
+  const folders = new Map<string, Profile[]>();
+  const loose: Profile[] = [];
+  for (const p of profiles) {
+    if (!match(p)) continue;
+    if (!p.folder) loose.push(p);
+    else {
+      const list = folders.get(p.folder);
+      if (list) list.push(p);
+      else folders.set(p.folder, [p]);
+    }
+  }
+  return {
+    folders: [...folders].map(([name, ps]) => ({ name, profiles: ps.sort(byName) })).sort(byName),
+    loose: loose.sort(byName),
+  };
+}
+
+export const allTags = (profiles: Profile[]) => [...new Set(profiles.flatMap((p) => p.tags))].sort((a, b) => a.localeCompare(b));
+export const allFolders = (profiles: Profile[]) => [...new Set(profiles.map((p) => p.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));

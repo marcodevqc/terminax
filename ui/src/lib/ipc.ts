@@ -4,6 +4,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Config, ShellSpec, Theme } from "@/theme/types";
 import { DEFAULT_CONFIG } from "@/theme/types";
+import type { Profile } from "@/profiles/model";
 import builtinThemes from "../../../crates/terminax-core/src/themes.json";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -53,6 +54,41 @@ export const vaultChangePassword = (current: string, next: string) =>
   inTauri ? invoke<void>("vault_change_password", { current, new: next }) : demoVault.change(current, next);
 export const vaultSetKeychain = (enabled: boolean) =>
   inTauri ? invoke<void>("vault_set_keychain", { enabled }) : Promise.reject(new Error("The system keychain needs the desktop app."));
+
+export const profilesList = () => (inTauri ? invoke<Profile[]>("profiles_list") : demoProfiles.list());
+export const profileSave = (profile: Profile) => (inTauri ? invoke<void>("profile_save", { profile }) : demoProfiles.save(profile));
+export const profileDelete = (id: string) => (inTauri ? invoke<void>("profile_delete", { id }) : demoProfiles.remove(id));
+
+// shortcut: browser-preview Profiles, in memory; `?profiles=500` seeds many for the filter check.
+const demoProfiles = (() => {
+  const count = Number(new URLSearchParams(globalThis.location?.search).get("profiles") ?? 0);
+  const mk = (i: number, name: string, folder: string, tags: string[], color: string | null = null): Profile => ({
+    id: `demo-${i}`, name, host: `${name}.example.net`, port: 22, user: "deploy", login: "password", jump: null, folder, tags, color,
+  });
+  let all: Profile[] = count
+    ? Array.from({ length: count }, (_, i) => mk(i, `host-${i}`, `folder-${i % 40}`, [`t${i % 7}`]))
+    : [
+        mk(1, "prod-web-1", "Production", ["web"], "#e06c75"),
+        mk(2, "prod-db", "Production", ["db"], "#e06c75"),
+        mk(3, "staging", "Staging", ["web"], "#e5c07b"),
+        mk(4, "build-runner", "Staging", ["ci"]),
+        mk(5, "nas", "", ["home"], "#56b6c2"),
+      ];
+  const unlocked = async () => {
+    if (!(await demoVault.status()).unlocked) throw new Error("Unlock the Vault first");
+  };
+  return {
+    list: async () => (await unlocked(), structuredClone(all)),
+    save: async (p: Profile) => {
+      await unlocked();
+      all = all.some((x) => x.id === p.id) ? all.map((x) => (x.id === p.id ? p : x)) : [...all, p];
+    },
+    remove: async (id: string) => {
+      await unlocked();
+      all = all.filter((x) => x.id !== id).map((x) => (x.jump === id ? { ...x, jump: null } : x));
+    },
+  };
+})();
 
 // shortcut: browser-preview Vault, in memory only, with a fake Argon2 delay; never stores anything.
 const demoVault = (() => {

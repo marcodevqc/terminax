@@ -28,7 +28,7 @@ function beep() {
 
 function makeHost(paneId: string): TermHost {
   const s = useStore.getState();
-  return new TermHost(s.config, activeTheme(s), s.chrome?.rule ?? "#2a2d33", {
+  const host = new TermHost(s.config, activeTheme(s), s.chrome?.rule ?? "#2a2d33", {
     info: (info) => useStore.getState().setPaneInfo(paneId, info),
     activity: () => useStore.getState().markActivity(paneId),
     bell: () => {
@@ -38,6 +38,8 @@ function makeHost(paneId: string): TermHost {
     },
     pasteRequest: (text) => useStore.getState().requestPaste(paneId, text),
   });
+  host.profile = s.paneProfiles[paneId] ?? null;
+  return host;
 }
 
 export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: string; active: boolean; visible: boolean; dimmed: boolean }) {

@@ -126,7 +126,8 @@ function CreateForm() {
   );
 }
 
-function UnlockForm() {
+/** `compact` fits the sidebar: no autofocus, a full-width button. */
+export function UnlockForm({ compact = false }: { compact?: boolean }) {
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -149,9 +150,9 @@ function UnlockForm() {
 
   return (
     <form onSubmit={submit} className="grid gap-[var(--space-md)]" aria-busy={busy}>
-      <PasswordField label="Master password" value={pw} onChange={(v) => (setPw(v), setError(null))} error={error} autoFocus autoComplete="current-password" />
+      <PasswordField label="Master password" value={pw} onChange={(v) => (setPw(v), setError(null))} error={error} autoFocus={!compact} autoComplete="current-password" />
       <div>
-        <Button type="submit" size="lg" disabled={busy || !pw}>
+        <Button type="submit" size="lg" disabled={busy || !pw} className={compact ? "w-full" : undefined}>
           {busy ? "Unlocking…" : "Unlock"}
         </Button>
       </div>

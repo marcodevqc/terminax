@@ -10,6 +10,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import { ImageAddon } from "@xterm/addon-image";
 import { LigaturesAddon } from "@xterm/addon-ligatures";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import type { Profile } from "@/profiles/model";
 import { sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, inTauri } from "@/lib/ipc";
 import { readClipboard, writeClipboard } from "@/lib/clipboard";
 import type { Config, Theme } from "@/theme/types";
@@ -82,6 +83,8 @@ export class TermHost {
   private outputStart: IMarker | null = null;
   private lastOutput: { start: IMarker; end: IMarker } | null = null;
   events: HostEvents;
+  /** Set for a Pane opened from a Profile; otherwise the local shell runs. */
+  profile: Profile | null = null;
 
   constructor(config: Config, theme: Theme, rule: string, events: HostEvents) {
     this.config = config;
@@ -310,6 +313,12 @@ export class TermHost {
 
   async start() {
     const { cols, rows } = this.term;
+    if (this.profile) {
+      // shortcut: placeholder until SSH Sessions land (M2-04).
+      const p = this.profile;
+      this.term.write(`\x1b[2m${p.user ? `${p.user}@` : ""}${p.host}:${p.port}: SSH Sessions are not available in this build yet.\x1b[0m\r\n`);
+      return;
+    }
     this.sessionId = await sessionOpen(this.config.shell, cols, rows, (e) => {
       if (e.kind === "data") {
         this.events.activity();

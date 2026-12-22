@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import { blank, buildTree, fromForm, moveToFolder, validate, type Profile } from "./model";
+
+const form = (over: Partial<ReturnType<typeof blank>> = {}) => ({ ...blank(), host: "prod.example.com", ...over });
+
+const p = (id: string, name: string, folder = "", tags: string[] = []): Profile => ({
+  id, name, host: `${name}.example.com`, port: 22, user: "deploy", login: "password", jump: null, folder, tags, color: null,
+});
+
+describe("Profile validation", () => {
+  it("accepts a host with the default port", () => {
+    expect(validate(form())).toEqual({});
+  });
+
+  it("requires a host without spaces or a leading dash", () => {
+    expect(validate(form({ host: "  " })).host).toBeDefined();
+    expect(validate(form({ host: "a b" })).host).toBeDefined();
+    expect(validate(form({ host: "-oProxyCommand=x" })).host).toBeDefined();
+  });
+
+  it("keeps the port within 1 to 65535", () => {
+    for (const port of ["0", "65536", "", "22a", "-1", "2.5"]) expect(validate(form({ port })).port, port).toBeDefined();
+    for (const port of ["1", "22", "65535"]) expect(validate(form({ port })).port, port).toBeUndefined();
+  });
+
+  it("rejects spaces in the user name and too many tags", () => {
+    expect(validate(form({ user: "a b" })).user).toBeDefined();
+    expect(validate(form({ tags: Array.from({ length: 33 }, (_, i) => `t${i}`).join(",") })).tags).toBeDefined();
+  });
+
+  it("names a Profile after its host when the name is empty, and trims", () => {
+    const out = fromForm(form({ host: " db1 ", port: " 2222 ", tags: "a, b,, a" }));
+    expect(out).toMatchObject({ name: "db1", host: "db1", port: 2222, tags: ["a", "b"] });
+  });
+});
+
+describe("folders", () => {
+  const all = [p("1", "web", "Work"), p("2", "db", "Work", ["sql"]), p("3", "nas", "Home"), p("4", "pi")];
+
+  it("groups by folder, sorted, with loose Profiles apart", () => {
+    const t = buildTree(all, "", null);
+    expect(t.folders.map((f) => [f.name, f.profiles.map((x) => x.name)])).toEqual([["Home", ["nas"]], ["Work", ["db", "web"]]]);
+    expect(t.loose.map((x) => x.name)).toEqual(["pi"]);
+  });
+
+  it("moving a Profile changes its folder and drops a folder left empty", () => {
+    const moved = all.map((x) => (x.id === "3" ? moveToFolder(x, " Work ") : x));
+    const t = buildTree(moved, "", null);
+    expect(t.folders.map((f) => f.name)).toEqual(["Work"]);
+    expect(t.folders[0]!.profiles.map((x) => x.name)).toEqual(["db", "nas", "web"]);
+    expect(buildTree([moveToFolder(all[0]!, "")], "", null).loose).toHaveLength(1);
+  });
+
+  it("filters by every word and by tag", () => {
+    expect(buildTree(all, "work db", null).folders[0]!.profiles.map((x) => x.id)).toEqual(["2"]);
+    expect(buildTree(all, "", "sql").folders[0]!.profiles.map((x) => x.id)).toEqual(["2"]);
+    expect(buildTree(all, "nothing", null)).toEqual({ folders: [], loose: [] });
+  });
+
+  it("filters 500 Profiles in 40 folders well under a frame", () => {
+    const many = Array.from({ length: 500 }, (_, i) => p(String(i), `host-${i}`, `folder-${i % 40}`, [`t${i % 7}`]));
+    const t0 = performance.now();
+    for (const q of ["h", "ho", "hos", "host", "host-", "host-4", "host-42"]) buildTree(many, q, null);
+    expect((performance.now() - t0) / 7).toBeLessThan(4);
+  });
+});

@@ -8,6 +8,7 @@ import { Settings } from "@/settings/settings";
 import { useShortcuts } from "@/workspace/shortcuts";
 import { VaultView } from "@/vault/vault-view";
 import { useAutoLock } from "@/vault/use-auto-lock";
+import { Sidebar } from "@/profiles/sidebar";
 
 export function App() {
   const ready = useStore((s) => s.ready);
@@ -17,6 +18,7 @@ export function App() {
   useAutoLock();
 
   const density = useStore((s) => s.config.appearance.density);
+  const sidebar = useStore((s) => s.sidebar);
 
   useEffect(() => {
     void useStore.getState().init();
@@ -32,20 +34,23 @@ export function App() {
     <TooltipProvider delayDuration={900}>
       <div className="grid h-full grid-rows-[var(--h-titlebar)_minmax(0,1fr)_var(--h-statusbar)] bg-background text-foreground">
         <TitleBar />
-        <main className="relative min-h-0">
-          {tabs.map((t) => (
-            <section
-              key={t.id}
-              id={`tabpanel-${t.id}`}
-              role="tabpanel"
-              aria-labelledby={`tab-${t.id}`}
-              hidden={t.id !== activeTab}
-              className="absolute inset-0"
-            >
-              {t.kind === "terminal" ? <Workspace tab={t} visible={t.id === activeTab} /> : t.kind === "vault" ? <VaultView /> : <Settings />}
-            </section>
-          ))}
-        </main>
+        <div className="flex min-h-0">
+          {sidebar && <Sidebar />}
+          <main className="relative min-h-0 min-w-0 flex-1">
+            {tabs.map((t) => (
+              <section
+                key={t.id}
+                id={`tabpanel-${t.id}`}
+                role="tabpanel"
+                aria-labelledby={`tab-${t.id}`}
+                hidden={t.id !== activeTab}
+                className="absolute inset-0"
+              >
+                {t.kind === "terminal" ? <Workspace tab={t} visible={t.id === activeTab} /> : t.kind === "vault" ? <VaultView /> : <Settings />}
+              </section>
+            ))}
+          </main>
+        </div>
         <StatusBar />
       </div>
     </TooltipProvider>

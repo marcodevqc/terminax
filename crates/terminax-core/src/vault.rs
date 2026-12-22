@@ -81,6 +81,7 @@ impl KdfParams {
 pub struct Store {
     /// Passwords, passphrases and private keys, by id.
     pub secrets: BTreeMap<String, String>,
+    pub profiles: Vec<crate::profile::Profile>,
     pub history: Vec<String>,
 }
 
@@ -372,6 +373,7 @@ mod tests {
         let mut v = Vault::create_with(path, "correct horse", FAST).unwrap();
         v.store.secrets.insert("prod-db".into(), "hunter2".into());
         v.store.history.push("ssh deploy@prod".into());
+        v.store.profiles.push(crate::profile::sample("p1"));
         v.save().unwrap();
         v
     }

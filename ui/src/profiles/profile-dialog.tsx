@@ -1,0 +1,226 @@
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useStore } from "@/store";
+import { allFolders, fromForm, LOGINS, validate, type FormErrors, type Login, type Profile, type ProfileForm } from "./model";
+
+export const SWATCHES = ["#e06c75", "#d19a66", "#e5c07b", "#98c379", "#56b6c2", "#61afef", "#c678dd", "#abb2bf"];
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function Field({ id, label, error, hint, children }: { id: string; label: string; error?: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="grid content-start gap-[var(--space-3xs)]">
+      <label htmlFor={id} className="text-foreground">
+        {label}
+      </label>
+      {children}
+      {error ? (
+        <p id={`${id}-err`} className="text-[var(--color-error)]">
+          {error}
+        </p>
+      ) : (
+        hint && (
+          <p id={`${id}-hint`} className="text-muted-foreground">
+            {hint}
+          </p>
+        )
+      )}
+    </div>
+  );
+}
+
+const described = (id: string, error?: string, hint = false) => ({
+  "aria-invalid": error ? true : undefined,
+  "aria-describedby": error ? `${id}-err` : hint ? `${id}-hint` : undefined,
+});
+
+export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm; mode: "new" | "edit"; onClose: () => void }) {
+  const id = useId();
+  const profiles = useStore((s) => s.profiles) ?? [];
+  const [f, setF] = useState(initial);
+  const [errors, setErrors] = useState<FormErrors>({});
+  const [tried, setTried] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  const set = <K extends keyof ProfileForm>(k: K, v: ProfileForm[K]) => {
+    const next = { ...f, [k]: v };
+    setF(next);
+    setSaveError(null);
+    // Errors appear on the first save, then follow each edit.
+    if (tried) setErrors(validate(next));
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setTried(true);
+    const errs = validate(f);
+    setErrors(errs);
+    if (Object.keys(errs).length) {
+      requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>("[aria-invalid=true]")?.focus());
+      return;
+    }
+    setBusy(true);
+    try {
+      await useStore.getState().saveProfile(fromForm(f));
+      onClose();
+    } catch (err) {
+      setSaveError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const jumps = profiles.filter((p) => p.id !== f.id);
+  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, login: `${id}-login`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags` };
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-[34rem]" onOpenAutoFocus={(e) => (e.preventDefault(), document.getElementById(ids.host)?.focus())}>
+        <DialogHeader>
+          <DialogTitle className="text-[length:var(--text-lg)]">{mode === "new" ? "New Profile" : `Edit ${initial.name || initial.host}`}</DialogTitle>
+          <DialogDescription>Saved in your Vault. Passwords and keys are asked for when you connect.</DialogDescription>
+        </DialogHeader>
+
+        <form ref={formRef} onSubmit={submit} noValidate className="grid gap-[var(--space-md)]" aria-busy={busy}>
+          <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-[var(--space-sm)]">
+            <Field id={ids.host} label="Host" error={errors.host}>
+              <Input id={ids.host} value={f.host} onChange={(e) => set("host", e.target.value)} placeholder="server.example.com" spellCheck={false} autoComplete="off" required className="font-mono" {...described(ids.host, errors.host)} />
+            </Field>
+            <Field id={ids.port} label="Port" error={errors.port}>
+              <Input id={ids.port} value={f.port} onChange={(e) => set("port", e.target.value)} inputMode="numeric" autoComplete="off" className="font-mono tabular-nums" {...described(ids.port, errors.port)} />
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-2 gap-[var(--space-sm)]">
+            <Field id={ids.user} label="User" error={errors.user}>
+              <Input id={ids.user} value={f.user} onChange={(e) => set("user", e.target.value)} placeholder="Your local user name" spellCheck={false} autoComplete="off" className="font-mono" {...described(ids.user, errors.user)} />
+            </Field>
+            <Field id={ids.login} label="Login">
+              <Select value={f.login} onValueChange={(v) => set("login", v as Login)}>
+                <SelectTrigger id={ids.login} className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {LOGINS.map(([v, label]) => (
+                    <SelectItem key={v} value={v}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          </div>
+
+          <Field id={ids.name} label="Name" error={errors.name} hint="Shown in the sidebar and on the Tab. Empty uses the host.">
+            <Input id={ids.name} value={f.name} onChange={(e) => set("name", e.target.value)} placeholder={f.host.trim() || "prod-web-1"} autoComplete="off" {...described(ids.name, errors.name, true)} />
+          </Field>
+
+          <div className="grid grid-cols-2 gap-[var(--space-sm)]">
+            <Field id={ids.folder} label="Folder" error={errors.folder}>
+              <Input id={ids.folder} value={f.folder} onChange={(e) => set("folder", e.target.value)} list={`${id}-folders`} placeholder="None" autoComplete="off" {...described(ids.folder, errors.folder)} />
+              <datalist id={`${id}-folders`}>
+                {allFolders(profiles).map((x) => (
+                  <option key={x} value={x} />
+                ))}
+              </datalist>
+            </Field>
+            <Field id={ids.jump} label="Jump Host">
+              <Select value={f.jump ?? "__none"} onValueChange={(v) => set("jump", v === "__none" ? null : v)}>
+                <SelectTrigger id={ids.jump} className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none">None, connect directly</SelectItem>
+                  {jumps.map((p: Profile) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          </div>
+
+          <Field id={ids.tags} label="Tags" error={errors.tags} hint="Separated by commas.">
+            <Input id={ids.tags} value={f.tags} onChange={(e) => set("tags", e.target.value)} placeholder="web, eu-west" autoComplete="off" {...described(ids.tags, errors.tags, true)} />
+          </Field>
+
+          <fieldset className="grid gap-[var(--space-3xs)]">
+            <legend className="mb-[var(--space-3xs)] text-foreground">Colour</legend>
+            <div className="flex flex-wrap gap-[var(--space-2xs)]">
+              {[null, ...SWATCHES].map((c) => (
+                <label key={c ?? "none"} className="relative grid size-7 cursor-pointer place-items-center">
+                  <input type="radio" name={`${id}-color`} className="peer sr-only" checked={f.color === c} onChange={() => set("color", c)} aria-label={c ?? "No colour"} />
+                  <span
+                    aria-hidden
+                    className="size-5 rounded-full border border-border peer-checked:outline-2 peer-checked:outline-offset-2 peer-checked:outline-foreground peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--color-focus)]"
+                    style={c ? { background: c, borderColor: "transparent" } : { background: "repeating-linear-gradient(135deg, transparent 0 3px, var(--color-rule) 3px 4px)" }}
+                  />
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          {saveError && (
+            <p role="alert" className="text-[var(--color-error)]">
+              {saveError}
+            </p>
+          )}
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {busy ? "Saving…" : mode === "new" ? "Create Profile" : "Save"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function DeleteDialog({ profile, onClose, onDeleted }: { profile: Profile; onClose: () => void; onDeleted?: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const remove = async () => {
+    setBusy(true);
+    try {
+      await useStore.getState().deleteProfile(profile.id);
+      onClose();
+      onDeleted?.();
+    } catch (e) {
+      setError(message(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent showCloseButton={false} role="alertdialog">
+        <DialogHeader>
+          <DialogTitle>Delete {profile.name}?</DialogTitle>
+          <DialogDescription>It is removed from the Vault. Sessions already open from it keep running.</DialogDescription>
+        </DialogHeader>
+        {error && (
+          <p role="alert" className="text-[var(--color-error)]">
+            {error}
+          </p>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} autoFocus>
+            Cancel
+          </Button>
+          <Button variant="destructive" onClick={() => void remove()} disabled={busy}>
+            {busy ? "Deleting…" : "Delete"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

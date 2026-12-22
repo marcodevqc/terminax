@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use terminax_core::Error;
+use terminax_core::profile::Profile;
 use terminax_core::vault::Vault;
 use zeroize::Zeroizing;
 
@@ -206,4 +207,65 @@ pub fn vault_set_keychain(state: State<'_, VaultState>, enabled: bool) -> CmdRes
     let v = guard.as_ref().ok_or("Unlock the Vault first")?;
     k.set_secret(&v.data_key())
         .map_err(|e| format!("The system keychain refused the key: {e}"))
+}
+
+/// Run `f` on the unlocked store and save. A failed save restores the Profiles as they were,
+/// so memory never holds changes the file does not.
+fn edit_profiles(
+    state: &VaultState,
+    f: impl FnOnce(&mut Vec<Profile>) -> CmdResult<()>,
+) -> CmdResult<()> {
+    let mut open = state.open.lock().unwrap();
+    let v = open.as_mut().ok_or("Unlock the Vault first")?;
+    let before = v.store.profiles.clone();
+    f(&mut v.store.profiles)?;
+    if let Err(e) = v.save() {
+        v.store.profiles = before;
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn profiles_list(state: State<'_, VaultState>) -> CmdResult<Vec<Profile>> {
+    let open = state.open.lock().unwrap();
+    Ok(open
+        .as_ref()
+        .ok_or("Unlock the Vault first")?
+        .store
+        .profiles
+        .clone())
+}
+
+/// Insert or replace by id.
+#[tauri::command]
+pub fn profile_save(state: State<'_, VaultState>, profile: Profile) -> CmdResult<()> {
+    profile.validate().map_err(|e| e.to_string())?;
+    edit_profiles(&state, |all| {
+        if let Some(j) = &profile.jump
+            && !all.iter().any(|p| &p.id == j)
+        {
+            return Err("The Jump Host Profile no longer exists".into());
+        }
+        match all.iter_mut().find(|p| p.id == profile.id) {
+            Some(p) => *p = profile,
+            None => all.push(profile),
+        }
+        Ok(())
+    })
+}
+
+/// Profiles that used it as their Jump Host connect directly afterwards.
+#[tauri::command]
+pub fn profile_delete(state: State<'_, VaultState>, id: String) -> CmdResult<()> {
+    edit_profiles(&state, |all| {
+        all.retain(|p| p.id != id);
+        for p in all
+            .iter_mut()
+            .filter(|p| p.jump.as_deref() == Some(id.as_str()))
+        {
+            p.jump = None;
+        }
+        Ok(())
+    })
 }
