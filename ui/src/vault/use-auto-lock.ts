@@ -19,7 +19,8 @@ export function useAutoLock() {
       const slept = now - lastTick > TICK_MS * 4;
       lastTick = now;
       const s = useStore.getState();
-      if (!s.vault?.unlocked) return;
+      // Not gated on the cached `unlocked` flag: locking an already locked Vault is harmless.
+      if (!s.vault?.exists) return;
       const idleMs = s.config.vault.auto_lock_minutes * 60_000;
       if (slept || (idleMs > 0 && now - lastInput >= idleMs)) void s.lockVault();
     }, TICK_MS);

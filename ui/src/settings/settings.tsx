@@ -265,6 +265,7 @@ function ChangePassword() {
       await vaultChangePassword(current, next);
       setCurrent(""), setNext(""), setAgain("");
       setNote({ ok: true, text: "Password changed. The Vault was re-encrypted with a new key." });
+      await useStore.getState().refreshVault();
     } catch (err) {
       setNote({ ok: false, text: String(err instanceof Error ? err.message : err) });
     } finally {

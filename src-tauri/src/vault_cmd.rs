@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -17,6 +17,24 @@ type CmdResult<T> = Result<T, String>;
 pub struct VaultState {
     pub open: Mutex<Option<Vault>>,
     failures: AtomicU32,
+    /// Bumped by every lock. Slow operations note it first and install their Vault only if
+    /// no lock happened meanwhile, so a lock can never be undone by an unlock in flight.
+    generation: AtomicU64,
+}
+
+impl VaultState {
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    fn install(&self, since: u64, v: Vault) -> CmdResult<()> {
+        let mut open = self.open.lock().unwrap();
+        if self.generation() != since {
+            return Err("The Vault was locked while this was running".into());
+        }
+        *open = Some(v);
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -70,10 +88,10 @@ pub async fn vault_create(
     if password.chars().count() < 8 {
         return Err("Use at least 8 characters".into());
     }
+    let since = state.generation();
     let path = vault_path(&app)?;
     let v = blocking(move || Vault::create(&path, &password)).await?;
-    *state.open.lock().unwrap() = Some(v);
-    Ok(())
+    state.install(since, v)
 }
 
 #[tauri::command]
@@ -89,12 +107,12 @@ pub async fn vault_unlock(
         let secs = 1u64 << (misses - 3).min(5);
         tokio_sleep(Duration::from_secs(secs.min(30))).await;
     }
+    let since = state.generation();
     let path = vault_path(&app)?;
     match blocking(move || Vault::unlock(&path, &password)).await {
         Ok(v) => {
             state.failures.store(0, Ordering::SeqCst);
-            *state.open.lock().unwrap() = Some(v);
-            Ok(())
+            state.install(since, v)
         }
         Err(e) => {
             if e == Error::WrongPassword.to_string() {
@@ -120,20 +138,20 @@ pub async fn vault_unlock_keychain(
         return Ok(false);
     };
     let secret = Zeroizing::new(secret);
+    let since = state.generation();
     let path = vault_path(&app)?;
     match blocking(move || Vault::unlock_with_key(&path, &secret)).await {
-        Ok(v) => {
-            *state.open.lock().unwrap() = Some(v);
-            Ok(true)
-        }
+        Ok(v) => Ok(state.install(since, v).is_ok()),
         Err(_) => Ok(false),
     }
 }
 
 #[tauri::command]
 pub fn vault_lock(state: State<'_, VaultState>) {
+    let mut open = state.open.lock().unwrap();
+    state.generation.fetch_add(1, Ordering::SeqCst);
     // Dropping the Vault wipes its keys and contents.
-    state.open.lock().unwrap().take();
+    open.take();
 }
 
 #[tauri::command]
@@ -147,19 +165,21 @@ pub async fn vault_change_password(
     if new.chars().count() < 8 {
         return Err("Use at least 8 characters".into());
     }
+    let since = state.generation();
     if state.open.lock().unwrap().is_none() {
         return Err("Unlock the Vault first".into());
     }
-    // Proves the current password, then works on that fresh copy.
+    // Proves the current password, then works on that fresh copy with the live contents.
     let path = vault_path(&app)?;
     let mut v = blocking(move || Vault::unlock(&path, &current)).await?;
-    v.store = state
-        .open
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|o| o.store.clone())
-        .unwrap_or_default();
+    {
+        let open = state.open.lock().unwrap();
+        // Locked meanwhile: abort rather than save anything (never an empty store over the file).
+        match open.as_ref() {
+            Some(live) if state.generation() == since => v.store = live.store.clone(),
+            _ => return Err("The Vault was locked while this was running".into()),
+        }
+    }
     let v = blocking(move || v.change_password(&new).map(|_| v)).await?;
     // The data key rotated: a stored keychain copy must follow, or be dropped.
     if let Some(k) = keychain().filter(|k| k.get_secret().is_ok())
@@ -167,7 +187,8 @@ pub async fn vault_change_password(
     {
         let _ = k.delete_credential();
     }
-    *state.open.lock().unwrap() = Some(v);
+    // The file already has the new password; if a lock came in meanwhile, just stay locked.
+    let _ = state.install(since, v);
     Ok(())
 }
 
