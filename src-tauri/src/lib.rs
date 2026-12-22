@@ -1,5 +1,7 @@
 //! Thin Tauri layer: commands plus one raw byte channel per Session. Logic lives in terminax-core.
 
+mod vault_cmd;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -171,6 +173,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Sessions::default())
+        .manage(vault_cmd::VaultState::default())
         .invoke_handler(tauri::generate_handler![
             session_open,
             session_write,
@@ -182,6 +185,13 @@ pub fn run() {
             themes_list,
             theme_import,
             theme_delete,
+            vault_cmd::vault_status,
+            vault_cmd::vault_create,
+            vault_cmd::vault_unlock,
+            vault_cmd::vault_unlock_keychain,
+            vault_cmd::vault_lock,
+            vault_cmd::vault_change_password,
+            vault_cmd::vault_set_keychain,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Terminax");

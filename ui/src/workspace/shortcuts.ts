@@ -28,6 +28,7 @@ export const SHORTCUTS: Shortcut[] = [
   { keys: "Ctrl+Shift+↑", label: "Previous command", match: (e) => e.ctrlKey && e.shiftKey && e.key === "ArrowUp", run: () => activePane()?.jumpPrompt(-1) },
   { keys: "Ctrl+Shift+↓", label: "Next command", match: (e) => e.ctrlKey && e.shiftKey && e.key === "ArrowDown", run: () => activePane()?.jumpPrompt(1) },
   { keys: "Ctrl+Shift+O", label: "Copy last command output", match: ctrlShift("o"), run: () => activePane()?.copyLastOutput() },
+  { keys: "Ctrl+Shift+L", label: "Lock the Vault", match: ctrlShift("l"), run: () => void useStore.getState().lockVault() },
   { keys: "Ctrl+,", label: "Settings", match: (e) => e.ctrlKey && !e.shiftKey && e.key === ",", run: () => useStore.getState().openSettings() },
   { keys: "Ctrl+Tab", label: "Next tab", match: (e) => e.ctrlKey && !e.shiftKey && e.key === "Tab", run: () => cycleTab(1) },
   { keys: "Ctrl+Shift+Tab", label: "Previous tab", match: (e) => e.ctrlKey && e.shiftKey && e.key === "Tab", run: () => cycleTab(-1) },

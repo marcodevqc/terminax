@@ -37,6 +37,7 @@ export type Config = {
     renderer: Renderer;
   };
   shell: ShellSpec;
+  vault: { auto_lock_minutes: number };
 };
 
 export const DEFAULT_CONFIG: Config = {
@@ -55,4 +56,5 @@ export const DEFAULT_CONFIG: Config = {
     renderer: "auto",
   },
   shell: { program: null, args: [], cwd: null },
+  vault: { auto_lock_minutes: 15 },
 };

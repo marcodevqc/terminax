@@ -14,6 +14,22 @@ pub struct Config {
     pub appearance: Appearance,
     pub terminal: Terminal,
     pub shell: ShellSpec,
+    pub vault: VaultSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VaultSettings {
+    /// Lock after this many idle minutes; 0 never auto-locks.
+    pub auto_lock_minutes: u32,
+}
+
+impl Default for VaultSettings {
+    fn default() -> Self {
+        Self {
+            auto_lock_minutes: 15,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -118,6 +134,9 @@ impl Config {
         }
         if !(0.8..=2.0).contains(&t.line_height) {
             return bad("terminal.line_height must be between 0.8 and 2.0");
+        }
+        if self.vault.auto_lock_minutes > 24 * 60 {
+            return bad("vault.auto_lock_minutes must be at most 1440");
         }
         if t.scrollback > 1_000_000 {
             return bad("terminal.scrollback must be at most 1000000");

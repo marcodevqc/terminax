@@ -3938,6 +3938,7 @@ dependencies = [
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-opener",
  "terminax-core",
+ "zeroize",
 ]
 
 [[package]]

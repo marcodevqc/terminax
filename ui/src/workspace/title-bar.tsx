@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Copy, Minus, Plus, Settings2, Square, X } from "lucide-react";
+import { Copy, LockKeyhole, LockKeyholeOpen, Minus, Plus, Settings2, Square, X } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { inTauri } from "@/lib/ipc";
 import { useStore, type Tab } from "@/store";
@@ -12,6 +12,7 @@ const iconBtn =
 function useTabTitle(tab: Tab): string {
   return useStore((s) => {
     if (tab.kind === "settings") return "Settings";
+    if (tab.kind === "vault") return "Vault";
     if (tab.title) return tab.title;
     const info = s.panes[tab.activePane];
     if (info?.title) return info.title;
@@ -139,7 +140,9 @@ function WindowControls() {
 export function TitleBar() {
   const tabs = useStore((s) => s.tabs);
   const activeTab = useStore((s) => s.activeTab);
-  const { newTab, openSettings, activateTab } = useStore.getState();
+  const { newTab, openSettings, openVault, activateTab } = useStore.getState();
+  const vault = useStore((s) => s.vault);
+  const vaultLabel = !vault?.exists ? "Create your Vault" : vault.unlocked ? "Vault unlocked" : "Vault locked";
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -172,7 +175,15 @@ export function TitleBar() {
         </Tooltip>
       </div>
       <div data-tauri-drag-region className="min-w-[var(--space-xl)] flex-1" />
-      <div className="flex items-center px-[var(--space-2xs)]">
+      <div className="flex items-center gap-[var(--space-3xs)] px-[var(--space-2xs)]">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button type="button" aria-label={vaultLabel} className={iconBtn} onClick={openVault}>
+              {vault?.unlocked ? <LockKeyholeOpen className="size-4 text-[var(--color-accent)]" aria-hidden /> : <LockKeyhole className="size-4" aria-hidden />}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>{vault?.unlocked ? "Vault unlocked. Ctrl+Shift+L locks it" : vaultLabel}</TooltipContent>
+        </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
             <button type="button" aria-label="Settings" className={iconBtn} onClick={openSettings}>

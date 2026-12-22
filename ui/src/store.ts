@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { configLoad, configSave, themeDelete, themeImport, themesList } from "@/lib/ipc";
+import { configLoad, configSave, themeDelete, themeImport, themesList, vaultLock, vaultStatus, vaultUnlockKeychain, type VaultStatus } from "@/lib/ipc";
 import { applyChrome, deriveChrome, type Chrome } from "@/theme/chrome";
 import { DEFAULT_CONFIG, type Config, type Theme } from "@/theme/types";
 import { allHosts, disposeHost, getHost, type PaneInfo } from "@/terminal/host";
@@ -7,7 +7,8 @@ import { close, neighbor, pane, paneIds, resize, split, type Dir, type Direction
 
 export type TerminalTab = { kind: "terminal"; id: string; title: string | null; layout: LayoutNode; activePane: string; activity: boolean; /** The active Pane fills the Tab. */ zoomed: boolean };
 export type SettingsTab = { kind: "settings"; id: string };
-export type Tab = TerminalTab | SettingsTab;
+export type VaultTab = { kind: "vault"; id: string };
+export type Tab = TerminalTab | SettingsTab | VaultTab;
 
 type State = {
   ready: boolean;
@@ -22,6 +23,7 @@ type State = {
   pasteRequests: Record<string, string>;
   bells: Record<string, number>;
   hud: boolean;
+  vault: VaultStatus | null;
 
   init: () => Promise<void>;
   newTab: () => void;
@@ -30,6 +32,9 @@ type State = {
   renameTab: (id: string, title: string) => void;
   moveTab: (from: number, to: number) => void;
   openSettings: () => void;
+  openVault: () => void;
+  refreshVault: () => Promise<void>;
+  lockVault: () => Promise<void>;
   splitPane: (dir: Dir, paneId?: string) => void;
   closePane: (paneId?: string) => void;
   focusPane: (paneId: string) => void;
@@ -112,12 +117,17 @@ export const useStore = create<State>((set, get) => {
     pasteRequests: {},
     bells: {},
     hud: false,
+    vault: null,
 
     async init() {
       const [loaded, themes] = await Promise.all([configLoad(), themesList()]);
       const first = newTerminalTab();
       set({ config: loaded.config, configWarning: loaded.warning, themes, tabs: [first], activeTab: first.id, ready: true });
       recolor();
+      const vault = await vaultStatus();
+      // Keychain unlock is silent: on any failure the user just sees the password field later.
+      if (vault.exists && vault.keychain && (await vaultUnlockKeychain().catch(() => false))) vault.unlocked = true;
+      set({ vault });
     },
 
     newTab() {
@@ -152,6 +162,22 @@ export const useStore = create<State>((set, get) => {
       if (existing) return set({ activeTab: existing.id });
       const t: SettingsTab = { kind: "settings", id: uid() };
       set((s) => ({ tabs: [...s.tabs, t], activeTab: t.id }));
+    },
+
+    openVault() {
+      const existing = get().tabs.find((t) => t.kind === "vault");
+      if (existing) return set({ activeTab: existing.id });
+      const t: VaultTab = { kind: "vault", id: uid() };
+      set((s) => ({ tabs: [...s.tabs, t], activeTab: t.id }));
+    },
+
+    async refreshVault() {
+      set({ vault: await vaultStatus() });
+    },
+
+    async lockVault() {
+      await vaultLock();
+      await get().refreshVault();
     },
 
     splitPane(dir, paneId) {

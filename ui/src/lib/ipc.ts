@@ -42,6 +42,32 @@ export const themeImport = (fileName: string, data: Uint8Array) =>
   inTauri ? invoke<Theme>("theme_import", { fileName, data: Array.from(data) }) : Promise.reject(new Error("Importing themes needs the desktop app."));
 export const themeDelete = (id: string) => (inTauri ? invoke<void>("theme_delete", { id }) : Promise.resolve());
 
+export type VaultStatus = { exists: boolean; unlocked: boolean; keychain: boolean };
+
+export const vaultStatus = () => (inTauri ? invoke<VaultStatus>("vault_status") : demoVault.status());
+export const vaultCreate = (password: string) => (inTauri ? invoke<void>("vault_create", { password }) : demoVault.create(password));
+export const vaultUnlock = (password: string) => (inTauri ? invoke<void>("vault_unlock", { password }) : demoVault.unlock(password));
+export const vaultUnlockKeychain = () => (inTauri ? invoke<boolean>("vault_unlock_keychain") : Promise.resolve(false));
+export const vaultLock = () => (inTauri ? invoke<void>("vault_lock") : demoVault.lock());
+export const vaultChangePassword = (current: string, next: string) =>
+  inTauri ? invoke<void>("vault_change_password", { current, new: next }) : demoVault.change(current, next);
+export const vaultSetKeychain = (enabled: boolean) =>
+  inTauri ? invoke<void>("vault_set_keychain", { enabled }) : Promise.reject(new Error("The system keychain needs the desktop app."));
+
+// shortcut: browser-preview Vault, in memory only, with a fake Argon2 delay; never stores anything.
+const demoVault = (() => {
+  let password: string | null = null;
+  let unlocked = false;
+  const slow = <T,>(f: () => T) => new Promise<T>((res, rej) => setTimeout(() => { try { res(f()); } catch (e) { rej(e); } }, 450));
+  return {
+    status: () => Promise.resolve<VaultStatus>({ exists: password !== null, unlocked, keychain: false }),
+    create: (p: string) => slow(() => { if (p.length < 8) throw new Error("Use at least 8 characters"); password = p; unlocked = true; }),
+    unlock: (p: string) => slow(() => { if (p !== password) throw new Error("wrong password, or the Vault file is damaged"); unlocked = true; }),
+    lock: () => { unlocked = false; return Promise.resolve(); },
+    change: (c: string, n: string) => slow(() => { if (c !== password) throw new Error("wrong password, or the Vault file is damaged"); password = n; }),
+  };
+})();
+
 // shortcut: the demo backend only echoes; it exists for browser-based design review, not as a shell.
 const demo = (() => {
   const sinks = new Map<number, (e: SessionEvent) => void>();

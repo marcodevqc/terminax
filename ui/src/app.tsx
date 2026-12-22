@@ -6,12 +6,15 @@ import { Workspace } from "@/workspace/workspace";
 import { StatusBar } from "@/workspace/status-bar";
 import { Settings } from "@/settings/settings";
 import { useShortcuts } from "@/workspace/shortcuts";
+import { VaultView } from "@/vault/vault-view";
+import { useAutoLock } from "@/vault/use-auto-lock";
 
 export function App() {
   const ready = useStore((s) => s.ready);
   const tabs = useStore((s) => s.tabs);
   const activeTab = useStore((s) => s.activeTab);
   useShortcuts();
+  useAutoLock();
 
   const density = useStore((s) => s.config.appearance.density);
 
@@ -39,7 +42,7 @@ export function App() {
               hidden={t.id !== activeTab}
               className="absolute inset-0"
             >
-              {t.kind === "terminal" ? <Workspace tab={t} visible={t.id === activeTab} /> : <Settings />}
+              {t.kind === "terminal" ? <Workspace tab={t} visible={t.id === activeTab} /> : t.kind === "vault" ? <VaultView /> : <Settings />}
             </section>
           ))}
         </main>
