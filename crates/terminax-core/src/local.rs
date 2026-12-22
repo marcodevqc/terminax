@@ -1,8 +1,9 @@
 //! Local shell Session over a PTY (ConPTY on Windows).
 
 use std::io::{Read, Write};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -20,10 +21,24 @@ pub struct ShellSpec {
     pub cwd: Option<String>,
 }
 
+type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
+
+/// Most input that may wait for a shell that is not reading: far above any real paste.
+pub const MAX_QUEUED_INPUT: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+struct InputState {
+    queued: AtomicUsize,
+    /// Set on close: anything still queued is dropped, never typed into a dying shell.
+    discard: AtomicBool,
+}
+
 pub struct LocalShell {
-    master: Box<dyn MasterPty + Send>,
+    /// `None` once the shell has exited and the PTY is closed.
+    master: Master,
     /// Input goes to a writer thread, so a shell that stops reading never blocks the caller.
     input: Option<mpsc::Sender<Vec<u8>>>,
+    input_state: Arc<InputState>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     flow: Arc<Flow>,
     closed: bool,
@@ -81,19 +96,43 @@ impl LocalShell {
         let mut reader = pair.master.try_clone_reader().map_err(pty_err)?;
         let mut writer = pair.master.take_writer().map_err(pty_err)?;
         let (input, queued) = mpsc::channel::<Vec<u8>>();
+        let input_state = Arc::new(InputState::default());
+        let writer_state = input_state.clone();
+        let (shell_gone, wait_shell_gone) = mpsc::channel::<()>();
         thread::Builder::new()
             .name("pty-writer".into())
             .spawn(move || {
                 // Ends when the Session closes (sender dropped) or the PTY goes away.
                 for data in queued {
-                    if writer
-                        .write_all(&data)
-                        .and_then(|_| writer.flush())
-                        .is_err()
-                    {
+                    let ok = writer_state.discard.load(Ordering::SeqCst)
+                        || writer.write_all(&data).and_then(|_| writer.flush()).is_ok();
+                    // Counted until written, so a chunk stuck in a blocked write still counts.
+                    writer_state.queued.fetch_sub(data.len(), Ordering::SeqCst);
+                    if !ok {
                         break;
                     }
                 }
+                // Dropping portable-pty's Unix writer types "\n" + EOF, which would run a
+                // half-typed command; so it is only dropped once the shell is gone.
+                let _ = wait_shell_gone.recv();
+                drop(writer);
+            })
+            .map_err(Error::Io)?;
+
+        let master: Master = Arc::new(Mutex::new(Some(pair.master)));
+        let (exited, exit_code) = mpsc::channel::<Option<u32>>();
+        let waiter_master = master.clone();
+        thread::Builder::new()
+            .name("pty-waiter".into())
+            .spawn(move || {
+                let code = child.wait().ok().map(|s| s.exit_code());
+                // ConPTY keeps the output pipe open after the shell exits; only closing the
+                // pseudoconsole lets the reader see EOF. On Unix the reader already has it.
+                if cfg!(windows) {
+                    waiter_master.lock().unwrap().take();
+                }
+                let _ = shell_gone.send(());
+                let _ = exited.send(code);
             })
             .map_err(Error::Io)?;
 
@@ -113,14 +152,14 @@ impl LocalShell {
                         }
                     }
                 }
-                let code = child.wait().ok().map(|s| s.exit_code());
-                on_event(Event::Exit(code));
+                on_event(Event::Exit(exit_code.recv().ok().flatten()));
             })
             .map_err(Error::Io)?;
 
         Ok(Self {
-            master: pair.master,
+            master,
             input: Some(input),
+            input_state,
             killer,
             flow,
             closed: false,
@@ -130,14 +169,23 @@ impl LocalShell {
 
 impl TerminalSession for LocalShell {
     fn write(&mut self, data: &[u8]) -> Result<()> {
-        self.input
-            .as_ref()
-            .and_then(|tx| tx.send(data.to_vec()).ok())
-            .ok_or_else(|| Error::Pty("session is closed".into()))
+        let Some(tx) = &self.input else {
+            return Err(Error::Pty("session is closed".into()));
+        };
+        let queued = &self.input_state.queued;
+        if queued.fetch_add(data.len(), Ordering::SeqCst) + data.len() > MAX_QUEUED_INPUT {
+            queued.fetch_sub(data.len(), Ordering::SeqCst);
+            return Err(Error::Pty("the shell is not reading its input".into()));
+        }
+        tx.send(data.to_vec())
+            .map_err(|_| Error::Pty("session is closed".into()))
     }
 
     fn resize(&mut self, size: Size) -> Result<()> {
-        self.master.resize(pty_size(size)).map_err(pty_err)
+        match self.master.lock().unwrap().as_ref() {
+            Some(m) => m.resize(pty_size(size)).map_err(pty_err),
+            None => Ok(()), // the shell has exited; nothing to resize
+        }
     }
 
     fn ack(&self, n: usize) {
@@ -149,10 +197,12 @@ impl TerminalSession for LocalShell {
             return;
         }
         self.closed = true;
-        self.input = None;
-        self.flow.close();
+        // Order matters: stop the shell and discard queued input before the writer can go.
+        self.input_state.discard.store(true, Ordering::SeqCst);
         // Already-exited children make kill fail; that's fine.
         let _ = self.killer.kill();
+        self.input = None;
+        self.flow.close();
     }
 }
 
@@ -211,11 +261,23 @@ mod tests {
         (sh, rx)
     }
 
-    fn read_until(rx: &mpsc::Receiver<Event>, needle: &str) -> bool {
+    /// Next event, answering the cursor-position query ConPTY sends at startup the way a
+    /// real terminal (xterm.js in the app) does; ConPTY prints nothing until it gets a reply.
+    fn recv(sh: &mut LocalShell, rx: &mpsc::Receiver<Event>) -> Option<Event> {
+        let e = rx.recv_timeout(Duration::from_millis(100)).ok()?;
+        if let Event::Data(d) = &e
+            && d.windows(4).any(|w| w == b"\x1b[6n")
+        {
+            let _ = sh.write(b"\x1b[1;1R");
+        }
+        Some(e)
+    }
+
+    fn read_until(sh: &mut LocalShell, rx: &mpsc::Receiver<Event>, needle: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut out = Vec::new();
         while Instant::now() < deadline {
-            if let Ok(Event::Data(d)) = rx.recv_timeout(Duration::from_millis(100)) {
+            if let Some(Event::Data(d)) = recv(sh, rx) {
                 out.extend(d);
                 if String::from_utf8_lossy(&out).contains(needle) {
                     return true;
@@ -250,7 +312,7 @@ mod tests {
         let (cmd, want) = (&b"echo terminax-%OS%\r"[..], "terminax-Windows_NT");
         let (mut sh, rx) = spawn(plain_shell());
         sh.write(cmd).unwrap();
-        assert!(read_until(&rx, want), "did not see shell output");
+        assert!(read_until(&mut sh, &rx, want), "did not see shell output");
         sh.close();
     }
 
@@ -260,7 +322,7 @@ mod tests {
         sh.write(b"exit 3\r").unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            if let Ok(Event::Exit(code)) = rx.recv_timeout(Duration::from_millis(100)) {
+            if let Some(Event::Exit(code)) = recv(&mut sh, &rx) {
                 #[cfg(unix)]
                 assert_eq!(code, Some(3));
                 let _ = code;
@@ -277,7 +339,7 @@ mod tests {
         sh.close(); // idempotent
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            if let Ok(Event::Exit(_)) = rx.recv_timeout(Duration::from_millis(100)) {
+            if let Some(Event::Exit(_)) = recv(&mut sh, &rx) {
                 return;
             }
         }
@@ -397,8 +459,34 @@ mod tests {
             start.elapsed() < Duration::from_millis(200),
             "write blocked"
         );
+        let too_much = vec![b'x'; MAX_QUEUED_INPUT];
+        assert!(sh.write(&too_much).is_err(), "the input queue is bounded");
         sh.close();
         assert!(sh.write(b"x").is_err(), "writes after close are refused");
+    }
+
+    /// Closing a tab must never run what was typed but not entered.
+    #[cfg(unix)]
+    #[test]
+    fn close_does_not_run_a_half_typed_command() {
+        let dir = std::env::temp_dir().join(format!("terminax-close-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = ShellSpec {
+            program: Some("/bin/sh".into()),
+            args: vec![],
+            cwd: Some(dir.to_string_lossy().into()),
+        };
+        let (mut sh, rx) = spawn(spec);
+        sh.write(b"echo ready-$((1+1))\r").unwrap();
+        assert!(read_until(&mut sh, &rx, "ready-2"));
+        sh.write(b"touch marker").unwrap(); // no Enter
+        thread::sleep(Duration::from_millis(100));
+        sh.close();
+        drop(sh);
+        thread::sleep(Duration::from_millis(500));
+        let ran = dir.join("marker").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!ran, "closing ran the half-typed command");
     }
 
     #[cfg(unix)]
