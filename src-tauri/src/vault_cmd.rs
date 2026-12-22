@@ -101,13 +101,14 @@ pub async fn vault_unlock(
     password: String,
 ) -> CmdResult<()> {
     let password = Zeroizing::new(password);
+    // Noted before the back-off wait, so a lock during the wait is honoured too.
+    let since = state.generation();
     // After 3 misses each try waits longer (1, 2, 4 ... 30 s), slowing a guesser at the keyboard.
     let misses = state.failures.load(Ordering::SeqCst);
     if misses >= 3 {
         let secs = 1u64 << (misses - 3).min(5);
         tokio_sleep(Duration::from_secs(secs.min(30))).await;
     }
-    let since = state.generation();
     let path = vault_path(&app)?;
     match blocking(move || Vault::unlock(&path, &password)).await {
         Ok(v) => {
