@@ -6,7 +6,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use russh::AgentAuthError;
 use russh::client::{self, KeyboardInteractiveAuthResponse};
+use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey};
 use zeroize::Zeroizing;
@@ -250,38 +252,50 @@ async fn key(s: &mut Session, c: &mut Creds, saves: &mut Vec<Save>) -> Result<Ou
 
 type Agent = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
 
-async fn connect_agent(socket: Option<&std::path::Path>) -> Option<Agent> {
+/// An agent that answers, with the keys it holds. A socket or pipe that is there but does not
+/// answer (a stopped agent service) counts as no agent, so the next method is tried.
+async fn connect_agent(socket: Option<&std::path::Path>) -> Option<(Agent, Vec<AgentIdentity>)> {
+    async fn ask(a: Option<Agent>) -> Option<(Agent, Vec<AgentIdentity>)> {
+        let mut a = a?;
+        let ids = a.request_identities().await.ok()?;
+        Some((a, ids))
+    }
     #[cfg(unix)]
     {
-        match socket {
-            Some(p) => AgentClient::connect_uds(p)
-                .await
-                .ok()
-                .map(AgentClient::dynamic),
-            None => AgentClient::connect_env()
-                .await
-                .ok()
-                .map(AgentClient::dynamic),
-        }
+        let a = match socket {
+            Some(p) => AgentClient::connect_uds(p).await.ok(),
+            None => AgentClient::connect_env().await.ok(),
+        };
+        ask(a.map(AgentClient::dynamic)).await
     }
     #[cfg(windows)]
     {
-        let _ = socket;
-        if let Ok(a) = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
-            return Some(a.dynamic());
-        }
-        AgentClient::connect_pageant()
+        let pipe = socket.map_or(std::ffi::OsStr::new(r"\\.\pipe\openssh-ssh-agent"), |p| {
+            p.as_os_str()
+        });
+        if let Some(found) = ask(AgentClient::connect_named_pipe(pipe)
             .await
             .ok()
-            .map(AgentClient::dynamic)
+            .map(AgentClient::dynamic))
+        .await
+        {
+            return Some(found);
+        }
+        if socket.is_some() {
+            return None;
+        }
+        ask(AgentClient::connect_pageant()
+            .await
+            .ok()
+            .map(AgentClient::dynamic))
+        .await
     }
 }
 
 async fn agent(s: &mut Session, c: &Creds) -> Result<Outcome, Failure> {
-    let Some(mut agent) = connect_agent(c.agent_socket.as_deref()).await else {
+    let Some((mut agent, ids)) = connect_agent(c.agent_socket.as_deref()).await else {
         return Ok(Outcome::Next("no agent is running".into()));
     };
-    let ids = agent.request_identities().await.map_err(net)?;
     if ids.is_empty() {
         return Ok(Outcome::Next("the agent holds no keys".into()));
     }
@@ -295,7 +309,9 @@ async fn agent(s: &mut Session, c: &Creds) -> Result<Outcome, Failure> {
         {
             Ok(r) if r.success() => return Ok(Outcome::Done),
             Ok(_) => {}
-            Err(e) => return Err(net(e)),
+            // The agent would not sign with this key (refused, or a confirm prompt said no).
+            Err(AgentAuthError::Key(_)) => {}
+            Err(e @ AgentAuthError::Send(_)) => return Err(net(e)),
         }
     }
     Ok(Outcome::Next(
