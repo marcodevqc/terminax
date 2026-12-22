@@ -19,6 +19,7 @@ export const SHORTCUTS: Shortcut[] = [
   { keys: "Ctrl+Shift+W", label: "Close pane", match: ctrlShift("w"), run: () => useStore.getState().closePane() },
   { keys: "Ctrl+Shift+D", label: "Split right", match: ctrlShift("d"), run: () => useStore.getState().splitPane("row") },
   { keys: "Ctrl+Shift+E", label: "Split down", match: ctrlShift("e"), run: () => useStore.getState().splitPane("column") },
+  { keys: "Ctrl+Shift+Z", label: "Maximize or restore pane", match: ctrlShift("z"), run: () => useStore.getState().toggleZoom() },
   { keys: "Alt+←", label: "Focus pane left", match: alt("ArrowLeft"), run: () => useStore.getState().focusDirection("left") },
   { keys: "Alt+→", label: "Focus pane right", match: alt("ArrowRight"), run: () => useStore.getState().focusDirection("right") },
   { keys: "Alt+↑", label: "Focus pane above", match: alt("ArrowUp"), run: () => useStore.getState().focusDirection("up") },

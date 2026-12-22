@@ -38,6 +38,7 @@ export function StatusBar() {
   });
   const themeName = useStore((s) => (s.themes.length ? activeTheme(s).name : ""));
   const hud = useStore((s) => s.hud);
+  const zoomed = useStore((s) => s.tabs.some((t) => t.id === s.activeTab && t.kind === "terminal" && t.zoomed));
   const saveError = useStore((s) => s.saveError);
   const fps = useFps(hud);
 
@@ -63,6 +64,11 @@ export function StatusBar() {
           <span>{fps} fps</span>
           <span className="text-muted-foreground">echo</span>
           <span>{info?.latencyMs != null ? `${info.latencyMs.toFixed(1)} ms` : "type to measure"}</span>
+        </div>
+      )}
+      {zoomed && (
+        <div className={`${seg} text-foreground`} title="Other panes keep running. Ctrl+Shift+Z restores the layout.">
+          Pane maximized
         </div>
       )}
       {info?.cols ? (

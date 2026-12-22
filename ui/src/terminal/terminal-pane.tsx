@@ -8,6 +8,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { activeTheme, useStore } from "@/store";
+import { paneIds } from "@/workspace/layout";
 import { createHost, getHost, TermHost } from "./host";
 import { FindBar } from "./find-bar";
 import { PasteGuard } from "./paste-guard";
@@ -70,6 +71,9 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
 
   const host = () => getHost(paneId);
   const { splitPane, closePane, focusPane } = useStore.getState();
+  const tab = useStore((s) => s.tabs.find((t) => t.kind === "terminal" && paneIds(t.layout).includes(paneId)));
+  const multiPane = tab?.kind === "terminal" && tab.layout.type === "split";
+  const zoomed = tab?.kind === "terminal" && tab.zoomed;
 
   const surface = (
     <div
@@ -131,6 +135,11 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
         <ContextMenuItem onSelect={() => splitPane("column", paneId)}>
           Split down <ContextMenuShortcut>Ctrl+Shift+E</ContextMenuShortcut>
         </ContextMenuItem>
+        {multiPane && (
+          <ContextMenuItem onSelect={() => { focusPane(paneId); useStore.getState().toggleZoom(); }}>
+            {zoomed ? "Restore pane" : "Maximize pane"} <ContextMenuShortcut>Ctrl+Shift+Z</ContextMenuShortcut>
+          </ContextMenuItem>
+        )}
         <ContextMenuItem onSelect={() => closePane(paneId)}>
           Close pane <ContextMenuShortcut>Ctrl+Shift+W</ContextMenuShortcut>
         </ContextMenuItem>

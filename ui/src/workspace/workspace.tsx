@@ -70,15 +70,17 @@ function Divider({ split, index }: { split: SplitNode; index: number }) {
 
 function Node({ node, tab, visible, multi }: { node: LayoutNode; tab: TerminalTab; visible: boolean; multi: boolean }) {
   if (node.type === "pane") {
-    return <TerminalPane paneId={node.id} active={tab.activePane === node.id} visible={visible} dimmed={multi && tab.activePane !== node.id} />;
+    return <TerminalPane paneId={node.id} active={tab.activePane === node.id} visible={visible} dimmed={multi && !tab.zoomed && tab.activePane !== node.id} />;
   }
+  // Maximized: every Pane stays mounted (its Session keeps running); only the active one shows.
+  const shown = (c: LayoutNode) => !tab.zoomed || paneIds(c).includes(tab.activePane);
   return (
     <div className={`flex h-full w-full min-h-0 min-w-0 ${node.dir === "row" ? "flex-row" : "flex-col"}`}>
       {node.children.map((c, i) => (
         <Fragment key={c.id}>
-          {i > 0 && <Divider split={node} index={i - 1} />}
-          <div className="relative min-h-0 min-w-0" style={{ flex: `${node.sizes[i]} 1 0` }}>
-            <Node node={c} tab={tab} visible={visible} multi={multi} />
+          {i > 0 && !tab.zoomed && <Divider split={node} index={i - 1} />}
+          <div className="relative min-h-0 min-w-0" hidden={!shown(c)} style={{ flex: `${tab.zoomed ? 1 : node.sizes[i]} 1 0` }}>
+            <Node node={c} tab={tab} visible={visible && shown(c)} multi={multi} />
           </div>
         </Fragment>
       ))}

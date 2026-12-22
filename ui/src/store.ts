@@ -5,7 +5,7 @@ import { DEFAULT_CONFIG, type Config, type Theme } from "@/theme/types";
 import { allHosts, disposeHost, getHost, type PaneInfo } from "@/terminal/host";
 import { close, neighbor, pane, paneIds, resize, split, type Dir, type Direction, type LayoutNode } from "@/workspace/layout";
 
-export type TerminalTab = { kind: "terminal"; id: string; title: string | null; layout: LayoutNode; activePane: string; activity: boolean };
+export type TerminalTab = { kind: "terminal"; id: string; title: string | null; layout: LayoutNode; activePane: string; activity: boolean; /** The active Pane fills the Tab. */ zoomed: boolean };
 export type SettingsTab = { kind: "settings"; id: string };
 export type Tab = TerminalTab | SettingsTab;
 
@@ -33,6 +33,7 @@ type State = {
   splitPane: (dir: Dir, paneId?: string) => void;
   closePane: (paneId?: string) => void;
   focusPane: (paneId: string) => void;
+  toggleZoom: () => void;
   focusDirection: (d: Direction) => void;
   resizeSplit: (splitId: string, index: number, delta: number) => void;
   setPaneInfo: (paneId: string, info: Partial<PaneInfo>) => void;
@@ -49,7 +50,7 @@ const uid = () => crypto.randomUUID().slice(0, 8);
 
 function newTerminalTab(): TerminalTab {
   const p = uid();
-  return { kind: "terminal", id: uid(), title: null, layout: pane(p), activePane: p, activity: false };
+  return { kind: "terminal", id: uid(), title: null, layout: pane(p), activePane: p, activity: false, zoomed: false };
 }
 
 export const activeTheme = (s: Pick<State, "themes" | "config">): Theme =>
@@ -158,7 +159,7 @@ export const useStore = create<State>((set, get) => {
       if (!tab) return;
       const target = paneId ?? tab.activePane;
       const p = uid();
-      updateTab(tab.id, (t) => ({ ...t, layout: split(t.layout, target, dir, p, uid()), activePane: p }));
+      updateTab(tab.id, (t) => ({ ...t, layout: split(t.layout, target, dir, p, uid()), activePane: p, zoomed: false }));
     },
 
     closePane(paneId) {
@@ -174,14 +175,15 @@ export const useStore = create<State>((set, get) => {
       if (!layout) return removeTab(tab.id);
       const ids = paneIds(layout);
       const activePane = ids.includes(tab.activePane) ? tab.activePane : ids[0]!;
-      updateTab(tab.id, (t) => ({ ...t, layout, activePane }));
+      updateTab(tab.id, (t) => ({ ...t, layout, activePane, zoomed: false }));
       requestAnimationFrame(() => getHost(activePane)?.focus());
     },
 
     focusPane(paneId) {
       const tab = currentTerminal();
       if (!tab || tab.activePane === paneId) return;
-      updateTab(tab.id, (t) => ({ ...t, activePane: paneId }));
+      // Moving to another Pane leaves the maximized view, as tmux does.
+      updateTab(tab.id, (t) => ({ ...t, activePane: paneId, zoomed: false }));
       getHost(paneId)?.focus();
     },
 
@@ -190,6 +192,13 @@ export const useStore = create<State>((set, get) => {
       if (!tab) return;
       const n = neighbor(tab.layout, tab.activePane, d);
       if (n) get().focusPane(n);
+    },
+
+    toggleZoom() {
+      const tab = currentTerminal();
+      if (!tab || paneIds(tab.layout).length < 2) return;
+      updateTab(tab.id, (t) => ({ ...t, zoomed: !t.zoomed }));
+      requestAnimationFrame(() => getHost(tab.activePane)?.focus());
     },
 
     resizeSplit(splitId, index, delta) {
