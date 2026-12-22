@@ -6,6 +6,7 @@ pub mod fsutil;
 pub mod local;
 pub mod profile;
 pub mod session;
+pub mod ssh;
 pub mod theme;
 pub mod vault;
 

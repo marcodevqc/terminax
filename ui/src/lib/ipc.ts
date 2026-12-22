@@ -55,6 +55,82 @@ export const vaultChangePassword = (current: string, next: string) =>
 export const vaultSetKeychain = (enabled: boolean) =>
   inTauri ? invoke<void>("vault_set_keychain", { enabled }) : Promise.reject(new Error("The system keychain needs the desktop app."));
 
+/** What the backend reports when an SSH connection does not become a Session (ssh.rs `Failure`). */
+type Failure =
+  | { kind: "unknown-host"; keyType: string; fingerprint: string; key: string }
+  | { kind: "changed-host"; keyType: string; fingerprint: string; knownFingerprint: string }
+  | { kind: "need-password" }
+  | { kind: "auth-failed" }
+  | { kind: "unreachable" | "other"; reason: string };
+
+/** Where an SSH Pane stands before it has a Session. */
+export type SshState =
+  | { phase: "connecting" | "authenticating" }
+  | { phase: "password"; error?: string }
+  | { phase: "unknown-host"; keyType: string; fingerprint: string }
+  | { phase: "changed-host"; keyType: string; fingerprint: string; knownFingerprint: string }
+  | { phase: "failed"; reason: string };
+
+export function failureState(e: unknown, typedPassword: boolean): SshState {
+  const f = (typeof e === "object" && e && "kind" in e ? e : { kind: "other", reason: String(e) }) as Failure;
+  switch (f.kind) {
+    case "unknown-host":
+      return { phase: "unknown-host", keyType: f.keyType, fingerprint: f.fingerprint };
+    case "changed-host":
+      return { phase: "changed-host", keyType: f.keyType, fingerprint: f.fingerprint, knownFingerprint: f.knownFingerprint };
+    case "need-password":
+      return { phase: "password" };
+    case "auth-failed":
+      return { phase: "password", error: typedPassword ? "The server refused this user name or password." : "The saved password was refused. Type it again." };
+    default:
+      return { phase: "failed", reason: f.reason.replace(/^./, (c) => c.toUpperCase()) };
+  }
+}
+
+export async function sshOpen(
+  profileId: string,
+  cols: number,
+  rows: number,
+  password: string | null,
+  savePassword: boolean,
+  onEvent: (e: SessionEvent) => void,
+  onAuthenticating: () => void,
+): Promise<number> {
+  if (!inTauri) return demoSsh.open(profileId, password, onEvent, onAuthenticating);
+  const ch = new Channel<ArrayBuffer | { exit: number | null } | { status: string }>();
+  ch.onmessage = (m) => {
+    if (m instanceof ArrayBuffer) onEvent({ kind: "data", bytes: new Uint8Array(m) });
+    else if ("exit" in m) onEvent({ kind: "exit", code: m.exit });
+    else onAuthenticating();
+  };
+  return invoke<number>("ssh_open", { profileId, cols, rows, password, savePassword, onEvent: ch });
+}
+
+export const knownHostTrust = (host: string, port: number) =>
+  inTauri ? invoke<void>("known_host_trust", { host, port }) : demoSsh.trust(`${host}:${port}`);
+
+// shortcut: browser-preview SSH: the first contact asks for trust, the password is "demo", then it echoes.
+const demoSsh = (() => {
+  const trusted = new Set<string>();
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  return {
+    async open(profileId: string, password: string | null, onEvent: (e: SessionEvent) => void, onAuth: () => void) {
+      const p = (await demoProfiles.list()).find((x) => x.id === profileId);
+      if (!p) throw { kind: "other", reason: "this Profile no longer exists" };
+      await wait(400);
+      const addr = `${p.host}:${p.port}`;
+      if (p.host.startsWith("staging")) throw { kind: "changed-host", keyType: "ssh-ed25519", fingerprint: "SHA256:Xn2v0dQ8pH6Jk1y9aTqLr4mWcZb7sEuNfGhI3oPdK5A", knownFingerprint: "SHA256:qF7cM2hR9tVw1xYz4LbN8eKd6sJpA3uG0iOoTnBmC5E" };
+      if (!trusted.has(addr)) throw { kind: "unknown-host", keyType: "ssh-ed25519", fingerprint: "SHA256:jR4m9Qx2Lw7TzN1bVc8KdF5hYs3pGeA6uIoWnMtXq0E", key: "" };
+      if (password === null) throw { kind: "need-password" };
+      onAuth();
+      await wait(300);
+      if (password !== "demo") throw { kind: "auth-failed" };
+      return demo.open(onEvent);
+    },
+    trust: async (addr: string) => void trusted.add(addr),
+  };
+})();
+
 export const profilesList = () => (inTauri ? invoke<Profile[]>("profiles_list") : demoProfiles.list());
 export const profileSave = (profile: Profile) => (inTauri ? invoke<void>("profile_save", { profile }) : demoProfiles.save(profile));
 export const profileDelete = (id: string) => (inTauri ? invoke<void>("profile_delete", { id }) : demoProfiles.remove(id));

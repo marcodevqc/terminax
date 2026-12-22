@@ -1,5 +1,6 @@
 //! Thin Tauri layer: commands plus one raw byte channel per Session. Logic lives in terminax-core.
 
+mod ssh_cmd;
 mod vault_cmd;
 
 use std::collections::HashMap;
@@ -18,10 +19,10 @@ use terminax_core::theme::{self, Format, Theme};
 type CmdResult<T> = Result<T, String>;
 
 #[derive(Default)]
-struct Sessions {
-    next: AtomicU32,
+pub(crate) struct Sessions {
+    pub(crate) next: AtomicU32,
     // shortcut: one lock for all Sessions; per-Session locks if write contention ever shows up.
-    live: Mutex<HashMap<u32, Box<dyn TerminalSession>>>,
+    pub(crate) live: Mutex<HashMap<u32, Box<dyn TerminalSession>>>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -174,6 +175,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Sessions::default())
         .manage(vault_cmd::VaultState::default())
+        .manage(ssh_cmd::PendingKeys::default())
         .invoke_handler(tauri::generate_handler![
             session_open,
             session_write,
@@ -195,6 +197,8 @@ pub fn run() {
             vault_cmd::profiles_list,
             vault_cmd::profile_save,
             vault_cmd::profile_delete,
+            ssh_cmd::ssh_open,
+            ssh_cmd::known_host_trust,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Terminax");

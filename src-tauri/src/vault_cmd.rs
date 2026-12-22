@@ -9,7 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use terminax_core::Error;
 use terminax_core::profile::Profile;
-use terminax_core::vault::Vault;
+use terminax_core::vault::{Store, Vault};
 use zeroize::Zeroizing;
 
 type CmdResult<T> = Result<T, String>;
@@ -234,11 +234,12 @@ pub fn vault_set_keychain(state: State<'_, VaultState>, enabled: bool) -> CmdRes
         .map_err(|e| format!("The system keychain refused the key: {e}"))
 }
 
-/// Run `f` on the unlocked store and save. A failed save restores the Profiles as they were,
-/// so memory never holds changes the file does not.
-fn edit_profiles(
+/// Change one field of the unlocked store and save. A failed save puts the field back, so
+/// memory never holds changes the file does not. Not for `secrets`: the snapshot would copy them.
+pub fn edit_field<T: Clone>(
     state: &VaultState,
-    f: impl FnOnce(&mut Vec<Profile>) -> CmdResult<()>,
+    field: fn(&mut Store) -> &mut T,
+    f: impl FnOnce(&mut T) -> CmdResult<()>,
 ) -> CmdResult<()> {
     let mut open = state.open.lock().unwrap();
     // Checked under the lock: the password change sets it before taking its copy of the store.
@@ -246,13 +247,20 @@ fn edit_profiles(
         return Err("The master password is being changed; try again in a moment".into());
     }
     let v = open.as_mut().ok_or("Unlock the Vault first")?;
-    let before = v.store.profiles.clone();
-    f(&mut v.store.profiles)?;
+    let before = field(&mut v.store).clone();
+    f(field(&mut v.store))?;
     if let Err(e) = v.save() {
-        v.store.profiles = before;
+        *field(&mut v.store) = before;
         return Err(e.to_string());
     }
     Ok(())
+}
+
+fn edit_profiles(
+    state: &VaultState,
+    f: impl FnOnce(&mut Vec<Profile>) -> CmdResult<()>,
+) -> CmdResult<()> {
+    edit_field(state, |s| &mut s.profiles, f)
 }
 
 #[tauri::command]
@@ -297,4 +305,28 @@ pub fn profile_delete(state: State<'_, VaultState>, id: String) -> CmdResult<()>
         }
         Ok(())
     })
+}
+
+/// Store a secret (a password, a passphrase) under `key` and save.
+pub fn save_secret(state: &VaultState, key: String, value: &str) -> CmdResult<()> {
+    let mut open = state.open.lock().unwrap();
+    if state.changing.load(Ordering::SeqCst) {
+        return Err("The master password is being changed; try again in a moment".into());
+    }
+    let v = open.as_mut().ok_or("Unlock the Vault first")?;
+    let old = v
+        .store
+        .secrets
+        .insert(key.clone(), value.to_owned())
+        .map(Zeroizing::new);
+    if let Err(e) = v.save() {
+        // Put the previous value back; the one just added is wiped as it drops.
+        let _undone = match old {
+            Some(o) => v.store.secrets.insert(key, o.to_string()),
+            None => v.store.secrets.remove(&key),
+        }
+        .map(Zeroizing::new);
+        return Err(e.to_string());
+    }
+    Ok(())
 }

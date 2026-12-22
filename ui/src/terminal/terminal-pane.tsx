@@ -12,6 +12,7 @@ import { paneIds } from "@/workspace/layout";
 import { createHost, getHost, TermHost } from "./host";
 import { FindBar } from "./find-bar";
 import { PasteGuard } from "./paste-guard";
+import { SshOverlay } from "./ssh-overlay";
 
 let audio: AudioContext | null = null;
 function beep() {
@@ -50,6 +51,8 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
   const rightClick = useStore((s) => s.config.terminal.right_click);
   const pending = useStore((s) => s.pasteRequests[paneId]);
   const exited = useStore((s) => s.panes[paneId]?.exited ?? false);
+  const ssh = useStore((s) => s.panes[paneId]?.ssh ?? null);
+  const profile = useStore((s) => s.paneProfiles[paneId]);
 
   useEffect(() => {
     const el = box.current!;
@@ -98,9 +101,15 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
         className={`pointer-events-none absolute inset-0 bg-background transition-opacity duration-[var(--dur-short)] ${dimmed ? "opacity-35" : "opacity-0"}`}
       />
       {bell > 0 && <div key={bell} aria-hidden className="pointer-events-none absolute inset-0 bg-[var(--color-paper-3)] animate-out fade-out-0 duration-200 fill-mode-forwards" />}
+      {profile && ssh && <SshOverlay paneId={paneId} profile={profile} state={ssh} />}
       {exited && (
         <div className="absolute bottom-[var(--space-sm)] right-[var(--space-md)] flex items-center gap-[var(--space-xs)] rounded-[var(--radius-card)] border border-border bg-card px-[var(--space-sm)] py-[var(--space-2xs)] text-muted-foreground">
-          Session ended.
+          {profile ? "Disconnected." : "Session ended."}
+          {profile && (
+            <button type="button" className="text-foreground underline underline-offset-2 hover:text-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)]" onClick={() => void host()?.connectSsh()}>
+              Reconnect
+            </button>
+          )}
           <button type="button" className="text-foreground underline underline-offset-2 hover:text-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)]" onClick={() => closePane(paneId)}>
             Close pane
           </button>

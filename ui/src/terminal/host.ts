@@ -11,7 +11,7 @@ import { ImageAddon } from "@xterm/addon-image";
 import { LigaturesAddon } from "@xterm/addon-ligatures";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Profile } from "@/profiles/model";
-import { sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, inTauri } from "@/lib/ipc";
+import { failureState, inTauri, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, type SessionEvent, type SshState } from "@/lib/ipc";
 import { readClipboard, writeClipboard } from "@/lib/clipboard";
 import type { Config, Theme } from "@/theme/types";
 import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
@@ -26,6 +26,8 @@ export type PaneInfo = {
   exited: boolean;
   exitCode: number | null;
   latencyMs: number | null;
+  /** Set while an SSH Pane is not (yet) connected; null once it is. */
+  ssh: SshState | null;
 };
 
 export type HostEvents = {
@@ -312,26 +314,40 @@ export class TermHost {
   }
 
   async start() {
+    if (this.profile) return this.connectSsh();
     const { cols, rows } = this.term;
-    if (this.profile) {
-      // shortcut: placeholder until SSH Sessions land (M2-04).
-      const p = this.profile;
-      this.term.write(`\x1b[2m${p.user ? `${p.user}@` : ""}${p.host}:${p.port}: SSH Sessions are not available in this build yet.\x1b[0m\r\n`);
-      return;
-    }
-    this.sessionId = await sessionOpen(this.config.shell, cols, rows, (e) => {
-      if (e.kind === "data") {
-        this.events.activity();
-        const n = e.bytes.length;
-        // Ack only once xterm has parsed the bytes: that is what keeps the UI responsive.
-        this.term.write(e.bytes, () => this.ack(n));
-      } else {
-        this.events.info({ exited: true, exitCode: e.code });
-        this.term.write(`\r\n\x1b[2mSession ended${e.code !== null ? ` with code ${e.code}` : ""}.\x1b[0m\r\n`);
-        this.sessionId = null;
-      }
-    });
+    this.sessionId = await sessionOpen(this.config.shell, cols, rows, (e) => this.onEvent(e));
     this.lastSize = { cols, rows };
+  }
+
+  /** (Re)connect an SSH Pane. `password` is what the user typed, if anything. */
+  async connectSsh(password: string | null = null, savePassword = false) {
+    const p = this.profile;
+    if (!p || this.sessionId !== null) return;
+    this.events.info({ ssh: { phase: "connecting" }, exited: false });
+    const { cols, rows } = this.term;
+    try {
+      this.sessionId = await sshOpen(p.id, cols, rows, password, savePassword, (e) => this.onEvent(e), () => this.events.info({ ssh: { phase: "authenticating" } }));
+      this.lastSize = { cols, rows };
+      this.events.info({ ssh: null });
+      this.focus();
+    } catch (e) {
+      this.events.info({ ssh: failureState(e, password !== null) });
+    }
+  }
+
+  private onEvent(e: SessionEvent) {
+    if (e.kind === "data") {
+      this.events.activity();
+      const n = e.bytes.length;
+      // Ack only once xterm has parsed the bytes: that is what keeps the UI responsive.
+      this.term.write(e.bytes, () => this.ack(n));
+    } else {
+      this.events.info({ exited: true, exitCode: e.code });
+      const what = this.profile && e.code === null ? "Disconnected" : "Session ended";
+      this.term.write(`\r\n\x1b[2m${what}${e.code !== null ? ` with code ${e.code}` : ""}.\x1b[0m\r\n`);
+      this.sessionId = null;
+    }
   }
 
   private ack(n: number) {
