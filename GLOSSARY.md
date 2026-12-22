@@ -20,6 +20,10 @@ _Avoid_: Incognito, private mode, anonymous session
 The chain of proxies (SOCKS5, Tor) that a **Session**'s traffic passes through before it reaches the host.
 _Avoid_: Tunnel, jump
 
+**Jump Host**:
+An SSH host a **Session** hops through to reach its target, set in the **Profile**. Unlike a **Proxy Route**, the hop is itself an SSH login.
+_Avoid_: Bastion, ProxyJump (outside SSH config import)
+
 ## Workspace
 
 **Tab**:
