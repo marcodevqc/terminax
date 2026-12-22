@@ -1,0 +1,188 @@
+//! Thin Tauri layer: commands plus one raw byte channel per Session. Logic lives in terminax-core.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+use tauri::{AppHandle, Manager, State};
+use terminax_core::config::{self, Config, Loaded};
+use terminax_core::flow::Flow;
+use terminax_core::local::{LocalShell, ShellSpec};
+use terminax_core::session::{Event, Size, TerminalSession};
+use terminax_core::theme::{self, Format, Theme};
+
+type CmdResult<T> = Result<T, String>;
+
+#[derive(Default)]
+struct Sessions {
+    next: AtomicU32,
+    // shortcut: one lock for all Sessions; per-Session locks if write contention ever shows up.
+    live: Mutex<HashMap<u32, Box<dyn TerminalSession>>>,
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[tauri::command]
+fn session_open(
+    sessions: State<'_, Sessions>,
+    shell: ShellSpec,
+    cols: u16,
+    rows: u16,
+    on_event: Channel<InvokeResponseBody>,
+) -> CmdResult<u32> {
+    let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
+    let sh = LocalShell::spawn(
+        &shell,
+        Size { cols, rows },
+        Arc::new(Flow::default()),
+        move |e| {
+            // Data goes out as raw bytes (an ArrayBuffer in JS); Exit as a small JSON object.
+            let _ = match e {
+                Event::Data(d) => on_event.send(InvokeResponseBody::Raw(d)),
+                Event::Exit(code) => on_event.send(InvokeResponseBody::Json(
+                    serde_json::json!({ "exit": code }).to_string(),
+                )),
+            };
+        },
+    )
+    .map_err(err)?;
+    sessions.live.lock().unwrap().insert(id, Box::new(sh));
+    Ok(id)
+}
+
+fn with_session<T>(
+    s: &Sessions,
+    id: u32,
+    f: impl FnOnce(&mut Box<dyn TerminalSession>) -> CmdResult<T>,
+) -> CmdResult<T> {
+    let mut live = s.live.lock().unwrap();
+    let sess = live
+        .get_mut(&id)
+        .ok_or_else(|| format!("no session {id}"))?;
+    f(sess)
+}
+
+/// Input arrives as a raw request body (Uint8Array in JS) with the Session id in a header,
+/// so keystrokes and pastes are never re-encoded as JSON.
+#[tauri::command]
+fn session_write(sessions: State<'_, Sessions>, request: Request<'_>) -> CmdResult<()> {
+    let id: u32 = request
+        .headers()
+        .get("x-session")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .ok_or("missing x-session header")?;
+    let InvokeBody::Raw(data) = request.body() else {
+        return Err("session_write expects a raw body".into());
+    };
+    with_session(&sessions, id, |s| s.write(data).map_err(err))
+}
+
+#[tauri::command]
+fn session_resize(sessions: State<'_, Sessions>, id: u32, cols: u16, rows: u16) -> CmdResult<()> {
+    with_session(&sessions, id, |s| {
+        s.resize(Size { cols, rows }).map_err(err)
+    })
+}
+
+#[tauri::command]
+fn session_ack(sessions: State<'_, Sessions>, id: u32, bytes: usize) -> CmdResult<()> {
+    with_session(&sessions, id, |s| {
+        s.ack(bytes);
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn session_close(sessions: State<'_, Sessions>, id: u32) {
+    if let Some(mut s) = sessions.live.lock().unwrap().remove(&id) {
+        s.close();
+    }
+}
+
+fn config_dir(app: &AppHandle) -> CmdResult<PathBuf> {
+    app.path().app_config_dir().map_err(err)
+}
+
+#[tauri::command]
+fn config_load(app: AppHandle) -> CmdResult<Loaded> {
+    Ok(config::load(&config_dir(&app)?.join("config.toml")))
+}
+
+#[tauri::command]
+fn config_save(app: AppHandle, config: Config) -> CmdResult<()> {
+    config::save(&config_dir(&app)?.join("config.toml"), &config).map_err(err)
+}
+
+fn themes_dir(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(config_dir(app)?.join("themes"))
+}
+
+#[tauri::command]
+fn themes_list(app: AppHandle) -> CmdResult<Vec<Theme>> {
+    let mut all = theme::builtins();
+    if let Ok(entries) = std::fs::read_dir(themes_dir(&app)?) {
+        let mut user: Vec<Theme> = entries
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .filter_map(|e| std::fs::read(e.path()).ok())
+            // A hand-edited, broken user theme is skipped rather than breaking the list.
+            .filter_map(|b| serde_json::from_slice::<Theme>(&b).ok()?.normalized().ok())
+            .collect();
+        user.sort_by(|a, b| a.name.cmp(&b.name));
+        all.extend(user);
+    }
+    Ok(all)
+}
+
+#[tauri::command]
+fn theme_import(app: AppHandle, file_name: String, data: Vec<u8>) -> CmdResult<Theme> {
+    let format = Format::from_filename(&file_name)
+        .ok_or("Unsupported file. Use .itermcolors, Windows Terminal .json, or base16 .yaml")?;
+    let stem = file_name
+        .rsplit_once('.')
+        .map_or(file_name.as_str(), |(s, _)| s);
+    let mut t = theme::import(format, &data, stem).map_err(err)?;
+    if theme::builtins().iter().any(|b| b.id == t.id) {
+        t.id = format!("{}-imported", t.id);
+    }
+    let json = serde_json::to_vec_pretty(&t).map_err(err)?;
+    // `t.id` is a slug (ASCII alphanumerics and '-'), so it is safe as a file name.
+    terminax_core::fsutil::write_atomic(&themes_dir(&app)?.join(format!("{}.json", t.id)), &json)
+        .map_err(err)?;
+    Ok(t)
+}
+
+#[tauri::command]
+fn theme_delete(app: AppHandle, id: String) -> CmdResult<()> {
+    if theme::slug(&id) != id {
+        return Err("invalid theme id".into());
+    }
+    std::fs::remove_file(themes_dir(&app)?.join(format!("{id}.json"))).map_err(err)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(Sessions::default())
+        .invoke_handler(tauri::generate_handler![
+            session_open,
+            session_write,
+            session_resize,
+            session_ack,
+            session_close,
+            config_load,
+            config_save,
+            themes_list,
+            theme_import,
+            theme_delete,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Terminax");
+}

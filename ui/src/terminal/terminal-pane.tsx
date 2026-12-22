@@ -1,0 +1,140 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import { activeTheme, useStore } from "@/store";
+import { createHost, getHost, TermHost } from "./host";
+import { FindBar } from "./find-bar";
+import { PasteGuard } from "./paste-guard";
+
+let audio: AudioContext | null = null;
+function beep() {
+  audio ??= new AudioContext();
+  const o = audio.createOscillator();
+  const g = audio.createGain();
+  o.frequency.value = 880;
+  g.gain.setValueAtTime(0.06, audio.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.12);
+  o.connect(g).connect(audio.destination);
+  o.start();
+  o.stop(audio.currentTime + 0.12);
+}
+
+function makeHost(paneId: string): TermHost {
+  const s = useStore.getState();
+  return new TermHost(s.config, activeTheme(s), s.chrome?.rule ?? "#2a2d33", {
+    info: (info) => useStore.getState().setPaneInfo(paneId, info),
+    activity: () => useStore.getState().markActivity(paneId),
+    bell: () => {
+      const bell = useStore.getState().config.terminal.bell;
+      if (bell === "sound") beep();
+      else if (bell === "visual") useStore.getState().ringBell(paneId);
+    },
+    pasteRequest: (text) => useStore.getState().requestPaste(paneId, text),
+  });
+}
+
+export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: string; active: boolean; visible: boolean; dimmed: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [hasSelection, setHasSelection] = useState(false);
+  const bell = useStore((s) => s.bells[paneId] ?? 0);
+  const rightClick = useStore((s) => s.config.terminal.right_click);
+  const pending = useStore((s) => s.pasteRequests[paneId]);
+  const exited = useStore((s) => s.panes[paneId]?.exited ?? false);
+
+  useEffect(() => {
+    const el = box.current!;
+    const host = createHost(paneId, () => makeHost(paneId));
+    host.attach(el);
+    const ro = new ResizeObserver(() => host.scheduleFit());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [paneId]);
+
+  useEffect(() => {
+    if (active && visible) getHost(paneId)?.focus();
+  }, [active, visible, paneId]);
+
+  useEffect(() => {
+    if (!active) return;
+    const open = () => setFindOpen(true);
+    window.addEventListener("terminax:find", open);
+    return () => window.removeEventListener("terminax:find", open);
+  }, [active]);
+
+  const host = () => getHost(paneId);
+  const { splitPane, closePane, focusPane } = useStore.getState();
+
+  const surface = (
+    <div
+      className="relative h-full w-full overflow-hidden bg-background"
+      onPointerDownCapture={() => focusPane(paneId)}
+      onContextMenu={(e) => {
+        if (rightClick === "paste") {
+          e.preventDefault();
+          void host()?.pasteFromClipboard();
+        } else if (rightClick === "select-word") e.preventDefault();
+        else setHasSelection(host()?.term.hasSelection() ?? false);
+      }}
+    >
+      <div ref={box} className="absolute inset-0" />
+      {findOpen && <FindBar paneId={paneId} onClose={() => (setFindOpen(false), host()?.focus())} />}
+      {pending !== undefined && <PasteGuard paneId={paneId} text={pending} />}
+      {/* Inactive Panes recede so the focused one is obvious; this layer never takes input. */}
+      <div
+        aria-hidden
+        className={`pointer-events-none absolute inset-0 bg-background transition-opacity duration-[var(--dur-short)] ${dimmed ? "opacity-35" : "opacity-0"}`}
+      />
+      {bell > 0 && <div key={bell} aria-hidden className="pointer-events-none absolute inset-0 bg-[var(--color-paper-3)] animate-out fade-out-0 duration-200 fill-mode-forwards" />}
+      {exited && (
+        <div className="absolute bottom-[var(--space-sm)] right-[var(--space-md)] flex items-center gap-[var(--space-xs)] rounded-[var(--radius-card)] border border-border bg-card px-[var(--space-sm)] py-[var(--space-2xs)] text-muted-foreground">
+          Session ended.
+          <button type="button" className="text-foreground underline underline-offset-2 hover:text-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus)]" onClick={() => closePane(paneId)}>
+            Close pane
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  if (rightClick !== "menu") return surface;
+
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{surface}</ContextMenuTrigger>
+      <ContextMenuContent className="w-60">
+        <ContextMenuItem disabled={!hasSelection} onSelect={() => host()?.copySelection()}>
+          Copy <ContextMenuShortcut>Ctrl+Shift+C</ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => void host()?.pasteFromClipboard()}>
+          Paste <ContextMenuShortcut>Ctrl+Shift+V</ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => host()?.term.selectAll()}>Select all</ContextMenuItem>
+        <ContextMenuItem onSelect={() => host()?.copyLastOutput()}>
+          Copy last command output <ContextMenuShortcut>Ctrl+Shift+O</ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem onSelect={() => setFindOpen(true)}>
+          Find <ContextMenuShortcut>Ctrl+Shift+F</ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => host()?.term.clear()}>Clear scrollback</ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem onSelect={() => splitPane("row", paneId)}>
+          Split right <ContextMenuShortcut>Ctrl+Shift+D</ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => splitPane("column", paneId)}>
+          Split down <ContextMenuShortcut>Ctrl+Shift+E</ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => closePane(paneId)}>
+          Close pane <ContextMenuShortcut>Ctrl+Shift+W</ContextMenuShortcut>
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}

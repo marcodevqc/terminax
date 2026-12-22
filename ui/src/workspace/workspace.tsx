@@ -1,0 +1,91 @@
+import { Fragment, useRef } from "react";
+import { useStore, type TerminalTab } from "@/store";
+import { TerminalPane } from "@/terminal/terminal-pane";
+import { paneIds, type LayoutNode, type SplitNode } from "./layout";
+
+function Divider({ split, index }: { split: SplitNode; index: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const row = split.dir === "row";
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    const parent = ref.current?.parentElement;
+    if (!parent) return;
+    e.preventDefault();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    const total = row ? parent.clientWidth : parent.clientHeight;
+    let last = row ? e.clientX : e.clientY;
+    const move = (ev: PointerEvent) => {
+      const pos = row ? ev.clientX : ev.clientY;
+      useStore.getState().resizeSplit(split.id, index, (pos - last) / total);
+      last = pos;
+    };
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 0.1 : 0.02;
+    const back = row ? "ArrowLeft" : "ArrowUp";
+    const fwd = row ? "ArrowRight" : "ArrowDown";
+    if (e.key === back || e.key === fwd) {
+      e.preventDefault();
+      useStore.getState().resizeSplit(split.id, index, e.key === fwd ? step : -step);
+    }
+  };
+
+  return (
+    <div
+      ref={ref}
+      role="separator"
+      tabIndex={0}
+      aria-orientation={row ? "vertical" : "horizontal"}
+      aria-label="Resize panes"
+      aria-valuenow={Math.round((split.sizes[index] ?? 0) * 100)}
+      aria-valuemin={8}
+      aria-valuemax={92}
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      className={[
+        "group relative z-[var(--z-raised)] shrink-0 bg-border outline-none",
+        row ? "w-px cursor-col-resize" : "h-px cursor-row-resize",
+      ].join(" ")}
+    >
+      {/* A wider invisible grab area, and an accent line while dragging or focused. */}
+      <span aria-hidden className={row ? "absolute inset-y-0 -left-[3px] -right-[3px]" : "absolute inset-x-0 -top-[3px] -bottom-[3px]"} />
+      <span
+        aria-hidden
+        className={[
+          "pointer-events-none absolute bg-[var(--color-accent)] opacity-0 transition-opacity duration-[var(--dur-micro)] group-hover:opacity-60 group-focus-visible:opacity-100 group-focus-visible:transition-none group-active:opacity-100",
+          row ? "inset-y-0 -left-px w-[3px]" : "inset-x-0 -top-px h-[3px]",
+        ].join(" ")}
+      />
+    </div>
+  );
+}
+
+function Node({ node, tab, visible, multi }: { node: LayoutNode; tab: TerminalTab; visible: boolean; multi: boolean }) {
+  if (node.type === "pane") {
+    return <TerminalPane paneId={node.id} active={tab.activePane === node.id} visible={visible} dimmed={multi && tab.activePane !== node.id} />;
+  }
+  return (
+    <div className={`flex h-full w-full min-h-0 min-w-0 ${node.dir === "row" ? "flex-row" : "flex-col"}`}>
+      {node.children.map((c, i) => (
+        <Fragment key={c.id}>
+          {i > 0 && <Divider split={node} index={i - 1} />}
+          <div className="relative min-h-0 min-w-0" style={{ flex: `${node.sizes[i]} 1 0` }}>
+            <Node node={c} tab={tab} visible={visible} multi={multi} />
+          </div>
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
+export function Workspace({ tab, visible }: { tab: TerminalTab; visible: boolean }) {
+  return <Node node={tab.layout} tab={tab} visible={visible} multi={paneIds(tab.layout).length > 1} />;
+}

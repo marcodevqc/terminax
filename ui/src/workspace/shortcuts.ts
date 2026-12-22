@@ -1,0 +1,56 @@
+import { useEffect } from "react";
+import { useStore } from "@/store";
+import { getHost } from "@/terminal/host";
+
+export type Shortcut = { keys: string; label: string; run: () => void; match: (e: KeyboardEvent) => boolean };
+
+const ctrlShift = (key: string) => (e: KeyboardEvent) => e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === key;
+const alt = (key: string) => (e: KeyboardEvent) => e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.key === key;
+
+const activePane = () => {
+  const s = useStore.getState();
+  const t = s.tabs.find((t) => t.id === s.activeTab);
+  return t?.kind === "terminal" ? getHost(t.activePane) : undefined;
+};
+
+// Ctrl+C, Ctrl+D and every plain Ctrl or Alt+letter combination always reach the shell.
+export const SHORTCUTS: Shortcut[] = [
+  { keys: "Ctrl+Shift+T", label: "New tab", match: ctrlShift("t"), run: () => useStore.getState().newTab() },
+  { keys: "Ctrl+Shift+W", label: "Close pane", match: ctrlShift("w"), run: () => useStore.getState().closePane() },
+  { keys: "Ctrl+Shift+D", label: "Split right", match: ctrlShift("d"), run: () => useStore.getState().splitPane("row") },
+  { keys: "Ctrl+Shift+E", label: "Split down", match: ctrlShift("e"), run: () => useStore.getState().splitPane("column") },
+  { keys: "Alt+←", label: "Focus pane left", match: alt("ArrowLeft"), run: () => useStore.getState().focusDirection("left") },
+  { keys: "Alt+→", label: "Focus pane right", match: alt("ArrowRight"), run: () => useStore.getState().focusDirection("right") },
+  { keys: "Alt+↑", label: "Focus pane above", match: alt("ArrowUp"), run: () => useStore.getState().focusDirection("up") },
+  { keys: "Alt+↓", label: "Focus pane below", match: alt("ArrowDown"), run: () => useStore.getState().focusDirection("down") },
+  { keys: "Ctrl+Shift+F", label: "Find in pane", match: ctrlShift("f"), run: () => window.dispatchEvent(new CustomEvent("terminax:find")) },
+  { keys: "Ctrl+Shift+↑", label: "Previous command", match: (e) => e.ctrlKey && e.shiftKey && e.key === "ArrowUp", run: () => activePane()?.jumpPrompt(-1) },
+  { keys: "Ctrl+Shift+↓", label: "Next command", match: (e) => e.ctrlKey && e.shiftKey && e.key === "ArrowDown", run: () => activePane()?.jumpPrompt(1) },
+  { keys: "Ctrl+Shift+O", label: "Copy last command output", match: ctrlShift("o"), run: () => activePane()?.copyLastOutput() },
+  { keys: "Ctrl+,", label: "Settings", match: (e) => e.ctrlKey && !e.shiftKey && e.key === ",", run: () => useStore.getState().openSettings() },
+  { keys: "Ctrl+Tab", label: "Next tab", match: (e) => e.ctrlKey && !e.shiftKey && e.key === "Tab", run: () => cycleTab(1) },
+  { keys: "Ctrl+Shift+Tab", label: "Previous tab", match: (e) => e.ctrlKey && e.shiftKey && e.key === "Tab", run: () => cycleTab(-1) },
+  { keys: "Ctrl+Shift+F12", label: "Performance readout", match: (e) => e.ctrlKey && e.shiftKey && e.key === "F12", run: () => useStore.getState().toggleHud() },
+];
+
+function cycleTab(d: number) {
+  const s = useStore.getState();
+  const i = s.tabs.findIndex((t) => t.id === s.activeTab);
+  const next = s.tabs[(i + d + s.tabs.length) % s.tabs.length];
+  if (next) s.activateTab(next.id);
+}
+
+export function useShortcuts() {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const hit = SHORTCUTS.find((s) => s.match(e));
+      if (!hit) return;
+      e.preventDefault();
+      e.stopPropagation();
+      hit.run();
+    };
+    // Capture phase runs before xterm's textarea sees the key.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+}

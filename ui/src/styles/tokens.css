@@ -1,0 +1,21 @@
+:root {
+  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
+  /* App scale, ratio 1.125 from a 14px chrome base; body copy in settings stays at 16px. */
+  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.125rem; --text-xl: 1.266rem; --text-2xl: 1.424rem; --text-3xl: 1.602rem;
+  --text-display-s: 1.266rem; --text-display: 1.602rem; --text-section: 1.125rem; --text-title: 1rem; --text-lead: 1rem;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
+  --color-error: oklch(68% 0.17 27); --color-success: oklch(72% 0.13 150);
+  --container: 1440px; --gutter: 64px; --gap-columns: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
+  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
+  /* Graphite defaults; deriveChrome() replaces every colour at runtime from the active terminal theme. */
+  --color-paper: oklch(16% 0.006 265); --color-paper-2: oklch(19.5% 0.007 265); --color-paper-3: oklch(23.5% 0.008 265);
+  --color-ink: oklch(89% 0.008 265); --color-ink-2: oklch(76% 0.008 265); --color-muted: oklch(64% 0.008 265);
+  --color-rule: oklch(27% 0.008 265);
+  --color-accent: oklch(81% 0.14 72); --color-accent-ink: oklch(19% 0.01 265); --color-focus: oklch(81% 0.14 72);
+  --font-display: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif; --font-body: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif; --font-outlier: var(--font-body);
+  --font-code: "JetBrains Mono Variable", "Symbols Nerd Font Mono", ui-monospace, monospace;
+  --radius-card: 6px; --radius-pill: 999px; --rule-hair: 1px; --shadow-card: 0 0 0 1px oklch(30% 0.01 265 / 0.06);
+  --tracking-display: -0.01em;
+  --h-titlebar: 40px; --h-statusbar: 26px;
+}
