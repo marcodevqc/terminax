@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread;
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -21,7 +22,8 @@ pub struct ShellSpec {
 
 pub struct LocalShell {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// Input goes to a writer thread, so a shell that stops reading never blocks the caller.
+    input: Option<mpsc::Sender<Vec<u8>>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     flow: Arc<Flow>,
     closed: bool,
@@ -77,7 +79,23 @@ impl LocalShell {
         drop(pair.slave);
         let killer = child.clone_killer();
         let mut reader = pair.master.try_clone_reader().map_err(pty_err)?;
-        let writer = pair.master.take_writer().map_err(pty_err)?;
+        let mut writer = pair.master.take_writer().map_err(pty_err)?;
+        let (input, queued) = mpsc::channel::<Vec<u8>>();
+        thread::Builder::new()
+            .name("pty-writer".into())
+            .spawn(move || {
+                // Ends when the Session closes (sender dropped) or the PTY goes away.
+                for data in queued {
+                    if writer
+                        .write_all(&data)
+                        .and_then(|_| writer.flush())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .map_err(Error::Io)?;
 
         let reader_flow = flow.clone();
         thread::Builder::new()
@@ -102,7 +120,7 @@ impl LocalShell {
 
         Ok(Self {
             master: pair.master,
-            writer,
+            input: Some(input),
             killer,
             flow,
             closed: false,
@@ -112,9 +130,10 @@ impl LocalShell {
 
 impl TerminalSession for LocalShell {
     fn write(&mut self, data: &[u8]) -> Result<()> {
-        self.writer.write_all(data)?;
-        self.writer.flush()?;
-        Ok(())
+        self.input
+            .as_ref()
+            .and_then(|tx| tx.send(data.to_vec()).ok())
+            .ok_or_else(|| Error::Pty("session is closed".into()))
     }
 
     fn resize(&mut self, size: Size) -> Result<()> {
@@ -130,6 +149,7 @@ impl TerminalSession for LocalShell {
             return;
         }
         self.closed = true;
+        self.input = None;
         self.flow.close();
         // Already-exited children make kill fail; that's fine.
         let _ = self.killer.kill();
@@ -353,6 +373,32 @@ mod tests {
         }
         let took = sent.elapsed();
         assert!(took < Duration::from_millis(200), "Ctrl+C took {took:?}");
+    }
+
+    /// A program that never reads its input must not block the caller, even for a huge paste.
+    #[cfg(unix)]
+    #[test]
+    fn write_never_blocks_on_a_stalled_shell() {
+        let spec = ShellSpec {
+            program: Some("/bin/sh".into()),
+            args: vec!["-c".into(), "exec sleep 30".into()],
+            cwd: None,
+        };
+        let mut sh = LocalShell::spawn(
+            &spec,
+            Size { cols: 80, rows: 24 },
+            Arc::new(Flow::default()),
+            |_| {},
+        )
+        .unwrap();
+        let start = Instant::now();
+        sh.write(&vec![b'x'; 4 * 1024 * 1024]).unwrap();
+        assert!(
+            start.elapsed() < Duration::from_millis(200),
+            "write blocked"
+        );
+        sh.close();
+        assert!(sh.write(b"x").is_err(), "writes after close are refused");
     }
 
     #[cfg(unix)]

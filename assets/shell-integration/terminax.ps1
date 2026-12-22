@@ -10,7 +10,8 @@ function global:prompt {
     $out = ""
     if ($global:__TerminaxRan) { $out += "$e]133;D;$(if ($ok) { 0 } else { 1 })$bel" }
     $global:__TerminaxRan = $true
-    $path = (Get-Location).ProviderPath -replace '\\', '/' -replace ' ', '%20'
+    # Percent-encode each segment so a folder name can never carry escape sequences.
+    $path = ((Get-Location).ProviderPath -split '[\\/]' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
     $out += "$e]7;file:///$path$bel$e]133;A$bel"
     $out + (& $global:__TerminaxOriginalPrompt) + "$e]133;B$bel"
 }

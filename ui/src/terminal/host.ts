@@ -14,6 +14,7 @@ import { sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, inT
 import { readClipboard, writeClipboard } from "@/lib/clipboard";
 import type { Config, Theme } from "@/theme/types";
 import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
+import { pasteLines, pastePayload, sanitizePaste } from "./paste";
 
 export type PaneInfo = {
   cwd: string | null;
@@ -198,12 +199,12 @@ export class TermHost {
     if (text) this.paste(text);
   }
 
-  /** Paste, asking first when the text holds more than one line. */
+  /** Paste sanitized text, asking first when it holds more than one line. */
   paste(text: string, confirmed = false) {
-    if (!text) return;
-    const lines = text.replace(/\r?\n$/, "").split(/\r?\n/).length;
-    if (lines > 1 && !confirmed) return this.events.pasteRequest(text);
-    this.term.paste(text);
+    const clean = sanitizePaste(text);
+    if (!clean) return;
+    if (pasteLines(clean).length > 1 && !confirmed) return this.events.pasteRequest(clean);
+    this.term.paste(pastePayload(clean));
     this.term.focus();
   }
 

@@ -11,7 +11,8 @@ function __terminax_prompt --on-event fish_prompt
         printf '\e]133;D;%s\a' $ec
         set -e __terminax_ran
     end
-    printf '\e]7;file://%s%s\a\e]133;A\a' (hostname) (string replace -a ' ' '%20' -- $PWD)
+    # url-escaping keeps a folder name from carrying escape sequences into the terminal.
+    printf '\e]7;file://%s%s\a\e]133;A\a' (string escape --style=url -- (hostname)) (string escape --style=url -- $PWD)
 end
 function __terminax_preexec --on-event fish_preexec
     set -g __terminax_ran 1

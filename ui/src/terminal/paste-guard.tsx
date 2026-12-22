@@ -2,11 +2,13 @@ import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { useStore } from "@/store";
 import { getHost } from "./host";
+import { pasteLines } from "./paste";
 
 /** Asks before a multi-line paste, since each line may run as a command. Cancel has focus. */
 export function PasteGuard({ paneId, text }: { paneId: string; text: string }) {
   const cancel = useRef<HTMLButtonElement>(null);
-  const lines = text.replace(/\r?\n$/, "").split(/\r?\n/);
+  // `text` arrives already sanitized by TermHost.paste.
+  const lines = pasteLines(text);
   const preview = lines.slice(0, 3).map((l) => (l.length > 80 ? l.slice(0, 80) + "…" : l));
   const done = (paste: boolean) => {
     useStore.getState().requestPaste(paneId, null);

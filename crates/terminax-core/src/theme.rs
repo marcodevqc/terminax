@@ -261,8 +261,12 @@ fn base16(data: &[u8], name_hint: &str) -> Result<Theme> {
         match k.trim() {
             "scheme" | "name" if name.is_none() && !v.is_empty() => name = Some(v),
             k if k.len() == 6 && k.starts_with("base") => {
-                if let Ok(i) = usize::from_str_radix(&k[4..], 16) {
-                    base[i] = Some(v);
+                // `base10`..`baseFF` parse fine but are outside the palette; ignore them.
+                if let Some(slot) = usize::from_str_radix(&k[4..], 16)
+                    .ok()
+                    .and_then(|i| base.get_mut(i))
+                {
+                    *slot = Some(v);
                 }
             }
             _ => {}
@@ -363,6 +367,10 @@ mod tests {
         assert!(import(Format::Iterm2, b"not a plist", "x").is_err());
         assert!(import(Format::WindowsTerminal, br#"{"name":"x"}"#, "x").is_err());
         assert!(import(Format::Base16, b"scheme: x\nbase00: \"zzzzzz\"\n", "x").is_err());
+        // Out-of-palette keys (base10..baseFF) are ignored, never a panic.
+        let mut extra = String::from_utf8(read("ocean.yaml")).unwrap();
+        extra.push_str("base10: \"ffffff\"\nbaseFF: \"000000\"\nbaseé: \"x\"\n");
+        assert!(import(Format::Base16, extra.as_bytes(), "x").is_ok());
         let mut missing = String::from_utf8(read("ocean.yaml")).unwrap();
         missing = missing.replace("base08", "baseXX");
         assert!(
