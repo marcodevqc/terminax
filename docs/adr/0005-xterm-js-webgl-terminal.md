@@ -1,0 +1,3 @@
+# Terminal rendering with xterm.js WebGL, falling back to the DOM renderer
+
+Panes draw the terminal with xterm.js 6 and its WebGL renderer, fed raw bytes from Rust over Tauri channels. Drawing it in Rust would avoid the webview, but xterm.js already handles ligatures, Unicode widths, images and links at VS Code quality. On Linux, Tauri runs in WebKitGTK, where WebGL can be slow or broken, so Terminax detects this and falls back to xterm's built-in DOM renderer. xterm.js 6 dropped the canvas renderer (`@xterm/addon-canvas` only supports v5). If Linux still misses the 10 ms input-lag target after M1, we revisit a Rust-side renderer (for example `alacritty_terminal` drawing to a canvas) in a new ADR.

@@ -1,0 +1,50 @@
+# Terminax
+
+A free, open-source desktop client for remote and local terminals and file transfer: SSH, SFTP, FTP/FTPS, Telnet and the local shell, all in one app.
+
+## Connections
+
+**Profile**:
+A saved recipe for reaching one host over one protocol: address, login method and **Proxy Route**.
+_Avoid_: Bookmark, connection, saved session, host
+
+**Session**:
+One live connection started from a **Profile**, or from the local shell. One **Profile** can have many **Sessions** open at once.
+_Avoid_: Connection, instance
+
+**Burner Session**:
+A **Session** that leaves no trace on disk: no history, no saved host keys, no logs.
+_Avoid_: Incognito, private mode, anonymous session
+
+**Proxy Route**:
+The chain of proxies (SOCKS5, Tor) that a **Session**'s traffic passes through before it reaches the host.
+_Avoid_: Tunnel, jump
+
+## Workspace
+
+**Tab**:
+A top-level slot in the window that holds one or more **Panes** in a split layout.
+
+**Pane**:
+A region of a **Tab** that shows exactly one **Session**.
+_Avoid_: Window, split, terminal
+
+**File Panel**:
+A file browser docked beside an SSH **Pane** that follows the current folder of the remote shell.
+_Avoid_: SFTP browser, explorer
+
+**Broadcast Input**:
+A mode in which keystrokes typed in one **Pane** are sent to several chosen **Panes** at once.
+_Avoid_: MultiExec, sync input
+
+**Transfer Queue**:
+The ordered list of uploads and downloads waiting, running or finished, across all **Sessions**.
+
+## Security
+
+**Vault**:
+The encrypted store of passwords and private keys, unlocked with a master password.
+_Avoid_: Keychain, keystore, credential store
+
+**Known Host**:
+A host key fingerprint the user has explicitly trusted for an address.
