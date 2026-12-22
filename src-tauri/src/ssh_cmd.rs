@@ -41,6 +41,8 @@ pub struct Prompts(Arc<PromptsInner>);
 #[derive(Default)]
 pub struct PromptsInner {
     next: AtomicU64,
+    /// Bumped when the Vault locks: logins started before then may not ask or use an answer.
+    epoch: AtomicU64,
     waiting: Mutex<HashMap<u64, oneshot::Sender<Option<Answer>>>>,
 }
 
@@ -48,12 +50,24 @@ pub struct PromptsInner {
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 impl Prompts {
+    /// Cancel every waiting prompt and refuse later ones from logins already running.
+    pub fn cancel_all(&self) {
+        self.0.epoch.fetch_add(1, Ordering::SeqCst);
+        // Dropping the senders ends each wait with no answer, so the login fails as cancelled.
+        self.0.waiting.lock().unwrap().clear();
+    }
+
     fn prompter(&self, ch: Channel<InvokeResponseBody>) -> Prompter {
         let me = self.clone();
+        let epoch = self.0.epoch.load(Ordering::SeqCst);
         Arc::new(move |p: ssh::Prompt| {
             let me = me.clone();
             let ch = ch.clone();
             Box::pin(async move {
+                let current = || me.0.epoch.load(Ordering::SeqCst) == epoch;
+                if !current() {
+                    return None;
+                }
                 let id = me.0.next.fetch_add(1, Ordering::Relaxed) + 1;
                 let (tx, rx) = oneshot::channel();
                 me.0.waiting.lock().unwrap().insert(id, tx);
@@ -64,7 +78,11 @@ impl Prompts {
                 }
                 let answer = tokio::time::timeout(PROMPT_TIMEOUT, rx).await;
                 me.0.waiting.lock().unwrap().remove(&id);
-                answer.ok().and_then(Result::ok).flatten()
+                answer
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+                    .filter(|_| current())
             })
         })
     }
@@ -276,4 +294,55 @@ pub fn known_host_trust(
         e.known_hosts.push(KnownHost { host, port, key });
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prompt() -> ssh::Prompt {
+        ssh::Prompt {
+            title: "t".into(),
+            instructions: String::new(),
+            fields: vec![],
+            offer_save: false,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn locking_cancels_waiting_and_later_prompts() {
+        let prompts = Prompts::default();
+        let ask = prompts.prompter(Channel::new(|_| Ok(())));
+        let rt = ssh::runtime();
+        let waiting = rt.spawn(ask(prompt()));
+        while prompts.0.waiting.lock().unwrap().is_empty() {
+            std::thread::yield_now();
+        }
+        prompts.cancel_all();
+        assert!(
+            rt.block_on(waiting).unwrap().is_none(),
+            "a waiting prompt ends unanswered"
+        );
+        assert!(
+            rt.block_on(ask(prompt())).is_none(),
+            "a login from before the lock cannot ask again"
+        );
+
+        // A login started after the lock asks as usual.
+        let fresh = prompts.prompter(Channel::new(|_| Ok(())));
+        let asked = rt.spawn(fresh(prompt()));
+        let id = loop {
+            if let Some(id) = prompts.0.waiting.lock().unwrap().keys().next().copied() {
+                break id;
+            }
+            std::thread::yield_now();
+        };
+        let tx = prompts.0.waiting.lock().unwrap().remove(&id).unwrap();
+        let _ = tx.send(Some(Answer {
+            values: vec![],
+            save: false,
+        }));
+        assert!(rt.block_on(asked).unwrap().is_some());
+    }
 }

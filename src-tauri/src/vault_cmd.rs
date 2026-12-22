@@ -169,7 +169,9 @@ pub async fn vault_unlock_keychain(
 }
 
 #[tauri::command]
-pub fn vault_lock(state: State<'_, VaultState>) {
+pub fn vault_lock(state: State<'_, VaultState>, prompts: State<'_, crate::ssh_cmd::Prompts>) {
+    // A login waiting on a prompt must not finish on secrets read before the lock.
+    prompts.cancel_all();
     let mut open = state.open.lock().unwrap();
     state.generation.fetch_add(1, Ordering::SeqCst);
     // Dropping the Vault wipes its keys and contents.
