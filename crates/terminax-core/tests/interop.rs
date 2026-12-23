@@ -13,6 +13,7 @@ use russh::keys::agent::client::AgentClient;
 use terminax_core::flow::Flow;
 use terminax_core::profile::Login;
 use terminax_core::session::{Event, Size, TerminalSession};
+use terminax_core::sftp::{self, Entry, FileSession, FsError, Reason, SftpSession};
 use terminax_core::ssh::{
     self, Answer, Connected, Failure, Hop, KeyMaterial, KnownHost, Options, Prompt, Prompter,
     Target,
@@ -385,4 +386,156 @@ fn ctrl_c_stops_a_100_mb_cat() {
     assert!(got < 90_000_000, "Ctrl+C did not stop cat: {got} bytes");
     eprintln!("Ctrl+C to prompt: {took:?}, {got} bytes in all");
     assert!(took < Duration::from_secs(5), "took {took:?}");
+}
+
+// SFTP (M3-01): on the same connection as the shell, against OpenSSH's internal-sftp.
+
+fn sftp_on(c: &Connected) -> SftpSession {
+    ssh::runtime()
+        .block_on(sftp::open(&c.link))
+        .unwrap_or_else(|e| panic!("sftp: {e}"))
+}
+
+fn alice_sftp() -> (Connected, Receiver<Event>, SftpSession) {
+    let mut h = alice(&[Login::Password]);
+    h.password = Some(Zeroizing::new(PASSWORD.into()));
+    let (c, rx) = up(connect(vec![h], None, no_prompts()));
+    let s = sftp_on(&c);
+    (c, rx, s)
+}
+
+fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+    ssh::runtime().block_on(f)
+}
+
+fn list(s: &SftpSession, dir: &[u8]) -> Result<Vec<Entry>, FsError> {
+    let mut all = Vec::new();
+    block(s.list(dir, &mut |b| all.extend(b)))?;
+    Ok(all)
+}
+
+/// A fresh folder in alice's home.
+fn scratch(s: &SftpSession, name: &str) -> Vec<u8> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = format!("/home/alice/{name}-{nanos}").into_bytes();
+    block(s.mkdir(&dir)).unwrap();
+    dir
+}
+
+#[test]
+fn sftp_file_operations() {
+    if !enabled() {
+        return;
+    }
+    let (c, rx, s) = alice_sftp();
+    assert_eq!(block(s.realpath(b".")).unwrap(), b"/home/alice");
+    assert!(
+        s.chunk() > 32 * 1024,
+        "OpenSSH announces its limits: {}",
+        s.chunk()
+    );
+    let dir = scratch(&s, "ops");
+    assert_eq!(block(s.mkdir(&dir)).unwrap_err().reason, Reason::Exists);
+
+    let names: [&[u8]; 3] = [b"\xff\xfe-not-utf8", b"new\nline", b"-rf"];
+    for n in names {
+        let p = sftp::join(&dir, n);
+        let f = block(s.open_write(&p, true)).unwrap();
+        block(s.write(&f, 0, n.to_vec())).unwrap();
+        block(s.close(f)).unwrap();
+    }
+    let mut listed: Vec<Vec<u8>> = list(&s, &dir)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    listed.sort();
+    let mut want: Vec<Vec<u8>> = names.iter().map(|n| n.to_vec()).collect();
+    want.sort();
+    assert_eq!(listed, want);
+
+    let a = sftp::join(&dir, b"-rf");
+    let b = sftp::join(&dir, b"renamed");
+    block(s.rename(&a, &b, false)).unwrap();
+    let other = sftp::join(&dir, b"new\nline");
+    assert_eq!(
+        block(s.rename(&other, &b, false)).unwrap_err().reason,
+        Reason::Exists
+    );
+    block(s.rename(&other, &b, true)).unwrap();
+    let f = block(s.open_read(&b)).unwrap();
+    assert_eq!(block(s.read(&f, 0, 100)).unwrap(), b"new\nline");
+    block(s.close(f)).unwrap();
+
+    block(s.chmod(&b, 0o600)).unwrap();
+    assert_eq!(block(s.stat(&b, true)).unwrap().mode, Some(0o600));
+    block(s.set_modified(&b, 1_600_000_000)).unwrap();
+    assert_eq!(
+        block(s.stat(&b, true)).unwrap().modified,
+        Some(1_600_000_000)
+    );
+
+    let missing = block(s.stat(b"/home/alice/no-such-thing", true)).unwrap_err();
+    assert_eq!(missing.reason, Reason::NotFound);
+    let denied = list(&s, b"/root").unwrap_err();
+    assert_eq!(denied.reason, Reason::PermissionDenied);
+    assert_eq!(denied.to_string(), "Permission denied on /root");
+
+    for e in list(&s, &dir).unwrap() {
+        block(s.remove_file(&sftp::join(&dir, &e.name))).unwrap();
+    }
+    block(s.remove_dir(&dir)).unwrap();
+    // The shell kept working alongside.
+    shell_works(c, rx);
+}
+
+#[test]
+fn sftp_lists_50k_entries_quickly() {
+    if !enabled() {
+        return;
+    }
+    let (_c, _rx, s) = alice_sftp();
+    let start = Instant::now();
+    let mut first = None;
+    let mut n = 0;
+    block(s.list(b"/srv/many", &mut |b| {
+        first.get_or_insert(start.elapsed());
+        n += b.len();
+    }))
+    .unwrap();
+    let total = start.elapsed();
+    eprintln!("50,000 entries: first batch {first:?}, all {total:?}");
+    assert_eq!(n, 50_000);
+    assert!(first.unwrap() < Duration::from_millis(200), "{first:?}");
+    assert!(total < Duration::from_secs(2), "{total:?}");
+}
+
+#[test]
+fn sftp_through_a_jump_host() {
+    if !enabled() {
+        return;
+    }
+    let mut jump = trusted(hop("127.0.0.1", JUMP, "alice", &[Login::Key]));
+    jump.key = Some(key(ED25519));
+    let mut dest = hop("target", 22, "alice", &[Login::Password]);
+    dest.known = Some(learn(vec![
+        Hop {
+            key: Some(key(ED25519)),
+            ..trusted(hop("127.0.0.1", JUMP, "alice", &[Login::Key]))
+        },
+        hop("target", 22, "alice", &[]),
+    ]));
+    dest.password = Some(Zeroizing::new(PASSWORD.into()));
+    let (c, _rx) = up(connect(vec![jump, dest], None, no_prompts()));
+    let s = sftp_on(&c);
+    assert_eq!(block(s.realpath(b".")).unwrap(), b"/home/alice");
+    assert!(
+        list(&s, b"/srv")
+            .unwrap()
+            .iter()
+            .any(|e| e.name == b"big.txt")
+    );
 }

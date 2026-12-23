@@ -313,6 +313,7 @@ pub async fn ssh_open(
         if *locked.borrow() != epoch {
             return Err(Failure::Cancelled);
         }
+        sessions.links.lock().unwrap().insert(id, connected.link);
         sessions
             .live
             .lock()

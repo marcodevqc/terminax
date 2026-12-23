@@ -1,0 +1,197 @@
+//! SFTP commands for the File Panel (ADR 0008). An SFTP Session is opened on an SSH Session's
+//! own connection and is gone when that Session closes. Paths travel in the lossless UI form
+//! of `sftp::path_to_ui` and are only ever handed back to the same server.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use tauri::State;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use terminax_core::sftp::{
+    self, Entry, FileSession, FsError, FsResult, Reason, SftpSession, path_from_ui, path_to_ui,
+};
+use terminax_core::ssh;
+
+use crate::Sessions;
+
+#[derive(Default)]
+pub struct Sftps {
+    next: AtomicU32,
+    /// By SFTP id: the SSH Session it rides on, and the SFTP Session.
+    pub(crate) live: Mutex<HashMap<u32, (u32, Arc<SftpSession>)>>,
+}
+
+impl Sftps {
+    /// Forget every SFTP Session on `session` (it is closing).
+    pub(crate) fn drop_session(&self, session: u32) {
+        self.live.lock().unwrap().retain(|_, (s, _)| *s != session);
+    }
+
+    fn get(&self, id: u32) -> FsResult<Arc<SftpSession>> {
+        self.live
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|(_, s)| s.clone())
+            .ok_or_else(|| FsError::new(b"", Reason::ConnectionLost))
+    }
+}
+
+/// Run on the SSH runtime, which drives the connection.
+async fn on_ssh<T: Send + 'static>(
+    f: impl Future<Output = FsResult<T>> + Send + 'static,
+) -> FsResult<T> {
+    ssh::runtime()
+        .spawn(f)
+        .await
+        .unwrap_or_else(|_| Err(FsError::new(b"", Reason::ConnectionLost)))
+}
+
+#[derive(Serialize)]
+pub struct Opened {
+    id: u32,
+    /// Where the server puts us: the home folder.
+    home: String,
+}
+
+#[tauri::command]
+pub async fn sftp_open(
+    sessions: State<'_, Sessions>,
+    sftps: State<'_, Sftps>,
+    session_id: u32,
+) -> Result<Opened, FsError> {
+    let link = sessions
+        .links
+        .lock()
+        .unwrap()
+        .get(&session_id)
+        .cloned()
+        .ok_or_else(|| FsError::new(b"", Reason::Other("Files need an SSH Session".into())))?;
+    let (s, home) = on_ssh(async move {
+        let s = sftp::open(&link).await?;
+        let home = s.realpath(b".").await?;
+        Ok((s, home))
+    })
+    .await?;
+    // The Session may have closed while SFTP was opening.
+    if !sessions.links.lock().unwrap().contains_key(&session_id) {
+        return Err(FsError::new(b"", Reason::ConnectionLost));
+    }
+    let id = sftps.next.fetch_add(1, Ordering::Relaxed) + 1;
+    sftps
+        .live
+        .lock()
+        .unwrap()
+        .insert(id, (session_id, Arc::new(s)));
+    Ok(Opened {
+        id,
+        home: path_to_ui(&home),
+    })
+}
+
+#[tauri::command]
+pub fn sftp_close(sftps: State<'_, Sftps>, id: u32) {
+    sftps.live.lock().unwrap().remove(&id);
+}
+
+/// Batches of entries go out on `on_batch` as they arrive (the first at once).
+#[tauri::command]
+pub async fn sftp_list(
+    sftps: State<'_, Sftps>,
+    id: u32,
+    path: String,
+    on_batch: Channel<InvokeResponseBody>,
+) -> Result<(), FsError> {
+    let s = sftps.get(id)?;
+    on_ssh(async move {
+        let dir = path_from_ui(&path);
+        s.list(&dir, &mut |b: Vec<Entry>| {
+            if let Ok(json) = serde_json::to_string(&b) {
+                let _ = on_batch.send(InvokeResponseBody::Json(json));
+            }
+        })
+        .await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sftp_stat(
+    sftps: State<'_, Sftps>,
+    id: u32,
+    path: String,
+    follow: bool,
+) -> Result<Entry, FsError> {
+    let s = sftps.get(id)?;
+    on_ssh(async move { s.stat(&path_from_ui(&path), follow).await }).await
+}
+
+#[tauri::command]
+pub async fn sftp_realpath(
+    sftps: State<'_, Sftps>,
+    id: u32,
+    path: String,
+) -> Result<String, FsError> {
+    let s = sftps.get(id)?;
+    on_ssh(async move {
+        s.realpath(&path_from_ui(&path))
+            .await
+            .map(|p| path_to_ui(&p))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sftp_rename(
+    sftps: State<'_, Sftps>,
+    id: u32,
+    from: String,
+    to: String,
+) -> Result<(), FsError> {
+    let s = sftps.get(id)?;
+    on_ssh(async move {
+        s.rename(&path_from_ui(&from), &path_from_ui(&to), false)
+            .await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sftp_mkdir(sftps: State<'_, Sftps>, id: u32, path: String) -> Result<(), FsError> {
+    let s = sftps.get(id)?;
+    on_ssh(async move { s.mkdir(&path_from_ui(&path)).await }).await
+}
+
+#[tauri::command]
+pub async fn sftp_chmod(
+    sftps: State<'_, Sftps>,
+    id: u32,
+    path: String,
+    mode: u32,
+) -> Result<(), FsError> {
+    let s = sftps.get(id)?;
+    on_ssh(async move { s.chmod(&path_from_ui(&path), mode).await }).await
+}
+
+/// A file, a link, or an empty folder.
+#[tauri::command]
+pub async fn sftp_remove(
+    sftps: State<'_, Sftps>,
+    id: u32,
+    path: String,
+    dir: bool,
+) -> Result<(), FsError> {
+    let s = sftps.get(id)?;
+    on_ssh(async move {
+        let p = path_from_ui(&path);
+        if dir {
+            s.remove_dir(&p).await
+        } else {
+            s.remove_file(&p).await
+        }
+    })
+    .await
+}

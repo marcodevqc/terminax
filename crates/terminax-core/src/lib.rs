@@ -7,6 +7,7 @@ pub mod keys;
 pub mod local;
 pub mod profile;
 pub mod session;
+pub mod sftp;
 pub mod ssh;
 pub mod theme;
 pub mod vault;

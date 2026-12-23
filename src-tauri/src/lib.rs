@@ -1,5 +1,6 @@
 //! Thin Tauri layer: commands plus one raw byte channel per Session. Logic lives in terminax-core.
 
+mod sftp_cmd;
 mod ssh_cmd;
 mod vault_cmd;
 
@@ -23,6 +24,8 @@ pub(crate) struct Sessions {
     pub(crate) next: AtomicU32,
     // shortcut: one lock for all Sessions; per-Session locks if write contention ever shows up.
     pub(crate) live: Mutex<HashMap<u32, Box<dyn TerminalSession>>>,
+    /// SSH Sessions' connections, for SFTP.
+    pub(crate) links: Mutex<HashMap<u32, terminax_core::ssh::Link>>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -101,7 +104,9 @@ fn session_ack(sessions: State<'_, Sessions>, id: u32, bytes: usize) -> CmdResul
 }
 
 #[tauri::command]
-fn session_close(sessions: State<'_, Sessions>, id: u32) {
+fn session_close(sessions: State<'_, Sessions>, sftps: State<'_, sftp_cmd::Sftps>, id: u32) {
+    sessions.links.lock().unwrap().remove(&id);
+    sftps.drop_session(id);
     if let Some(mut s) = sessions.live.lock().unwrap().remove(&id) {
         s.close();
     }
@@ -177,6 +182,7 @@ pub fn run() {
         .manage(vault_cmd::VaultState::default())
         .manage(ssh_cmd::PendingKeys::default())
         .manage(ssh_cmd::Prompts::default())
+        .manage(sftp_cmd::Sftps::default())
         .invoke_handler(tauri::generate_handler![
             session_open,
             session_write,
@@ -201,6 +207,15 @@ pub fn run() {
             ssh_cmd::ssh_open,
             ssh_cmd::known_host_trust,
             ssh_cmd::ssh_prompt_answer,
+            sftp_cmd::sftp_open,
+            sftp_cmd::sftp_close,
+            sftp_cmd::sftp_list,
+            sftp_cmd::sftp_stat,
+            sftp_cmd::sftp_realpath,
+            sftp_cmd::sftp_rename,
+            sftp_cmd::sftp_mkdir,
+            sftp_cmd::sftp_chmod,
+            sftp_cmd::sftp_remove,
             vault_cmd::keys_list,
             vault_cmd::recent_profiles,
             vault_cmd::key_import,

@@ -8,7 +8,8 @@ RUN apt-get update \
  && mkdir -p /run/sshd \
  && useradd -m -s /bin/bash alice && echo 'alice:interop-pw' | chpasswd \
  && useradd -m -s /bin/bash bob && echo 'bob:interop-pw' | chpasswd \
- && yes 'terminax interop flood line 0123456789abcdefghijklmnopqrstuvwxyz' | head -c 100000000 > /srv/big.txt
+ && yes 'terminax interop flood line 0123456789abcdefghijklmnopqrstuvwxyz' | head -c 100000000 > /srv/big.txt \
+ && mkdir /srv/many && cd /srv/many && seq -f 'f%05g' 50000 | xargs touch
 
 COPY crates/terminax-core/src/ssh/testkeys/*.pub /tmp/keys/
 RUN install -d -m 700 -o alice -g alice /home/alice/.ssh \
