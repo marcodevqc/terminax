@@ -20,14 +20,17 @@ use crate::Sessions;
 #[derive(Default)]
 pub struct Sftps {
     next: AtomicU32,
-    /// By SFTP id: the SSH Session it rides on, and the SFTP Session.
-    pub(crate) live: Mutex<HashMap<u32, (u32, Arc<SftpSession>)>>,
+    /// By SFTP id: the SSH Session it rides on, the SFTP Session, and the server it reaches.
+    pub(crate) live: Mutex<HashMap<u32, Live>>,
 }
+
+/// (SSH Session id, SFTP Session, `user@host:port`)
+pub(crate) type Live = (u32, Arc<SftpSession>, String);
 
 impl Sftps {
     /// Forget every SFTP Session on `session` (it is closing).
     pub(crate) fn drop_session(&self, session: u32) {
-        self.live.lock().unwrap().retain(|_, (s, _)| *s != session);
+        self.live.lock().unwrap().retain(|_, (s, ..)| *s != session);
     }
 
     fn get(&self, id: u32) -> FsResult<Arc<SftpSession>> {
@@ -35,7 +38,7 @@ impl Sftps {
             .lock()
             .unwrap()
             .get(&id)
-            .map(|(_, s)| s.clone())
+            .map(|(_, s, _)| s.clone())
             .ok_or_else(|| FsError::new(b"", Reason::ConnectionLost))
     }
 }
@@ -63,7 +66,7 @@ pub async fn sftp_open(
     sftps: State<'_, Sftps>,
     session_id: u32,
 ) -> Result<Opened, FsError> {
-    let link = sessions
+    let (link, dest) = sessions
         .links
         .lock()
         .unwrap()
@@ -85,7 +88,7 @@ pub async fn sftp_open(
         .live
         .lock()
         .unwrap()
-        .insert(id, (session_id, Arc::new(s)));
+        .insert(id, (session_id, Arc::new(s), dest));
     Ok(Opened {
         id,
         home: path_to_ui(&home),

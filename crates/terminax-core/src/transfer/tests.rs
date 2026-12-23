@@ -146,7 +146,8 @@ impl Rig {
     }
 
     fn connect(&self, budget: i64) {
-        self.q.attach("pane", Flaky::new(&self.s, budget));
+        self.q
+            .attach("pane", Flaky::new(&self.s, budget), "alice@fixture:22");
     }
 
     fn add(&self, direction: Direction, remote: &[u8], local: &Path) -> u64 {
@@ -453,14 +454,10 @@ fn at_most_the_limit_run_at_once_per_session_the_rest_in_order() {
     for i in 0..6 {
         fs::write(r.remote().join(format!("f{i}")), data(400_000, i)).unwrap();
     }
+    r.connect(NEVER);
     let ids: Vec<u64> = (0..6)
         .map(|i| r.add(Direction::Download, format!("/f{i}").as_bytes(), &r.local))
         .collect();
-    assert!(
-        ids.iter()
-            .all(|&id| r.q.get(id).unwrap().state == State::Waiting)
-    );
-    r.connect(NEVER);
     for &id in &ids {
         r.done(id);
     }
@@ -575,4 +572,40 @@ fn a_moved_profile_takes_its_transfers_with_it() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(tree(&r.local).is_empty(), "{:?}", tree(&r.local));
+}
+
+#[test]
+fn a_transfer_runs_only_on_the_server_it_was_made_on() {
+    let r = rig(74);
+    fs::create_dir(r.remote().join("up")).unwrap();
+    fs::write(r.local.join("u.bin"), data(1_000_000, 8)).unwrap();
+    r.connect(400_000);
+    let up = r.add(Direction::Upload, b"/up", &r.local.join("u.bin"));
+    r.wait(up, "waiting", |s| *s == State::Waiting);
+    let part = r.remote().join(format!("up/u.bin{PART}"));
+    assert!(part.exists());
+
+    // The Pane now reaches another server: nothing wakes, nothing is sent or removed there.
+    r.q.attach("pane", Flaky::new(&r.s, NEVER), "eve@elsewhere:22");
+    r.q.resume(up);
+    r.q.cancel(up);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        part.exists(),
+        "a part file is only removed on its own server"
+    );
+    assert!(!r.remote().join("up/u.bin").exists());
+
+    // A Transfer added there is bound to that server, not this one.
+    let there = r.add(Direction::Upload, b"/up", &r.local.join("u.bin"));
+    assert_eq!(r.q.get(there).unwrap().dest, "eve@elsewhere:22");
+    r.q.cancel(there);
+
+    // Back on its own server: the part goes.
+    r.connect(NEVER);
+    let end = Instant::now() + Duration::from_secs(5);
+    while part.exists() {
+        assert!(Instant::now() < end, "part file never removed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

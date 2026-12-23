@@ -96,14 +96,14 @@ pub fn transfer_attach(
     pane: String,
     sftp_id: u32,
 ) -> Result<(), String> {
-    let s = sftps
+    let (s, dest) = sftps
         .live
         .lock()
         .unwrap()
         .get(&sftp_id)
-        .map(|(_, s)| s.clone())
+        .map(|(_, s, d)| (s.clone(), d.clone()))
         .ok_or("The SFTP Session of that Pane has ended")?;
-    t.queue.attach(&pane, s);
+    t.queue.attach(&pane, s, &dest);
     Ok(())
 }
 
@@ -138,6 +138,9 @@ pub fn transfer_add(
             return Err(format!("{} does not exist", local.display()));
         }
         _ => {}
+    }
+    if !t.queue.attached(&pane) {
+        return Err("Open the File Panel of that Pane first".into());
     }
     Ok(t.queue.add(Request {
         group: pane,

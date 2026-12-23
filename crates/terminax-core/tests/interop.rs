@@ -644,7 +644,7 @@ fn run_with_cuts(q: &Queue<SftpSession>, id: u64, cuts: u64, conns: &mut Vec<Con
             TransferState::Waiting => {
                 let (c, s) = carol_sftp();
                 conns.push(c);
-                q.attach("carol", s);
+                q.attach("carol", s, "carol@target:22");
             }
             TransferState::Running
                 if cut < cuts && v.total > 0 && v.done > v.total * (cut + 1) / (cuts + 1) =>
@@ -689,7 +689,7 @@ fn transfers_survive_cut_connections_byte_identical() {
     let mut conns = Vec::new();
     let (c, s) = carol_sftp();
     conns.push(c);
-    q.attach("carol", s);
+    q.attach("carol", s, "carol@target:22");
     let req = |direction, remote: &[u8], local: std::path::PathBuf| Request {
         group: "carol".into(),
         session: "carol@target".into(),

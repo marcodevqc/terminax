@@ -25,8 +25,8 @@ pub(crate) struct Sessions {
     pub(crate) next: AtomicU32,
     // shortcut: one lock for all Sessions; per-Session locks if write contention ever shows up.
     pub(crate) live: Mutex<HashMap<u32, Box<dyn TerminalSession>>>,
-    /// SSH Sessions' connections, for SFTP.
-    pub(crate) links: Mutex<HashMap<u32, terminax_core::ssh::Link>>,
+    /// SSH Sessions' connections, for SFTP, with the server each reaches (`user@host:port`).
+    pub(crate) links: Mutex<HashMap<u32, (terminax_core::ssh::Link, String)>>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {

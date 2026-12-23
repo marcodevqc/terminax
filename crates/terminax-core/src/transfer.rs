@@ -92,6 +92,10 @@ pub struct Transfer {
     pub session: String,
     /// The Profile it was made from, so it can be resumed after a restart.
     pub profile: Option<String>,
+    /// The server it was made on (`user@host:port`, from the Session, never the UI). It runs
+    /// only on a File Session to the same server; empty never runs.
+    #[serde(default)]
+    pub dest: String,
     pub direction: Direction,
     /// Download: the remote file or folder. Upload: the remote folder it goes into.
     #[serde(with = "ui_path")]
@@ -293,9 +297,11 @@ struct Slot {
 
 struct Shared<F> {
     slots: Vec<Slot>,
-    sessions: HashMap<String, Arc<F>>,
-    /// Remote part files of Transfers cancelled while their Session was down, by group.
-    orphans: HashMap<String, Vec<Vec<u8>>>,
+    /// By group: the attached File Session and the server it reaches.
+    sessions: HashMap<String, (Arc<F>, String)>,
+    /// Remote part files of Transfers cancelled while their Session was down, by group, with
+    /// the server they are on.
+    orphans: HashMap<String, Vec<(String, Vec<u8>)>>,
     limit: usize,
     next: u64,
 }
@@ -404,16 +410,20 @@ impl<F: FileSession> Queue<F> {
         self.pump();
     }
 
+    /// Bound to the server of the File Session attached for `r.group`; with none attached it
+    /// never runs.
     pub fn add(&self, r: Request) -> u64 {
-        let id = self.with(|s| {
+        let (id, dest) = self.with(|s| {
             s.next += 1;
-            s.next
+            let dest = s.sessions.get(&r.group).map(|(_, d)| d.clone());
+            (s.next, dest.unwrap_or_default())
         });
         self.insert(Transfer {
             id,
             group: r.group,
             session: r.session,
             profile: r.profile,
+            dest,
             direction: r.direction,
             remote: r.remote,
             local: r.local,
@@ -458,16 +468,34 @@ impl<F: FileSession> Queue<F> {
     }
 
     /// `group`'s File Session is (back) up: its waiting Transfers continue.
-    pub fn attach(&self, group: &str, fs: Arc<F>) {
+    /// `dest` is the server `fs` reaches, as `user@host:port`; only Transfers made on that
+    /// server wake.
+    pub fn attach(&self, group: &str, fs: Arc<F>, dest: &str) {
         let (woken, parts): (Vec<u64>, Vec<Vec<u8>>) = self.with(|s| {
-            s.sessions.insert(group.to_owned(), fs.clone());
+            s.sessions
+                .insert(group.to_owned(), (fs.clone(), dest.to_owned()));
             let woken = s
                 .slots
                 .iter()
-                .filter(|x| x.t.group == group && x.t.state == State::Waiting && x.ctl.is_none())
+                .filter(|x| {
+                    x.t.group == group
+                        && x.t.dest == dest
+                        && x.t.state == State::Waiting
+                        && x.ctl.is_none()
+                })
                 .map(|x| x.t.id)
                 .collect();
-            (woken, s.orphans.remove(group).unwrap_or_default())
+            // Part files on another server wait for a Session to that one.
+            let (here, other) = s
+                .orphans
+                .remove(group)
+                .unwrap_or_default()
+                .into_iter()
+                .partition::<Vec<_>, _>(|(d, _)| d == dest);
+            if !other.is_empty() {
+                s.orphans.insert(group.to_owned(), other);
+            }
+            (woken, here.into_iter().map(|(_, p)| p).collect())
         });
         if !parts.is_empty() {
             crate::ssh::runtime().spawn(async move {
@@ -483,6 +511,11 @@ impl<F: FileSession> Queue<F> {
     }
 
     /// `group`'s Session is gone; its running Transfers will stop and wait for it.
+    /// Whether a File Session is attached for `group`, so a new Transfer has a server.
+    pub fn attached(&self, group: &str) -> bool {
+        self.with(|s| s.sessions.contains_key(group))
+    }
+
     pub fn detach(&self, group: &str) {
         self.with(|s| s.sessions.remove(group));
     }
@@ -599,12 +632,21 @@ impl<F: FileSession> Queue<F> {
                 }
                 Direction::Upload => {
                     let part = remote_part(&item.remote);
-                    match self.with(|s| s.sessions.get(&group).cloned()) {
+                    let dest = self.get(id).map(|t| t.dest).unwrap_or_default();
+                    let fs = self.with(|s| {
+                        s.sessions
+                            .get(&group)
+                            .filter(|(_, d)| *d == dest)
+                            .map(|(fs, _)| fs.clone())
+                    });
+                    match fs {
                         Some(fs) => drop(crate::ssh::runtime().spawn(async move {
                             let _ = fs.remove_file(&part).await;
                         })),
                         // Removed once the Session is back (see `attach`).
-                        None => self.with(|s| s.orphans.entry(group).or_default().push(part)),
+                        None => {
+                            self.with(|s| s.orphans.entry(group).or_default().push((dest, part)))
+                        }
                     }
                 }
             }
@@ -689,7 +731,9 @@ impl<F: FileSession> Queue<F> {
                 if x.t.state != State::Queued || x.ctl.is_some() {
                     continue;
                 }
-                let Some(fs) = s.sessions.get(&x.t.group) else {
+                // Only on a Session to the server it was made on.
+                let Some((fs, _)) = s.sessions.get(&x.t.group).filter(|(_, d)| *d == x.t.dest)
+                else {
                     x.t.state = State::Waiting;
                     changed.push(view(x));
                     continue;
@@ -745,7 +789,7 @@ impl<F: FileSession> Queue<F> {
         // After a lost connection: is another Session for this group already attached?
         let back = self.with(|s| {
             let group = s.slots.iter().find(|x| x.t.id == id)?.t.group.clone();
-            let same = Arc::ptr_eq(s.sessions.get(&group)?, fs);
+            let same = Arc::ptr_eq(&s.sessions.get(&group)?.0, fs);
             if same && lost {
                 s.sessions.remove(&group); // dead; the next attach brings a fresh one
             }

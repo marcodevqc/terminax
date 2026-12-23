@@ -313,7 +313,16 @@ pub async fn ssh_open(
         if *locked.borrow() != epoch {
             return Err(Failure::Cancelled);
         }
-        sessions.links.lock().unwrap().insert(id, connected.link);
+        // The destination is the last hop, as the Vault had it when this login began.
+        let dest = profiles
+            .last()
+            .map(|p| format!("{}@{}:{}", p.user, p.host, p.port))
+            .unwrap_or_default();
+        sessions
+            .links
+            .lock()
+            .unwrap()
+            .insert(id, (connected.link, dest));
         sessions
             .live
             .lock()
