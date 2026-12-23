@@ -44,6 +44,10 @@ _Avoid_: MultiExec, sync input
 **Transfer Queue**:
 The ordered list of uploads and downloads waiting, running or finished, across all **Sessions**.
 
+**Transfer**:
+One upload or download in the **Transfer Queue**. Copying a folder is one **Transfer** that holds many files.
+_Avoid_: Job, task, copy
+
 ## Security
 
 **Vault**:
