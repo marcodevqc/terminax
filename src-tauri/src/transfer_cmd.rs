@@ -11,8 +11,11 @@ use serde::Serialize;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use terminax_core::sftp::{SftpSession, path_from_ui};
-use terminax_core::transfer::{Direction, Event, Queue, Request, Resolve, State as TState, View};
+use terminax_core::transfer::{
+    Direction, Event, Queue, Request, Resolve, State as TState, Transfer, View,
+};
 
+use crate::Sessions;
 use crate::sftp_cmd::Sftps;
 use crate::vault_cmd::{VaultState, edit_vault};
 
@@ -238,16 +241,34 @@ pub struct Kept {
     total: u64,
 }
 
-/// Transfers kept from an earlier run.
+/// The server SSH Session `session_id` reaches, as the backend recorded it at login.
+fn dest_of(sessions: &Sessions, session_id: u32) -> Result<String, String> {
+    sessions
+        .links
+        .lock()
+        .unwrap()
+        .get(&session_id)
+        .map(|(_, d)| d.clone())
+        .ok_or_else(|| "That Session has ended".into())
+}
+
+/// Transfers kept from an earlier run that were made on the server Session `session_id`
+/// reaches.
 #[tauri::command]
-pub fn transfers_kept(vault: State<'_, VaultState>) -> Vec<Kept> {
+pub fn transfers_kept(
+    vault: State<'_, VaultState>,
+    sessions: State<'_, Sessions>,
+    session_id: u32,
+) -> Result<Vec<Kept>, String> {
+    let dest = dest_of(&sessions, session_id)?;
     let open = vault.open.lock().unwrap();
     let Some(v) = open.as_ref() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    v.store
+    Ok(v.store
         .transfers
         .iter()
+        .filter(|t| t.dest == dest)
         .map(|t| {
             let (done, total) = t.totals();
             Kept {
@@ -259,37 +280,49 @@ pub fn transfers_kept(vault: State<'_, VaultState>) -> Vec<Kept> {
                 total,
             }
         })
-        .collect()
+        .collect())
 }
 
-/// Put the kept Transfers of `profile` back in the queue, carried by Pane `pane`. They wait
-/// until it attaches a file session.
+/// Take the kept Transfers made on the server Session `session_id` reaches out of the Vault.
+fn take_kept(
+    vault: &VaultState,
+    sessions: &Sessions,
+    session_id: u32,
+) -> Result<Vec<Transfer>, String> {
+    let dest = dest_of(sessions, session_id)?;
+    edit_vault(vault, |e| {
+        let (mine, rest) = std::mem::take(e.transfers)
+            .into_iter()
+            .partition(|x| x.dest == dest);
+        *e.transfers = rest;
+        Ok::<Vec<_>, String>(mine)
+    })
+}
+
+/// Put those kept Transfers back in the queue, carried by Pane `pane`. They wait until it
+/// attaches a File Session to the same server.
 #[tauri::command]
 pub fn transfers_restore(
     t: State<'_, Transfers>,
     vault: State<'_, VaultState>,
-    profile: String,
+    sessions: State<'_, Sessions>,
+    session_id: u32,
     pane: String,
 ) -> Result<usize, String> {
-    let taken = edit_vault(&vault, |e| {
-        let (mine, rest) = std::mem::take(e.transfers)
-            .into_iter()
-            .partition(|x| x.profile.as_deref() == Some(profile.as_str()));
-        *e.transfers = rest;
-        Ok::<Vec<_>, String>(mine)
-    })?;
+    let taken = take_kept(&vault, &sessions, session_id)?;
     let n = taken.len();
     t.queue.restore(taken, &pane);
     Ok(n)
 }
 
-/// Drop every kept Transfer (the user chose not to resume).
+/// Drop those kept Transfers (the user chose not to resume them).
 #[tauri::command]
-pub fn transfers_forget(vault: State<'_, VaultState>) -> Result<(), String> {
-    edit_vault(&vault, |e| {
-        e.transfers.clear();
-        Ok(())
-    })
+pub fn transfers_forget(
+    vault: State<'_, VaultState>,
+    sessions: State<'_, Sessions>,
+    session_id: u32,
+) -> Result<(), String> {
+    take_kept(&vault, &sessions, session_id).map(drop)
 }
 
 #[tauri::command]

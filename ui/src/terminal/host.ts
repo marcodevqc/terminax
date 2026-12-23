@@ -33,6 +33,8 @@ export type PaneInfo = {
   login: Login | null;
   /** The backend Session while it runs; the File Panel opens SFTP on it. */
   session: number | null;
+  /** The SSH Session's first prompt is up (see `firstPrompt`). */
+  settled?: boolean;
 };
 
 export type HostEvents = {
@@ -165,6 +167,7 @@ export class TermHost {
         const m = parseOsc133(data);
         if (!m) return false;
         if (m.kind === "prompt-start") {
+          this.promptSeen?.();
           const marker = term.registerMarker(0);
           if (marker) {
             this.prompts.push(marker);
@@ -364,11 +367,13 @@ export class TermHost {
       });
       if (!this.adopt(id)) return;
       this.lastSize = { cols, rows };
-      this.events.info({ ssh: null, login: method, session: id, cwd: null });
+      this.events.info({ ssh: null, login: method, session: id, cwd: null, settled: false });
       this.events.connected();
-      // shortcut: assumes the first prompt is up within 800 ms of login; wait for the shell's
-      // first output to go quiet if slow logins ever lose the line.
-      if (p.follow) window.setTimeout(() => this.sessionId === id && this.typeLine(FOLLOW_LINES[p.follow!]), 800);
+      void this.firstPrompt().then(() => {
+        if (this.sessionId !== id || this.disposed) return;
+        this.events.info({ settled: true });
+        if (p.follow) this.typeLine(FOLLOW_LINES[p.follow]);
+      });
       if (this.events.isActive()) this.focus();
     } catch (e) {
       if (!this.disposed) this.events.info({ ssh: failureState(e) });
@@ -391,7 +396,10 @@ export class TermHost {
       this.events.activity();
       const n = e.bytes.length;
       // Ack only once xterm has parsed the bytes: that is what keeps the UI responsive.
-      this.term.write(e.bytes, () => this.ack(n));
+      this.term.write(e.bytes, () => {
+        this.ack(n);
+        this.outputSeen?.();
+      });
     } else {
       this.events.info({ exited: true, exitCode: e.code, session: null });
       const what = this.profile && e.code === null ? "Disconnected" : "Session ended";
@@ -416,6 +424,34 @@ export class TermHost {
   }
 
   /** Type `line` and Enter into the shell, as if the user had. */
+  private promptSeen: (() => void) | null = null;
+  private outputSeen: (() => void) | null = null;
+
+  /**
+   * Resolves at the first prompt: a prompt mark (OSC 133) if the shell sends one, else once
+   * output has been quiet for 400 ms; at most 10 s. shortcut: a login banner that pauses for
+   * 400 ms counts as the prompt; fine for an offer and the follow line, which only needs a
+   * shell reading input.
+   */
+  private firstPrompt(): Promise<void> {
+    return new Promise((resolve) => {
+      let quiet = 0;
+      const done = () => {
+        window.clearTimeout(quiet);
+        window.clearTimeout(limit);
+        this.promptSeen = this.outputSeen = null;
+        resolve();
+      };
+      const limit = window.setTimeout(done, 10_000);
+      this.promptSeen = done;
+      this.outputSeen = () => {
+        window.clearTimeout(quiet);
+        quiet = window.setTimeout(done, 400);
+      };
+      this.outputSeen();
+    });
+  }
+
   typeLine(line: string) {
     this.send(enc.encode(line + "\r"));
   }

@@ -88,9 +88,9 @@ export const transferClear = () => (inTauri ? invoke<void>("transfer_clear") : d
 export const transferItems = (id: number) => (inTauri ? invoke<TransferFile[]>("transfer_items", { id }) : demoQueue.items(id));
 /** Pause everything and keep the unfinished in the Vault; returns how many. */
 export const transfersKeep = () => (inTauri ? invoke<number>("transfers_keep") : Promise.resolve(0));
-export const transfersKept = () => (inTauri ? invoke<Kept[]>("transfers_kept") : Promise.resolve<Kept[]>([]));
-export const transfersRestore = (profile: string, pane: string) => (inTauri ? invoke<number>("transfers_restore", { profile, pane }) : Promise.resolve(0));
-export const transfersForget = () => (inTauri ? invoke<void>("transfers_forget") : Promise.resolve());
+export const transfersKept = (sessionId: number) => (inTauri ? invoke<Kept[]>("transfers_kept", { sessionId }) : Promise.resolve<Kept[]>([]));
+export const transfersRestore = (sessionId: number, pane: string) => (inTauri ? invoke<number>("transfers_restore", { sessionId, pane }) : Promise.resolve(0));
+export const transfersForget = (sessionId: number) => (inTauri ? invoke<void>("transfers_forget", { sessionId }) : Promise.resolve());
 
 // shortcut: browser-preview file system. /home/demo has a few files, /srv/many 50,000,
 // /srv/odd hostile names, /root is permission denied. Nothing persists.

@@ -14,8 +14,6 @@ import { sftpFor, useFiles } from "./store";
 
 const ROW = 28;
 const OVERSCAN = 10;
-/** How long after login without an OSC 7 report before offering to set it up. */
-const OFFER_AFTER_MS = 2500;
 
 const iconBtn =
   "grid size-7 shrink-0 place-items-center rounded-[var(--radius-sm)] text-muted-foreground transition-[background-color,color] duration-[var(--dur-micro)] hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-focus)] disabled:opacity-45 disabled:pointer-events-none aria-pressed:text-[var(--color-accent)]";
@@ -143,6 +141,7 @@ type Dialog = { kind: "delete" | "permissions"; entry: Entry; path: string } | n
 
 export function FilePanel({ paneId, active }: { paneId: string; active: boolean }) {
   const session = useStore((s) => s.panes[paneId]?.session ?? null);
+  const settled = useStore((s) => s.panes[paneId]?.settled ?? false);
   const exited = useStore((s) => s.panes[paneId]?.exited ?? false);
   const connecting = useStore((s) => s.panes[paneId]?.ssh != null);
   const cwd = useStore((s) => s.panes[paneId]?.cwd ?? null);
@@ -266,12 +265,8 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
   }, [hint, follow, sftp]);
 
   // No OSC 7 a moment after login: offer to set it up.
-  useEffect(() => {
-    setOffer(false);
-    if (session === null || profile?.follow) return;
-    const t = window.setTimeout(() => setOffer(true), OFFER_AFTER_MS);
-    return () => window.clearTimeout(t);
-  }, [session, profile?.follow]);
+  // No OSC 7 by the first prompt (which is what sends it): offer to set it up.
+  useEffect(() => setOffer(session !== null && settled && !profile?.follow), [session, settled, profile?.follow]);
 
   useEffect(() => {
     const el = grid.current;

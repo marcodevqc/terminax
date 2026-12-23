@@ -1,7 +1,8 @@
 // The Transfer Queue: a drawer above the status bar. Conflicts are answered here, never in a
 // modal that takes focus from the shell.
 
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine, ArrowUpFromLine, ChevronRight, Pause, Play, RotateCw, X } from "lucide-react";
 import { transferAnswer, transferCancel, transferClear, transferItems, transferPause, transferResume, transferRetry, transfersForget, type Resolve, type TransferFile, type TransferView } from "./ipc";
 import { formatSize } from "./model";
@@ -74,14 +75,15 @@ function Files({ v }: { v: TransferView }) {
   );
 }
 
-const Row = memo(function Row({ v }: { v: TransferView }) {
+type RowProps = { v: TransferView; index: number; count: number; top: number; measure: (el: Element | null) => void };
+const Row = memo(function Row({ v, index, count, top, measure }: RowProps) {
   const [open, setOpen] = useState(false);
   const pct = v.total ? Math.min(100, Math.floor((v.done / v.total) * 100)) : v.state.kind === "done" ? 100 : 0;
   const k = v.state.kind;
   const failed = k === "failed";
   const Icon = v.direction === "upload" ? ArrowUpFromLine : ArrowDownToLine;
   return (
-    <li className="grid gap-[var(--space-2xs)] border-b border-border px-[var(--space-sm)] py-[var(--space-xs)] [content-visibility:auto] [contain-intrinsic-size:auto_52px]">
+    <li ref={measure} data-index={index} aria-setsize={count} aria-posinset={index + 1} style={{ transform: `translateY(${top}px)` }} className="absolute inset-x-0 top-0 grid gap-[var(--space-2xs)] border-b border-border px-[var(--space-sm)] py-[var(--space-xs)]">
       <div className="flex min-w-0 items-center gap-[var(--space-xs)]">
         {v.files > 1 ? (
           <button type="button" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} the ${v.files} files`} className={`${btn} size-4`} onClick={() => setOpen(!open)}>
@@ -178,7 +180,7 @@ export function TransferDrawer() {
             className={textBtn}
             onClick={() => {
               useFiles.getState().dismissOffer();
-              void transfersForget();
+              void transfersForget(offer.session);
             }}
           >
             Discard
@@ -188,13 +190,24 @@ export function TransferDrawer() {
       {list.length === 0 ? (
         <p className="m-auto p-[var(--space-md)] text-muted-foreground">Nothing yet. Drag files onto the File Panel to upload them, or press Ctrl+Shift+S on a remote file to download it.</p>
       ) : (
-        <ul className="min-h-0 flex-1 overflow-y-auto">
-          {list.map((v) => (
-            <Row key={v.id} v={v} />
-          ))}
-        </ul>
+        <List list={list} />
       )}
     </section>
+  );
+}
+
+/** Only the rows in view are rendered; each is measured, as expanding one changes its height. */
+function List({ list }: { list: TransferView[] }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const v = useVirtualizer({ count: list.length, getScrollElement: () => scroller.current, estimateSize: () => 52, overscan: 8, getItemKey: (i) => list[i]!.id });
+  return (
+    <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
+      <ul className="relative" style={{ height: v.getTotalSize() }}>
+        {v.getVirtualItems().map((it) => (
+          <Row key={it.key} measure={v.measureElement} top={it.start} v={list[it.index]!} index={it.index} count={list.length} />
+        ))}
+      </ul>
+    </div>
   );
 }
 

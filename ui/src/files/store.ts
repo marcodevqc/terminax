@@ -13,7 +13,8 @@ type Files = {
   transfers: Record<number, TransferView>;
   drawer: boolean;
   /** Transfers kept from the last run, for the Profile a Pane just connected to. */
-  offer: { pane: string; profile: string; kept: Kept[] } | null;
+  /** Kept Transfers made on the server Session `session` reaches, offered in its Pane. */
+  offer: { pane: string; session: number; kept: Kept[] } | null;
   subscribed: boolean;
 
   subscribe: () => Promise<void>;
@@ -98,12 +99,12 @@ export const useFiles = create<Files>((set, get) => ({
     if (session === null) return;
     // Waiting Transfers of this Pane resume on the new connection, even with the panel closed.
     if (Object.values(get().transfers).some((v) => v.group === pane && unfinished(v))) void sftpFor(pane, session).catch(() => {});
-    const profile = useStore.getState().paneProfiles[pane]?.id;
-    if (profile && inTauri)
-      void transfersKept().then((all) => {
-        const kept = all.filter((k) => k.profile === profile);
-        if (kept.length) set({ offer: { pane, profile, kept }, drawer: true });
-      });
+    if (inTauri)
+      void transfersKept(session)
+        .then((kept) => {
+          if (kept.length) set({ offer: { pane, session, kept }, drawer: true });
+        })
+        .catch(() => {});
   },
 
   async upload(pane, folder, paths) {
@@ -127,9 +128,8 @@ export const useFiles = create<Files>((set, get) => ({
     const o = get().offer;
     if (!o) return;
     set({ offer: null });
-    await transfersRestore(o.profile, o.pane);
-    const session = useStore.getState().panes[o.pane]?.session;
-    if (session != null) await sftpFor(o.pane, session).catch(() => {});
+    await transfersRestore(o.session, o.pane);
+    await sftpFor(o.pane, o.session).catch(() => {});
   },
 
   dismissOffer() {
