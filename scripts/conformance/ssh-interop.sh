@@ -26,4 +26,5 @@ for port in 2231 2232; do
   exit 1
 done
 
-TERMINAX_INTEROP=1 cargo test -p terminax-core --test interop -- --nocapture "$@" || { failed=1; exit 1; }
+# TERMINAX_RELEASE=1 builds optimized, for throughput numbers (transfer-10g.sh).
+TERMINAX_INTEROP=1 cargo test ${TERMINAX_RELEASE:+--release} -p terminax-core --test interop -- --nocapture "$@" || { failed=1; exit 1; }

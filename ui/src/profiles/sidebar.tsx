@@ -1,14 +1,14 @@
-import { memo, useDeferredValue, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { memo, useDeferredValue, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { ChevronRight, Plus, Search, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { pointerDrag } from "@/lib/pointer-drag";
 import { useStore } from "@/store";
 import { UnlockForm } from "@/vault/vault-view";
 import { allTags, blank, buildTree, duplicate, moveToFolder, toForm, type Profile, type ProfileForm } from "./model";
 import { DeleteDialog, ProfileDialog } from "./profile-dialog";
 
-const DRAG = "application/x-terminax-profile";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 type Item =
@@ -36,15 +36,14 @@ type Actions = {
   open: (i: Item, split: boolean) => void;
   toggle: (name: string) => void;
   setFocusKey: (key: string) => void;
-  dragOver: (folder: string) => (e: DragEvent) => void;
-  drop: (folder: string) => (e: DragEvent) => void;
-  clearDrop: () => void;
+  /** Drag a Profile to a folder row, or to the empty list for no folder. */
+  drag: (id: string, e: React.PointerEvent) => void;
   filtering: boolean;
 };
 
-type RowProps = { i: Item; setSize: number; pos: number; selected: boolean; dropOver: boolean; act: RefObject<Actions>; children?: ReactNode };
+type RowProps = { i: Item; setSize: number; pos: number; selected: boolean; act: RefObject<Actions>; children?: ReactNode };
 
-const Row = memo(function Row({ i, setSize, pos, selected, dropOver, act, children }: RowProps) {
+const Row = memo(function Row({ i, setSize, pos, selected, act, children }: RowProps) {
   const a = () => act.current;
   const common = {
     "data-key": i.key,
@@ -71,9 +70,9 @@ const Row = memo(function Row({ i, setSize, pos, selected, dropOver, act, childr
 
   if (i.kind === "folder")
     return (
-      <li {...common} aria-expanded={i.expanded} onDragOver={(e) => a().dragOver(i.name)(e)} onDragLeave={() => a().clearDrop()} onDrop={(e) => a().drop(i.name)(e)}>
+      <li {...common} aria-expanded={i.expanded} data-drop={i.name}>
         <div
-          className={`${rowBase} ${dropOver ? "bg-secondary shadow-[inset_0_0_0_1px_var(--color-accent)]" : ""}`}
+          className={`${rowBase} [[data-drop-over]>&]:bg-secondary [[data-drop-over]>&]:shadow-[inset_0_0_0_1px_var(--color-accent)]`}
           style={indent}
           onClick={() => (a().focus(i.key), !a().filtering && a().toggle(i.name))}
         >
@@ -89,15 +88,10 @@ const Row = memo(function Row({ i, setSize, pos, selected, dropOver, act, childr
   return (
     <li
       {...common}
-      draggable
-      onDragStart={(e) => {
+      onPointerDown={(e) => {
         e.stopPropagation();
-        e.dataTransfer.setData(DRAG, p.id);
-        e.dataTransfer.effectAllowed = "move";
+        a().drag(p.id, e);
       }}
-      onDragEnd={() => a().clearDrop()}
-      onDragOver={(e) => a().dragOver(p.folder)(e)}
-      onDrop={(e) => a().drop(p.folder)(e)}
       onClick={() => a().focus(i.key)}
       onDoubleClick={(e) => a().open(i, e.ctrlKey || e.metaKey)}
       title={`${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`}
@@ -117,7 +111,6 @@ function Tree({ profiles }: { profiles: Profile[] }) {
   const [dialog, setDialog] = useState<{ mode: "new" | "edit"; form: ProfileForm } | null>(null);
   const [deleting, setDeleting] = useState<Profile | null>(null);
   const [menu, setMenu] = useState<Item | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const treeRef = useRef<HTMLUListElement>(null);
   const { openProfile, saveProfile } = useStore.getState();
@@ -219,27 +212,14 @@ function Tree({ profiles }: { profiles: Profile[] }) {
     return items.find((x) => x.key === key) ?? null;
   };
 
-  const dragOver = (folder: string) => (e: DragEvent) => {
-    if (!e.dataTransfer.types.includes(DRAG)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.dataTransfer.dropEffect = "move";
-    setDropTarget(folder);
-  };
-  const drop = (folder: string) => (e: DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDropTarget(null);
-    const id = e.dataTransfer.getData(DRAG);
-    if (id) move(id, folder);
-  };
+  const drag = (id: string, e: React.PointerEvent) => pointerDrag(e, (folder) => move(id, folder));
 
   // Rows are memoized and reach these through a ref, so a keystroke in the filter re-renders
   // only the rows whose props changed (500 Profiles must filter within a frame).
   const act = useRef<Actions>(null!);
-  act.current = { focus, open, toggle, setFocusKey, dragOver, drop, clearDrop: () => setDropTarget(null), filtering };
+  act.current = { focus, open, toggle, setFocusKey, drag, filtering };
   const row = (i: Item, setSize: number, pos: number, children?: React.ReactNode) => (
-    <Row key={i.key} i={i} setSize={setSize} pos={pos} selected={i.key === current.key} dropOver={i.kind === "folder" && dropTarget === i.name} act={act}>
+    <Row key={i.key} i={i} setSize={setSize} pos={pos} selected={i.key === current.key} act={act}>
       {children}
     </Row>
   );
@@ -292,10 +272,8 @@ function Tree({ profiles }: { profiles: Profile[] }) {
       <ContextMenu onOpenChange={(o) => !o && setMenu(null)}>
         <ContextMenuTrigger asChild>
           <div
-            className={`min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-[var(--space-2xs)] pb-[var(--space-sm)] ${dropTarget === "" ? "bg-secondary/50" : ""}`}
-            onDragOver={dragOver("")}
-            onDragLeave={() => setDropTarget(null)}
-            onDrop={drop("")}
+            className={`min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-[var(--space-2xs)] pb-[var(--space-sm)] data-[drop-over]:bg-secondary/50`}
+            data-drop=""
             onContextMenu={(e) => {
               const i = fromEvent(e);
               setMenu(i);

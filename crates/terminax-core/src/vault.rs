@@ -85,6 +85,8 @@ pub struct Store {
     pub known_hosts: Vec<crate::ssh::KnownHost>,
     pub keys: Vec<crate::keys::KeyEntry>,
     pub history: Vec<String>,
+    /// Transfers left unfinished when the app closed, to offer resuming them.
+    pub transfers: Vec<crate::transfer::Transfer>,
 }
 
 impl Store {

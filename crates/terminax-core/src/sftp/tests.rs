@@ -309,3 +309,48 @@ fn ui_paths_are_lossless_and_plain_when_utf8() {
     assert_eq!(join(b"/", b"x"), b"/x");
     assert_eq!(join(b"/a", b"x"), b"/a/x");
 }
+
+#[test]
+fn a_folder_is_counted_then_removed_with_what_stayed_reported() {
+    let (f, _c, s) = sftp(47);
+    let r = root(&f);
+    fs::create_dir_all(r.join("tree/a/b")).unwrap();
+    fs::write(r.join("tree/one.txt"), b"1").unwrap();
+    fs::write(r.join("tree/a/b/two.txt"), b"2").unwrap();
+    fs::create_dir(r.join("outside")).unwrap();
+    fs::write(r.join("outside/keep.txt"), b"k").unwrap();
+    std::os::unix::fs::symlink(r.join("outside"), r.join("tree/link")).unwrap();
+    // A folder it may not empty.
+    fs::create_dir(r.join("tree/locked")).unwrap();
+    fs::write(r.join("tree/locked/stuck.txt"), b"s").unwrap();
+    let mut p = fs::metadata(r.join("tree/locked")).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut p, 0o555);
+    fs::set_permissions(r.join("tree/locked"), p).unwrap();
+
+    // one.txt, a, a/b, a/b/two.txt, link, locked, locked/stuck.txt
+    assert_eq!(block(count(&s, b"/tree", 100)).unwrap(), Some(7));
+    assert_eq!(
+        block(count(&s, b"/tree", 3)).unwrap(),
+        None,
+        "over the limit"
+    );
+
+    let left = block(remove_tree(&s, b"/tree"));
+    let left: Vec<String> = left.iter().map(|e| e.to_string()).collect();
+    // The stuck file, then the two folders that could not be emptied.
+    assert_eq!(left.len(), 3, "{left:?}");
+    assert!(left[0].contains("/tree/locked/stuck.txt"), "{left:?}");
+    assert!(
+        left[1].contains("/tree/locked") && left[2].ends_with("/tree"),
+        "{left:?}"
+    );
+    assert!(
+        r.join("outside/keep.txt").exists(),
+        "links are not followed"
+    );
+    assert!(!r.join("tree/a").exists() && !r.join("tree/one.txt").exists());
+
+    let mut p = fs::metadata(r.join("tree/locked")).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut p, 0o755);
+    fs::set_permissions(r.join("tree/locked"), p).unwrap();
+}

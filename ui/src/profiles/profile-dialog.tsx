@@ -82,7 +82,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
   };
 
   const jumps = jumpCandidates(profiles, f.id);
-  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags` };
+  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow` };
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -192,6 +192,19 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
               </Select>
             </Field>
           </div>
+
+          <Field id={ids.follow} label="Set up folder following after login" hint="Types a line into the shell so the file panel can follow cd. It stays out of the shell history.">
+            <Select value={f.follow ?? "__none"} onValueChange={(v) => set("follow", v === "__none" ? null : (v as "bash" | "zsh"))}>
+              <SelectTrigger id={ids.follow} className="w-full" aria-describedby={`${ids.follow}-hint`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none">No</SelectItem>
+                <SelectItem value="bash">Yes, the shell is bash</SelectItem>
+                <SelectItem value="zsh">Yes, the shell is zsh</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
 
           <Field id={ids.tags} label="Tags" error={errors.tags} hint="Separated by commas.">
             <Input id={ids.tags} value={f.tags} onChange={(e) => set("tags", e.target.value)} placeholder="web, eu-west" autoComplete="off" {...described(ids.tags, errors.tags, true)} />

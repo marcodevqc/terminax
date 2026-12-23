@@ -16,6 +16,7 @@ import { readClipboard, writeClipboard } from "@/lib/clipboard";
 import type { Config, Theme } from "@/theme/types";
 import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
 import { pasteLines, pastePayload, sanitizePaste } from "./paste";
+import { FOLLOW_LINES } from "@/files/model";
 
 export type PaneInfo = {
   cwd: string | null;
@@ -30,6 +31,8 @@ export type PaneInfo = {
   ssh: SshState | null;
   /** The login method that connected this SSH Pane. */
   login: Login | null;
+  /** The backend Session while it runs; the File Panel opens SFTP on it. */
+  session: number | null;
 };
 
 export type HostEvents = {
@@ -361,8 +364,10 @@ export class TermHost {
       });
       if (!this.adopt(id)) return;
       this.lastSize = { cols, rows };
-      this.events.info({ ssh: null, login: method });
+      this.events.info({ ssh: null, login: method, session: id, cwd: null });
       this.events.connected();
+      // Once the login banner and first prompt have had a moment to arrive.
+      if (p.follow) window.setTimeout(() => this.sessionId === id && this.typeLine(FOLLOW_LINES[p.follow!]), 800);
       if (this.events.isActive()) this.focus();
     } catch (e) {
       if (!this.disposed) this.events.info({ ssh: failureState(e) });
@@ -387,7 +392,7 @@ export class TermHost {
       // Ack only once xterm has parsed the bytes: that is what keeps the UI responsive.
       this.term.write(e.bytes, () => this.ack(n));
     } else {
-      this.events.info({ exited: true, exitCode: e.code });
+      this.events.info({ exited: true, exitCode: e.code, session: null });
       const what = this.profile && e.code === null ? "Disconnected" : "Session ended";
       this.term.write(`\r\n\x1b[2m${what}${e.code !== null ? ` with code ${e.code}` : ""}.\x1b[0m\r\n`);
       // The backend still holds the ended Session (and for SSH, its connection): release it.
@@ -407,6 +412,11 @@ export class TermHost {
     };
     if (this.pendingAck >= ACK_BATCH) flush();
     else if (this.ackTimer === null) this.ackTimer = window.setTimeout(flush, 30);
+  }
+
+  /** Type `line` and Enter into the shell, as if the user had. */
+  typeLine(line: string) {
+    this.send(enc.encode(line + "\r"));
   }
 
   private send(bytes: Uint8Array) {

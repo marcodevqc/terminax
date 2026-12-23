@@ -4,6 +4,7 @@ import type { Profile } from "@/profiles/model";
 import { applyChrome, deriveChrome, type Chrome } from "@/theme/chrome";
 import { DEFAULT_CONFIG, type Config, type Theme } from "@/theme/types";
 import { allHosts, disposeHost, getHost, type PaneInfo } from "@/terminal/host";
+import { useFiles } from "@/files/store";
 import { close, neighbor, pane, paneIds, resize, split, type Dir, type Direction, type LayoutNode } from "@/workspace/layout";
 
 export type TerminalTab = { kind: "terminal"; id: string; title: string | null; layout: LayoutNode; activePane: string; activity: boolean; /** The active Pane fills the Tab. */ zoomed: boolean };
@@ -124,6 +125,7 @@ export const useStore = create<State>((set, get) => {
   // Callers update `panes`/`paneProfiles` state themselves where they already set().
   const forgetPane = (id: string) => {
     disposeHost(id);
+    useFiles.getState().forget(id);
     const { [id]: _p, ...paneProfiles } = get().paneProfiles;
     set({ paneProfiles });
   };
@@ -262,7 +264,9 @@ export const useStore = create<State>((set, get) => {
     },
 
     setPaneInfo(paneId, info) {
+      const before = get().panes[paneId]?.session;
       set((s) => ({ panes: { ...s.panes, [paneId]: { ...s.panes[paneId], ...info } } }));
+      if (info.session !== undefined && info.session !== before) useFiles.getState().sessionChanged(paneId, info.session);
     },
 
     markActivity(paneId) {

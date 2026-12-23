@@ -2,6 +2,7 @@
 
 mod sftp_cmd;
 mod ssh_cmd;
+mod transfer_cmd;
 mod vault_cmd;
 
 use std::collections::HashMap;
@@ -178,11 +179,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(Sessions::default())
         .manage(vault_cmd::VaultState::default())
         .manage(ssh_cmd::PendingKeys::default())
         .manage(ssh_cmd::Prompts::default())
         .manage(sftp_cmd::Sftps::default())
+        .manage(transfer_cmd::Transfers::default())
         .invoke_handler(tauri::generate_handler![
             session_open,
             session_write,
@@ -216,6 +219,23 @@ pub fn run() {
             sftp_cmd::sftp_mkdir,
             sftp_cmd::sftp_chmod,
             sftp_cmd::sftp_remove,
+            sftp_cmd::sftp_count,
+            sftp_cmd::sftp_remove_tree,
+            transfer_cmd::transfer_subscribe,
+            transfer_cmd::transfer_attach,
+            transfer_cmd::transfer_set_limit,
+            transfer_cmd::transfer_add,
+            transfer_cmd::transfer_pause,
+            transfer_cmd::transfer_resume,
+            transfer_cmd::transfer_retry,
+            transfer_cmd::transfer_cancel,
+            transfer_cmd::transfer_answer,
+            transfer_cmd::transfer_clear,
+            transfer_cmd::transfer_items,
+            transfer_cmd::transfers_keep,
+            transfer_cmd::transfers_kept,
+            transfer_cmd::transfers_restore,
+            transfer_cmd::transfers_forget,
             vault_cmd::keys_list,
             vault_cmd::recent_profiles,
             vault_cmd::key_import,

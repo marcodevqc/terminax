@@ -4,6 +4,7 @@ import { inTauri } from "@/lib/ipc";
 import { LOGINS } from "@/profiles/model";
 import { activeTheme, useStore } from "@/store";
 import { prettyPath } from "@/terminal/shell-integration";
+import { TransferSummary } from "@/files/transfer-drawer";
 
 function useFps(on: boolean) {
   const [fps, setFps] = useState(0);
@@ -87,6 +88,7 @@ export function StatusBar() {
           {info.renderer === "webgl" ? "WebGL" : "DOM renderer"}
         </div>
       )}
+      <TransferSummary className={seg} />
       <div className={seg}>{themeName}</div>
     </footer>
   );

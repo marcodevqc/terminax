@@ -317,6 +317,67 @@ fn entry(name: Vec<u8>, a: &FileAttributes) -> Entry {
     }
 }
 
+async fn list_all<F: FileSession>(fs: &F, dir: &[u8]) -> FsResult<Vec<Entry>> {
+    let mut all = Vec::new();
+    fs.list(dir, &mut |b| all.extend(b)).await?;
+    Ok(all)
+}
+
+/// How many entries are under `dir`, at every depth, not following links; `None` past `limit`.
+pub async fn count<F: FileSession>(fs: &F, dir: &[u8], limit: u64) -> FsResult<Option<u64>> {
+    let mut n = 0;
+    let mut todo = vec![dir.to_vec()];
+    while let Some(d) = todo.pop() {
+        for e in list_all(fs, &d).await? {
+            n += 1;
+            if n > limit {
+                return Ok(None);
+            }
+            if e.kind == Kind::Dir {
+                todo.push(join(&d, &e.name));
+            }
+        }
+    }
+    Ok(Some(n))
+}
+
+/// Remove `dir` and everything in it, depth first, never following links. Keeps going past
+/// failures; returns what could not be removed, in the order it was tried.
+pub async fn remove_tree<F: FileSession>(fs: &F, dir: &[u8]) -> Vec<FsError> {
+    let mut left = Vec::new();
+    // (folder, listed yet)
+    let mut stack = vec![(dir.to_vec(), false)];
+    while let Some((d, listed)) = stack.pop() {
+        if listed {
+            if let Err(e) = fs.remove_dir(&d).await {
+                left.push(e);
+            }
+            continue;
+        }
+        stack.push((d.clone(), true));
+        match list_all(fs, &d).await {
+            Ok(entries) => {
+                for e in entries {
+                    let p = join(&d, &e.name);
+                    if e.kind == Kind::Dir {
+                        stack.push((p, false));
+                    } else if let Err(e) = fs.remove_file(&p).await {
+                        left.push(e);
+                    }
+                }
+            }
+            Err(e) => left.push(e),
+        }
+        if left
+            .last()
+            .is_some_and(|e| e.reason == Reason::ConnectionLost)
+        {
+            break;
+        }
+    }
+    left
+}
+
 /// Open the SFTP subsystem on `link`'s connection.
 pub async fn open(link: &Link) -> FsResult<SftpSession> {
     let mut ch = link.0.channel_open_session().await.map_err(|_| lost(b""))?;
@@ -622,4 +683,4 @@ impl FileSession for SftpSession {
 pub(crate) mod fixture;
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(crate) mod tests;

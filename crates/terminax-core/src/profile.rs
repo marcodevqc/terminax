@@ -38,6 +38,16 @@ pub struct Profile {
     /// `#rrggbb`
     #[serde(default)]
     pub color: Option<String>,
+    /// Type the folder-following hook (ADR 0009) for this shell after each login.
+    #[serde(default)]
+    pub follow: Option<FollowShell>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FollowShell {
+    Bash,
+    Zsh,
 }
 
 fn one_or_many<'de, D: serde::Deserializer<'de>>(
@@ -183,6 +193,7 @@ pub(crate) fn sample(id: &str) -> Profile {
         folder: "Work".into(),
         tags: vec!["web".into()],
         color: Some("#d9a441".into()),
+        follow: None,
     }
 }
 

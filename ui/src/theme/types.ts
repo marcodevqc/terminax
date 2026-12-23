@@ -38,6 +38,7 @@ export type Config = {
   };
   shell: ShellSpec;
   vault: { auto_lock_minutes: number };
+  files: { panel_width: number; show_hidden: boolean; download_dir: string | null; transfers_per_session: number };
 };
 
 export const DEFAULT_CONFIG: Config = {
@@ -57,4 +58,5 @@ export const DEFAULT_CONFIG: Config = {
   },
   shell: { program: null, args: [], cwd: null },
   vault: { auto_lock_minutes: 15 },
+  files: { panel_width: 380, show_hidden: false, download_dir: null, transfers_per_session: 3 },
 };

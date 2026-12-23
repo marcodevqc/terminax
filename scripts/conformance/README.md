@@ -27,3 +27,24 @@ wrong then right passphrase, a real `ssh-agent`, keyboard-interactive (PAM: pass
 TOTP code), a Jump Host, a changed host key, and Ctrl+C during a 100 MB `cat`. CI runs it on
 every PR (`ssh-interop` job). Extra arguments go to the test binary, e.g. `ssh-interop.sh jump_host`.
 Without the script, `cargo test` skips these tests.
+
+It also covers SFTP on the shell's own connection: list, stat, rename, mkdir, chmod and realpath,
+names that are not UTF-8 or hold a newline, a permission-denied folder, 50,000 entries listed
+(first batch under 200 ms, all under 2 s), and SFTP through a Jump Host. Then a 1 GB file goes
+down and back up through the Transfer engine; each way the connection is cut half-way (carol's
+`sshd` processes are killed, so the TCP connection drops), the engine reconnects as a Pane
+would and resumes, and the copies are compared by SHA-256. Memory may grow by at most 64 MB.
+
+## The 10 GB transfer check (M3 exit)
+
+```sh
+scripts/conformance/transfer-10g.sh
+```
+
+The same transfer test, built optimized: 10 GB each way with two forced disconnects, verified
+by SHA-256, then an uncut run each way timed against OpenSSH's own `sftp` client on the same
+file. It prints MB/s for both and fails below 80%. Needs the OpenSSH `sftp` client and about
+25 GB free in `$TMPDIR` (point it at a disk, not a small tmpfs) plus room for Docker. Run it
+on Linux and on Windows (Git Bash with Docker Desktop) before calling a milestone with
+transfers done, and paste its last lines into the PR. `TERMINAX_TRANSFER_MB` and
+`TERMINAX_CUTS` change the size and the number of cuts.

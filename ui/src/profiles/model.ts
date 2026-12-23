@@ -16,6 +16,8 @@ export type Profile = {
   folder: string;
   tags: string[];
   color: string | null;
+  /** Type the folder-following line for this shell after each login (files/model.ts). */
+  follow?: "bash" | "zsh" | null;
 };
 
 export const LOGINS: [Login, string][] = [

@@ -15,6 +15,30 @@ pub struct Config {
     pub terminal: Terminal,
     pub shell: ShellSpec,
     pub vault: VaultSettings,
+    pub files: Files,
+}
+
+/// The File Panel and the Transfer Queue.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Files {
+    /// Width of the File Panel, in CSS pixels.
+    pub panel_width: u32,
+    pub show_hidden: bool,
+    /// The local folder downloads went to last.
+    pub download_dir: Option<String>,
+    pub transfers_per_session: u32,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            panel_width: 380,
+            show_hidden: false,
+            download_dir: None,
+            transfers_per_session: crate::transfer::DEFAULT_LIMIT as u32,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -144,6 +168,12 @@ impl Config {
         if t.font_family.trim().is_empty() {
             return bad("terminal.font_family must not be empty");
         }
+        if !(200..=1600).contains(&self.files.panel_width) {
+            return bad("files.panel_width must be between 200 and 1600");
+        }
+        if !(1..=16).contains(&self.files.transfers_per_session) {
+            return bad("files.transfers_per_session must be between 1 and 16");
+        }
         if let Some(a) = &self.appearance.accent
             && crate::theme::parse_hex(a).is_none()
         {
@@ -245,6 +275,26 @@ mod tests {
         let l = load(&tmp("missing").with_file_name("nope.toml"));
         assert_eq!(l.config, Config::default());
         assert!(l.warning.is_none());
+    }
+
+    #[test]
+    fn file_panel_settings_are_bounded() {
+        let c = Config::from_toml("[files]\npanel_width = 500\ndownload_dir = \"/tmp\"\n").unwrap();
+        assert_eq!(
+            (c.files.panel_width, c.files.transfers_per_session),
+            (500, 3)
+        );
+        for bad in [
+            "panel_width = 50",
+            "panel_width = 9000",
+            "transfers_per_session = 0",
+            "transfers_per_session = 99",
+        ] {
+            assert!(
+                Config::from_toml(&format!("[files]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

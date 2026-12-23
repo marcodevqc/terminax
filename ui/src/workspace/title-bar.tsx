@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, LockKeyhole, PanelLeft, LockKeyholeOpen, Minus, Plus, Settings2, Square, X } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { inTauri } from "@/lib/ipc";
+import { pointerDrag } from "@/lib/pointer-drag";
 import { useStore, type Tab } from "@/store";
 import { paneIds } from "./layout";
 
@@ -26,7 +27,6 @@ function useTabTitle(tab: Tab): string {
 function TabButton({ tab, index, active }: { tab: Tab; index: number; active: boolean }) {
   const title = useTabTitle(tab);
   const [editing, setEditing] = useState(false);
-  const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const { activateTab, closeTab, renameTab, moveTab } = useStore.getState();
   const panes = tab.kind === "terminal" ? paneIds(tab.layout).length : 0;
@@ -40,27 +40,14 @@ function TabButton({ tab, index, active }: { tab: Tab; index: number; active: bo
   return (
     <div
       role="presentation"
-      draggable={!editing}
-      onDragStart={(e) => {
-        e.dataTransfer.setData("application/x-terminax-tab", String(index));
-        e.dataTransfer.effectAllowed = "move";
-      }}
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes("application/x-terminax-tab")) {
-          e.preventDefault();
-          setOver(true);
-        }
-      }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        setOver(false);
-        const from = Number(e.dataTransfer.getData("application/x-terminax-tab"));
-        if (!Number.isNaN(from) && from !== index) moveTab(from, index);
+      data-drop={index}
+      onPointerDown={(e) => {
+        if (!editing) pointerDrag(e, (to) => Number(to) !== index && moveTab(index, Number(to)));
       }}
       className={[
         "group relative flex h-full min-w-0 max-w-56 shrink items-center gap-[var(--space-2xs)] pl-[var(--space-sm)] pr-[var(--space-2xs)]",
         active ? "bg-background text-foreground" : "text-muted-foreground hover:text-foreground",
-        over ? "shadow-[inset_2px_0_0_var(--color-accent)]" : "",
+        "data-[drop-over]:shadow-[inset_2px_0_0_var(--color-accent)]",
       ].join(" ")}
     >
       {active && <span aria-hidden className="absolute inset-x-0 top-0 h-[2px] bg-[var(--color-accent)]" />}

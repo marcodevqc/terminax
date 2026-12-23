@@ -272,6 +272,7 @@ pub struct Edit<'a> {
     pub keys: &'a mut Vec<KeyEntry>,
     /// Profile ids connected to, most recent first.
     pub history: &'a mut Vec<String>,
+    pub transfers: &'a mut Vec<terminax_core::transfer::Transfer>,
     pub secrets: Secrets<'a>,
 }
 
@@ -293,20 +294,22 @@ pub fn edit_vault<R>(
         v.store.known_hosts.clone(),
         v.store.keys.clone(),
         v.store.history.clone(),
+        v.store.transfers.clone(),
     );
     let Store {
         profiles,
         known_hosts,
         keys,
         history,
+        transfers,
         secrets,
-        ..
     } = &mut v.store;
     let mut e = Edit {
         profiles,
         known_hosts,
         keys,
         history,
+        transfers,
         secrets: Secrets {
             map: secrets,
             undo: Vec::new(),
@@ -321,6 +324,7 @@ pub fn edit_vault<R>(
             v.store.known_hosts,
             v.store.keys,
             v.store.history,
+            v.store.transfers,
         ) = before;
         for (key, previous) in undo.into_iter().rev() {
             // The value being replaced is wiped as it drops.

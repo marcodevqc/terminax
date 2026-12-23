@@ -18,6 +18,7 @@ use terminax_core::ssh::{
     self, Answer, Connected, Failure, Hop, KeyMaterial, KnownHost, Options, Prompt, Prompter,
     Target,
 };
+use terminax_core::transfer::{Direction, Queue, Request, State as TransferState};
 use zeroize::Zeroizing;
 
 /// The servers from `scripts/conformance/ssh/compose.yaml`.
@@ -538,4 +539,280 @@ fn sftp_through_a_jump_host() {
             .iter()
             .any(|e| e.name == b"big.txt")
     );
+}
+
+// Transfers (M3-04, M3-06): big files each way, cut mid-way and resumed, checked by SHA-256.
+// `TERMINAX_TRANSFER_MB` (default 1024) and `TERMINAX_CUTS` (default 1) size the run;
+// `scripts/conformance/transfer-10g.sh` sets them for the 10 GB exit check.
+
+fn env_num(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Run `sh` as root in the target container.
+fn in_target(sh: &str) -> String {
+    let out = std::process::Command::new("docker")
+        .args([
+            "compose",
+            "-f",
+            "../../scripts/conformance/ssh/compose.yaml",
+        ])
+        .args(["exec", "-T", "target", "sh", "-c", sh])
+        .output()
+        .expect("docker");
+    assert!(
+        out.status.success(),
+        "{sh}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn carol_sftp() -> (Connected, Arc<SftpSession>) {
+    let mut h = trusted(hop("127.0.0.1", TARGET, "carol", &[Login::Password]));
+    h.password = Some(Zeroizing::new(PASSWORD.into()));
+    let (c, _rx) = up(connect(vec![h], None, no_prompts()));
+    let s = Arc::new(sftp_on(&c));
+    (c, s)
+}
+
+fn sha256_file(p: &std::path::Path) -> String {
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).unwrap();
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n]);
+    }
+    ctx.finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn remote_sha256(path: &str) -> String {
+    in_target(&format!("sha256sum {path}"))
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+/// Resident memory of this process, in bytes (Linux).
+fn rss() -> Option<u64> {
+    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb: u64 = s
+        .lines()
+        .find(|l| l.starts_with("VmRSS:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    Some(kb * 1024)
+}
+
+/// Run one Transfer to the end, cutting carol's connection `cuts` times along the way and
+/// reconnecting each time, as a Pane would. Returns the seconds it took.
+fn run_with_cuts(q: &Queue<SftpSession>, id: u64, cuts: u64, conns: &mut Vec<Connected>) -> f64 {
+    let start = Instant::now();
+    let base = rss();
+    let mut peak = 0;
+    let mut cut = 0;
+    loop {
+        let v = q.list().into_iter().find(|v| v.id == id).unwrap();
+        if let (Some(b), Some(now)) = (base, rss()) {
+            peak = peak.max(now.saturating_sub(b));
+        }
+        match v.state {
+            TransferState::Done => break,
+            TransferState::Failed { reason } => panic!("failed: {reason}"),
+            TransferState::Waiting => {
+                let (c, s) = carol_sftp();
+                conns.push(c);
+                q.attach("carol", s);
+            }
+            TransferState::Running
+                if cut < cuts && v.total > 0 && v.done > v.total * (cut + 1) / (cuts + 1) =>
+            {
+                eprintln!("cutting at {} of {} bytes", v.done, v.total);
+                // Anchored, so it does not match this very `sh -c` command line.
+                in_target("pkill -KILL -f '^sshd: carol' || true");
+                cut += 1;
+            }
+            _ => {}
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(1800),
+            "too slow: {v:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(cut, cuts, "every cut happened");
+    eprintln!("extra memory at most {} MB", peak >> 20);
+    assert!(peak < 64 << 20, "memory grew by {} MB", peak >> 20);
+    start.elapsed().as_secs_f64()
+}
+
+#[test]
+fn transfers_survive_cut_connections_byte_identical() {
+    if !enabled() {
+        return;
+    }
+    let mb = env_num("TERMINAX_TRANSFER_MB", 1024);
+    let cuts = env_num("TERMINAX_CUTS", 1);
+    in_target(&format!(
+        "rm -rf /home/carol/up /home/carol/big.bin && mkdir /home/carol/up \
+         && head -c {mb}M /dev/urandom > /home/carol/big.bin && chown -R carol:carol /home/carol"
+    ));
+    let want = remote_sha256("/home/carol/big.bin");
+    let local = std::env::temp_dir().join(format!("terminax-big-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&local);
+    std::fs::create_dir_all(&local).unwrap();
+
+    let q: Queue<SftpSession> = Queue::new(|_| {});
+    let mut conns = Vec::new();
+    let (c, s) = carol_sftp();
+    conns.push(c);
+    q.attach("carol", s);
+    let req = |direction, remote: &[u8], local: std::path::PathBuf| Request {
+        group: "carol".into(),
+        session: "carol@target".into(),
+        profile: None,
+        direction,
+        remote: remote.to_vec(),
+        local,
+    };
+
+    let down = q.add(req(
+        Direction::Download,
+        b"/home/carol/big.bin",
+        local.clone(),
+    ));
+    let secs = run_with_cuts(&q, down, cuts, &mut conns);
+    eprintln!(
+        "download: {mb} MB in {secs:.1} s ({:.0} MB/s)",
+        mb as f64 / secs
+    );
+    assert_eq!(sha256_file(&local.join("big.bin")), want, "download");
+
+    let upl = q.add(req(
+        Direction::Upload,
+        b"/home/carol/up",
+        local.join("big.bin"),
+    ));
+    let secs = run_with_cuts(&q, upl, cuts, &mut conns);
+    eprintln!(
+        "upload: {mb} MB in {secs:.1} s ({:.0} MB/s)",
+        mb as f64 / secs
+    );
+    assert_eq!(remote_sha256("/home/carol/up/big.bin"), want, "upload");
+    assert!(
+        in_target("ls -a /home/carol/up")
+            .lines()
+            .all(|l| !l.ends_with(".terminax-part"))
+    );
+
+    if std::env::var_os("TERMINAX_COMPARE_SFTP").is_some() {
+        in_target("rm -rf /home/carol/up");
+        compare_with_openssh(&q, &local, mb, &mut conns);
+    }
+    std::fs::remove_dir_all(&local).unwrap();
+    in_target("rm -rf /home/carol/up /home/carol/big.bin");
+}
+
+/// Uncut download through the engine against OpenSSH's own `sftp` client, same file.
+fn compare_with_openssh(
+    q: &Queue<SftpSession>,
+    local: &std::path::Path,
+    mb: u64,
+    conns: &mut Vec<Connected>,
+) {
+    let key = local.join("id_ed25519");
+    std::fs::write(&key, ED25519).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    // OpenSSH's client, one batch command, timed.
+    let openssh = |cmd: String| {
+        let start = Instant::now();
+        let status = std::process::Command::new("sftp")
+            .args(["-q", "-b", "-", "-P", &TARGET.to_string(), "-i"])
+            .arg(&key)
+            // The throwaway container on 127.0.0.1 gets fresh host keys on every start.
+            .args(["-o", "StrictHostKeyChecking=no"])
+            .args(["-o", "UserKnownHostsFile=/dev/null"])
+            .arg("carol@127.0.0.1")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write;
+                writeln!(c.stdin.take().unwrap(), "{cmd}")?;
+                c.wait()
+            })
+            .expect("sftp");
+        assert!(status.success(), "{cmd}");
+        // Terminax syncs a download before naming it final; time the same for OpenSSH.
+        if let Ok(f) = std::fs::File::open(local.join("openssh.bin")) {
+            f.sync_all().unwrap();
+        }
+        start.elapsed().as_secs_f64()
+    };
+    let ours_dir = local.join("ours");
+    std::fs::create_dir_all(&ours_dir).unwrap();
+    in_target("mkdir -p /home/carol/up2 && chown carol /home/carol/up2");
+    let cases = [
+        (
+            "download",
+            Direction::Download,
+            b"/home/carol/big.bin".to_vec(),
+            ours_dir.clone(),
+            format!(
+                "get /home/carol/big.bin \"{}\"",
+                local.join("openssh.bin").display()
+            ),
+        ),
+        (
+            "upload",
+            Direction::Upload,
+            b"/home/carol/up2".to_vec(),
+            local.join("big.bin"),
+            format!(
+                "put \"{}\" /home/carol/up2/openssh.bin",
+                local.join("big.bin").display()
+            ),
+        ),
+    ];
+    for (what, direction, remote, from, cmd) in cases {
+        let id = q.add(Request {
+            group: "carol".into(),
+            session: "carol@target".into(),
+            profile: None,
+            direction,
+            remote,
+            local: from,
+        });
+        let ours = run_with_cuts(q, id, 0, conns);
+        let theirs = openssh(cmd);
+        let ratio = theirs / ours;
+        eprintln!(
+            "{what} throughput: Terminax {:.0} MB/s, OpenSSH sftp {:.0} MB/s ({:.0}%)",
+            mb as f64 / ours,
+            mb as f64 / theirs,
+            ratio * 100.0
+        );
+        assert!(ratio >= 0.8, "{what} below 80% of OpenSSH sftp");
+        // Each copy is as big as the file: keep the disk free for the next.
+        let _ = std::fs::remove_dir_all(&ours_dir);
+        let _ = std::fs::remove_file(local.join("openssh.bin"));
+        in_target("rm -rf /home/carol/up2/*");
+        std::fs::create_dir_all(&ours_dir).unwrap();
+    }
+    in_target("rm -rf /home/carol/up2");
 }

@@ -195,3 +195,25 @@ pub async fn sftp_remove(
     })
     .await
 }
+
+/// Entries under a folder, for the delete question; `None` when there are over 10,000.
+#[tauri::command]
+pub async fn sftp_count(
+    sftps: State<'_, Sftps>,
+    id: u32,
+    path: String,
+) -> Result<Option<u64>, FsError> {
+    let s = sftps.get(id)?;
+    on_ssh(async move { sftp::count(&*s, &path_from_ui(&path), 10_000).await }).await
+}
+
+/// A folder and everything in it. Returns what could not be removed.
+#[tauri::command]
+pub async fn sftp_remove_tree(
+    sftps: State<'_, Sftps>,
+    id: u32,
+    path: String,
+) -> Result<Vec<FsError>, FsError> {
+    let s = sftps.get(id)?;
+    on_ssh(async move { Ok(sftp::remove_tree(&*s, &path_from_ui(&path)).await) }).await
+}

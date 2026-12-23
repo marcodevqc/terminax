@@ -1,6 +1,8 @@
 import { Fragment, useRef } from "react";
 import { useStore, type TerminalTab } from "@/store";
 import { TerminalPane } from "@/terminal/terminal-pane";
+import { FilePanel } from "@/files/file-panel";
+import { useFiles } from "@/files/store";
 import { paneIds, type LayoutNode, type SplitNode } from "./layout";
 
 function Divider({ split, index }: { split: SplitNode; index: number }) {
@@ -68,10 +70,22 @@ function Divider({ split, index }: { split: SplitNode; index: number }) {
   );
 }
 
+/** A Pane, and its File Panel beside it when open. */
+function PaneSlot({ id, tab, visible, multi }: { id: string; tab: TerminalTab; visible: boolean; multi: boolean }) {
+  const files = useFiles((s) => s.open[id] ?? false);
+  const active = tab.activePane === id;
+  return (
+    <div className="flex h-full w-full min-w-0">
+      <div className="relative min-w-0 flex-1">
+        <TerminalPane paneId={id} active={active} visible={visible} dimmed={multi && !tab.zoomed && !active} />
+      </div>
+      {files && <FilePanel paneId={id} active={active && visible} />}
+    </div>
+  );
+}
+
 function Node({ node, tab, visible, multi }: { node: LayoutNode; tab: TerminalTab; visible: boolean; multi: boolean }) {
-  if (node.type === "pane") {
-    return <TerminalPane paneId={node.id} active={tab.activePane === node.id} visible={visible} dimmed={multi && !tab.zoomed && tab.activePane !== node.id} />;
-  }
+  if (node.type === "pane") return <PaneSlot id={node.id} tab={tab} visible={visible} multi={multi} />;
   // Maximized: every Pane stays mounted (its Session keeps running); only the active one shows.
   const shown = (c: LayoutNode) => !tab.zoomed || paneIds(c).includes(tab.activePane);
   return (
