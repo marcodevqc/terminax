@@ -77,6 +77,9 @@ pub struct Item {
     /// Bytes in the part file, counted from the start.
     pub done: u64,
     pub finished: bool,
+    /// The user (or the Transfer's policy) chose to replace what is at the destination.
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 /// Everything about one Transfer; also what is kept (in the Vault) to resume it later.
@@ -154,7 +157,8 @@ mod ui_path {
 }
 
 impl Transfer {
-    fn top_name(&self) -> String {
+    /// The file or folder the user chose, by name.
+    pub fn top_name(&self) -> String {
         match self.direction {
             Direction::Download => sftp::display(sftp::basename(&self.remote)),
             Direction::Upload => self.local.file_name().map_or_else(
@@ -164,7 +168,8 @@ impl Transfer {
         }
     }
 
-    fn totals(&self) -> (u64, u64) {
+    /// (bytes done, bytes in all) over its files.
+    pub fn totals(&self) -> (u64, u64) {
         self.items
             .iter()
             .filter(|i| !i.dir)
@@ -487,7 +492,7 @@ impl<F: FileSession> Queue<F> {
         self.with(|s| s.slots.iter().map(view).collect())
     }
 
-    /// The files of a folder Transfer, as `(path at the destination, bytes done, size)`.
+    /// The files of a folder Transfer, as `(path at the destination, bytes done, size, finished)`.
     pub fn items(&self, id: u64) -> Vec<(String, u64, u64, bool)> {
         self.get(id).map_or_else(Vec::new, |t| {
             t.items
@@ -806,7 +811,8 @@ impl<F: FileSession> Queue<F> {
             Direction::Upload => remote_exists(fs, &item.remote).await?,
         };
         let mut overwrite = false;
-        if exists && item.done == 0 {
+        // A destination that appeared while a resumable part file waited is asked about too.
+        if exists && (item.done == 0 || !item.overwrite) {
             let shown = match dir {
                 Direction::Download => item.local.display().to_string(),
                 Direction::Upload => sftp::display(&item.remote),
@@ -825,7 +831,11 @@ impl<F: FileSession> Queue<F> {
                     });
                     return Ok(());
                 }
-                Resolve::Overwrite => overwrite = true,
+                Resolve::Overwrite => {
+                    overwrite = true;
+                    item.overwrite = true;
+                    self.update(id, false, |s| s.t.items[i].overwrite = true);
+                }
                 Resolve::KeepBoth => {
                     match dir {
                         Direction::Download => item.local = free_local(&item.local).await,
@@ -836,7 +846,7 @@ impl<F: FileSession> Queue<F> {
                 }
             }
         } else if exists {
-            // Resuming: the conflict was settled before the part file was started.
+            // Resuming: Replace was chosen before the part file was started.
             overwrite = true;
         }
 
@@ -857,8 +867,11 @@ impl<F: FileSession> Queue<F> {
         if item.done > 0 {
             if size == item.size && mtime == item.mtime {
                 let part = match dir {
-                    Direction::Download => tokio::fs::metadata(with_part(&item.local))
+                    // Only a plain file of ours is resumed, never what a link points to.
+                    Direction::Download => tokio::fs::symlink_metadata(with_part(&item.local))
                         .await
+                        .ok()
+                        .filter(|m| m.is_file())
                         .map_or(0, |m| m.len()),
                     Direction::Upload => fs
                         .stat(&remote_part(&item.remote), false)
@@ -969,13 +982,18 @@ impl<F: FileSession> Queue<F> {
     ) -> Run<()> {
         let part = with_part(&item.local);
         let le = |e| local_err(&part, e);
-        let mut out = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(offset == 0)
-            .open(&part)
-            .await
-            .map_err(le)?;
+        let mut open = tokio::fs::OpenOptions::new();
+        open.write(true);
+        if offset == 0 {
+            // A fresh file: whatever had the part's name (even a link) goes first. Its
+            // permissions are the system's default, as the finished file's are.
+            match tokio::fs::remove_file(&part).await {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(le(e).into()),
+                _ => {}
+            }
+            open.create_new(true);
+        }
+        let mut out = open.open(&part).await.map_err(le)?;
         out.set_len(offset).await.map_err(le)?;
         out.seek(std::io::SeekFrom::Start(offset))
             .await
@@ -1030,6 +1048,13 @@ impl<F: FileSession> Queue<F> {
             .await
             .map_err(le)?;
         let part = remote_part(&item.remote);
+        if offset == 0 {
+            // Start from a new file, not through whatever had the part's name.
+            match fs.remove_file(&part).await {
+                Err(e) if e.reason != Reason::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
         let dst = fs.open_write(&part, offset == 0).await?;
         let chunk = u64::from(fs.chunk());
         // Read the local file in order; writes go out up to IN_FLIGHT at once and are counted
@@ -1139,6 +1164,7 @@ fn file_item(remote: Vec<u8>, local: PathBuf, size: u64, mtime: u32) -> Item {
         mtime,
         done: 0,
         finished: false,
+        overwrite: false,
     }
 }
 

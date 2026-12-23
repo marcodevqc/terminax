@@ -1,16 +1,14 @@
 // The File Panel: the remote side of an SSH Pane, over SFTP on the same connection.
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { ArrowUp, CircleAlert, Eye, EyeOff, File, FileSymlink, Folder, FolderPlus, LocateFixed, RefreshCw, X } from "lucide-react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { writeClipboard } from "@/lib/clipboard";
-import { inTauri } from "@/lib/ipc";
 import { useStore } from "@/store";
 import { getHost } from "@/terminal/host";
 import { DeleteDialog, PermissionsDialog } from "./file-dialogs";
-import { fsError, sftpChmod, sftpList, sftpMkdir, sftpRemove, sftpRemoveTree, sftpRename, sftpStat, type FsError } from "./ipc";
+import { fsError, pickLocal, sftpChmod, sftpList, sftpMkdir, sftpRemove, sftpRemoveTree, sftpRename, sftpStat, type FsError } from "./ipc";
 import { breadcrumbs, folderHint, FOLLOW_LINES, formatDate, formatMode, formatSize, joinPath, parentPath, sortEntries, typeahead, visible, type Entry, type FollowShell, type SortKey } from "./model";
 import { sftpFor, useFiles } from "./store";
 
@@ -57,7 +55,7 @@ function ResizeHandle({ width, setWidth }: { width: number; setWidth: (w: number
       role="separator"
       tabIndex={0}
       aria-orientation="vertical"
-      aria-label="Resize file panel"
+      aria-label="Resize the File Panel"
       aria-valuenow={width}
       aria-valuemin={200}
       aria-valuemax={1600}
@@ -140,7 +138,8 @@ function FollowOffer({ paneId, onClose }: { paneId: string; onClose: () => void 
   );
 }
 
-type Dialog = { kind: "delete" | "permissions"; entry: Entry } | null;
+/** `path` is fixed when the dialog opens: the panel may move on underneath it. */
+type Dialog = { kind: "delete" | "permissions"; entry: Entry; path: string } | null;
 
 export function FilePanel({ paneId, active }: { paneId: string; active: boolean }) {
   const session = useStore((s) => s.panes[paneId]?.session ?? null);
@@ -233,6 +232,8 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
       if (byUser) setFollow(false);
       keep.current = null;
       setPath(p);
+      // Rows of the old folder must never pair with the new path.
+      setEntries([]);
       setSelected(0);
       setRenaming(null);
       setCreating(false);
@@ -260,7 +261,7 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
     if (sftp && path === null) go(hint ?? sftp.home, false);
   }, [sftp, path, hint, go]);
   useEffect(() => {
-    if (sftp && follow && hint && hint !== path) go(hint, false);
+    if (sftp && follow && hint && hint !== path && !dialog) go(hint, false);
     // Only a new report or turning Follow on moves the panel.
   }, [hint, follow, sftp]);
 
@@ -320,19 +321,19 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
   };
   const upload = async (folder: boolean) => {
     if (path === null) return;
-    const picked = inTauri ? await pickFiles({ multiple: true, directory: folder, title: folder ? "Upload folders" : "Upload files" }) : ["/home/you/report.pdf"];
-    const list = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
+    const list = await pickLocal(folder);
     if (list.length) await files.upload(paneId, path, list);
   };
 
-  const remove = (e: Entry) =>
+  const remove = (e: Entry, at: string) =>
     run(async () => {
       if (!sftp) return;
       if (e.kind === "dir") {
-        const left = await sftpRemoveTree(sftp.id, pathOf(e));
+        const left = await sftpRemoveTree(sftp.id, at);
         if (left.length) setReport(left);
-      } else await sftpRemove(sftp.id, pathOf(e), false);
+      } else await sftpRemove(sftp.id, at, false);
     });
+  const ask = (kind: "delete" | "permissions", entry: Entry) => setDialog({ kind, entry, path: pathOf(entry) });
 
   // Shortcuts that live in the global table reach the panel of the active Pane.
   useEffect(() => {
@@ -360,7 +361,7 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
       case "Enter": if (current) void openEntry(current); break;
       case "Backspace": if (path && path !== "/") go(parentPath(path), true); break;
       case "F2": if (current) setRenaming(current.name); break;
-      case "Delete": if (current) setDialog({ kind: "delete", entry: current }); break;
+      case "Delete": if (current) ask("delete", current); break;
       default: {
         if (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey || !rows.length) return;
         const t = typed.current;
@@ -532,9 +533,9 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
                 <ContextMenuItem onSelect={() => setRenaming(current.name)}>
                   Rename <ContextMenuShortcut>F2</ContextMenuShortcut>
                 </ContextMenuItem>
-                <ContextMenuItem onSelect={() => setDialog({ kind: "permissions", entry: current })}>Permissions…</ContextMenuItem>
+                <ContextMenuItem onSelect={() => ask("permissions", current)}>Permissions…</ContextMenuItem>
                 <ContextMenuItem onSelect={() => void writeClipboard(pathOf(current))}>Copy path</ContextMenuItem>
-                <ContextMenuItem variant="destructive" onSelect={() => setDialog({ kind: "delete", entry: current })}>
+                <ContextMenuItem variant="destructive" onSelect={() => ask("delete", current)}>
                   Delete… <ContextMenuShortcut>Delete</ContextMenuShortcut>
                 </ContextMenuItem>
                 <ContextMenuSeparator />
@@ -608,7 +609,7 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
           <IconButton label="Refresh" onClick={refresh} disabled={!sftp || path === null}>
             <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden />
           </IconButton>
-          <IconButton label="Close file panel" keys="Ctrl+Shift+J" onClick={() => files.toggle(paneId)}>
+          <IconButton label="Close the File Panel" keys="Ctrl+Shift+J" onClick={() => files.toggle(paneId)}>
             <X className="size-3.5" aria-hidden />
           </IconButton>
         </div>
@@ -645,16 +646,16 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
         <div className="flex min-h-0 flex-1 flex-col">{body}</div>
       </aside>
       {sftp && dialog?.kind === "delete" && (
-        <DeleteDialog sftp={sftp.id} path={pathOf(dialog.entry)} entry={dialog.entry} onClose={() => (setDialog(null), grid.current?.focus())} onConfirm={() => (void remove(dialog.entry), setDialog(null), grid.current?.focus())} />
+        <DeleteDialog sftp={sftp.id} path={dialog.path} entry={dialog.entry} onClose={() => (setDialog(null), grid.current?.focus())} onConfirm={() => (void remove(dialog.entry, dialog.path), setDialog(null), grid.current?.focus())} />
       )}
       {sftp && dialog?.kind === "permissions" && (
         <PermissionsDialog
           entry={dialog.entry}
-          path={pathOf(dialog.entry)}
+          path={dialog.path}
           onClose={() => (setDialog(null), grid.current?.focus())}
           onApply={async (mode) => {
             try {
-              await sftpChmod(sftp.id, pathOf(dialog.entry), mode);
+              await sftpChmod(sftp.id, dialog.path, mode);
             } catch (e) {
               throw new Error(fsError(e).message);
             }

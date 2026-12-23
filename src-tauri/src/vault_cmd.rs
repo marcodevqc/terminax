@@ -373,6 +373,9 @@ fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<()> {
                 // A saved password belongs to one destination: never send it to a new one.
                 if (&p.host, p.port, &p.user) != (&profile.host, profile.port, &profile.user) {
                     e.secrets.remove(&password_key(&profile.id));
+                    // Nor resume a kept Transfer against another server.
+                    e.transfers
+                        .retain(|t| t.profile.as_deref() != Some(profile.id.as_str()));
                 }
                 *p = profile;
             }
@@ -407,6 +410,8 @@ pub fn profile_delete(state: State<'_, VaultState>, id: String) -> CmdResult<()>
         }
         e.secrets.remove(&password_key(&id));
         e.history.retain(|h| h != &id);
+        e.transfers
+            .retain(|t| t.profile.as_deref() != Some(id.as_str()));
         Ok(())
     })
 }

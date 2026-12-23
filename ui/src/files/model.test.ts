@@ -68,7 +68,7 @@ describe("file panel model", () => {
       expect(line).not.toContain("\n");
       expect(line).toContain("\\e]7;file://");
     }
-    expect(FOLLOW_LINES.bash).toContain("history -d -1");
+    expect(FOLLOW_LINES.bash).toContain('history -d "$__t"');
     expect(FOLLOW_LINES.zsh).toContain("precmd_functions+=(__terminax_osc7)");
   });
 });

@@ -32,12 +32,12 @@ export const SHORTCUTS: Shortcut[] = [
   { keys: "Ctrl+Shift+↓", label: "Next command", match: (e) => e.ctrlKey && e.shiftKey && e.key === "ArrowDown", run: () => activePane()?.jumpPrompt(1) },
   { keys: "Ctrl+Shift+O", label: "Copy last command output", match: ctrlShift("o"), run: () => activePane()?.copyLastOutput() },
   // Not plain Ctrl+B: that is the tmux prefix, and plain Ctrl+letters belong to the shell.
-  { keys: "Ctrl+Shift+J", label: "Show or hide files", match: ctrlShift("j"), run: () => useFiles.getState().toggle() },
+  { keys: "Ctrl+Shift+B", label: "Show or hide Profiles", match: ctrlShift("b"), run: () => useStore.getState().toggleSidebar() },
+  { keys: "Ctrl+Shift+J", label: "Show or hide the File Panel", match: ctrlShift("j"), run: () => useFiles.getState().toggle() },
   // These two act on the File Panel of the active Pane, when it is open.
   { keys: "Ctrl+Shift+N", label: "New folder", match: ctrlShift("n"), run: () => window.dispatchEvent(new CustomEvent("terminax:new-folder")) },
   { keys: "Ctrl+Shift+S", label: "Download the selected file", match: ctrlShift("s"), run: () => window.dispatchEvent(new CustomEvent("terminax:download")) },
-  { keys: "Ctrl+Shift+Y", label: "Show or hide transfers", match: ctrlShift("y"), run: () => useFiles.getState().setDrawer() },
-  { keys: "Ctrl+Shift+B", label: "Show or hide Profiles", match: ctrlShift("b"), run: () => useStore.getState().toggleSidebar() },
+  { keys: "Ctrl+Shift+Y", label: "Show or hide the Transfer Queue", match: ctrlShift("y"), run: () => useFiles.getState().setDrawer() },
   { keys: "Ctrl+Shift+L", label: "Lock the Vault", match: ctrlShift("l"), run: () => void useStore.getState().lockVault() },
   { keys: "Ctrl+,", label: "Settings", match: (e) => e.ctrlKey && !e.shiftKey && e.key === ",", run: () => useStore.getState().openSettings() },
   { keys: "Ctrl+Tab", label: "Next tab", match: (e) => e.ctrlKey && !e.shiftKey && e.key === "Tab", run: () => cycleTab(1) },

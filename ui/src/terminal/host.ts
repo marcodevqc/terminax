@@ -366,7 +366,8 @@ export class TermHost {
       this.lastSize = { cols, rows };
       this.events.info({ ssh: null, login: method, session: id, cwd: null });
       this.events.connected();
-      // Once the login banner and first prompt have had a moment to arrive.
+      // shortcut: assumes the first prompt is up within 800 ms of login; wait for the shell's
+      // first output to go quiet if slow logins ever lose the line.
       if (p.follow) window.setTimeout(() => this.sessionId === id && this.typeLine(FOLLOW_LINES[p.follow!]), 800);
       if (this.events.isActive()) this.focus();
     } catch (e) {

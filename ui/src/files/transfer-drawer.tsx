@@ -90,7 +90,8 @@ const Row = memo(function Row({ v }: { v: TransferView }) {
         ) : (
           <span className="w-4" />
         )}
-        <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-label={v.direction === "upload" ? "Upload" : "Download"} />
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="sr-only">{v.direction === "upload" ? "Upload:" : "Download:"}</span>
         <span className="min-w-0 flex-1 truncate text-foreground" title={v.name}>
           {v.name}
           {v.files > 1 && <span className="text-muted-foreground"> · {v.files} files</span>}
@@ -152,15 +153,15 @@ export function TransferDrawer() {
   const finished = list.some((v) => !unfinished(v));
   if (!open) return null;
   return (
-    <section aria-label="Transfers" className="absolute inset-x-0 bottom-0 z-30 flex max-h-[45%] min-h-32 flex-col border-t border-border bg-card shadow-[0_-8px_24px_-12px_rgb(0_0_0/0.5)]">
+    <section aria-label="Transfer Queue" className="absolute inset-x-0 bottom-0 z-30 flex max-h-[45%] min-h-32 flex-col border-t border-border bg-card shadow-[0_-8px_24px_-12px_rgb(0_0_0/0.5)]">
       <header className="flex h-8 shrink-0 items-center gap-[var(--space-sm)] border-b border-border px-[var(--space-sm)]">
-        <h2 className="flex-1 font-[family-name:var(--font-body)] text-[length:var(--text-sm)] font-semibold">Transfers</h2>
+        <h2 className="flex-1 font-[family-name:var(--font-body)] text-[length:var(--text-sm)] font-semibold">Transfer Queue</h2>
         {finished && (
           <button type="button" className={textBtn} onClick={() => void transferClear()}>
             Clear finished
           </button>
         )}
-        <button type="button" className={btn} aria-label="Close transfers" title="Ctrl+Shift+Y" onClick={() => useFiles.getState().setDrawer(false)}>
+        <button type="button" className={btn} aria-label="Close the Transfer Queue" title="Ctrl+Shift+Y" onClick={() => useFiles.getState().setDrawer(false)}>
           <X className="size-3.5" aria-hidden />
         </button>
       </header>
@@ -185,7 +186,7 @@ export function TransferDrawer() {
         </div>
       )}
       {list.length === 0 ? (
-        <p className="m-auto p-[var(--space-md)] text-muted-foreground">Nothing yet. Drag files onto the file panel to upload them, or press Ctrl+Shift+S on a remote file to download it.</p>
+        <p className="m-auto p-[var(--space-md)] text-muted-foreground">Nothing yet. Drag files onto the File Panel to upload them, or press Ctrl+Shift+S on a remote file to download it.</p>
       ) : (
         <ul className="min-h-0 flex-1 overflow-y-auto">
           {list.map((v) => (
@@ -216,7 +217,7 @@ export function TransferSummary({ className }: { className: string }) {
   // Announced in steps of 10%, not on every tick.
   const spoken = active ? `${active} ${active === 1 ? "transfer" : "transfers"}, ${Math.floor(pct / 10) * 10} percent${conflicts ? `, ${conflicts} need an answer` : ""}${failed ? `, ${failed} failed` : ""}` : "Transfers done";
   return (
-    <button type="button" className={`${className} hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-focus)]`} onClick={() => useFiles.getState().setDrawer()} aria-label={`${text}. Show transfers`}>
+    <button type="button" className={`${className} hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-focus)]`} onClick={() => useFiles.getState().setDrawer()} aria-label={`${text}. Show the Transfer Queue`}>
       {(conflicts > 0 || failed > 0) && <span aria-hidden className="size-1.5 rounded-full bg-[var(--color-error)]" />}
       <span className="tabular-nums">{text}</span>
       <span className="sr-only" aria-live="polite">

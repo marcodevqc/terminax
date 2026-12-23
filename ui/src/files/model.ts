@@ -102,11 +102,12 @@ export function folderHint(cwd: string | null): string | null {
 /**
  * Typed into the shell, only after the user confirms, to make it report its folder (OSC 7) at
  * each prompt. Each starts with a space: kept out of history with ignorespace (bash) and
- * hist_ignore_space (zsh, e.g. oh-my-zsh). Bash also deletes its own entry when it was saved
- * anyway; zsh cannot, but by default it writes no history file.
+ * hist_ignore_space (zsh, e.g. oh-my-zsh). Bash also deletes its own entry by number when it
+ * was saved anyway (bash 4 and 5). zsh cannot: by default it writes no history file, but its
+ * up-arrow list shows the line for that login unless hist_ignore_space is set.
  */
 export const FOLLOW_LINES = {
-  bash: ` __terminax_osc7() { printf '\\e]7;file://%s%s\\e\\\\' "$HOSTNAME" "$PWD"; }; PROMPT_COMMAND="__terminax_osc7\${PROMPT_COMMAND:+;$PROMPT_COMMAND}"; case "$(history 1)" in *__terminax_osc7*) history -d -1;; esac`,
+  bash: ` __terminax_osc7() { printf '\\e]7;file://%s%s\\e\\\\' "$HOSTNAME" "$PWD"; }; PROMPT_COMMAND="__terminax_osc7\${PROMPT_COMMAND:+;$PROMPT_COMMAND}"; case "$(history 1)" in *__terminax_osc7*) read -r __t _ <<< "$(history 1)"; history -d "$__t"; unset __t;; esac`,
   zsh: ` __terminax_osc7() { printf '\\e]7;file://%s%s\\e\\\\' "$HOST" "$PWD"; }; precmd_functions+=(__terminax_osc7)`,
 } as const;
 export type FollowShell = keyof typeof FOLLOW_LINES;

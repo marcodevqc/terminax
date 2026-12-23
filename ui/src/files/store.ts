@@ -1,10 +1,9 @@
 // File Panels (one per SSH Pane, opened on demand) and the Transfer Queue.
 
 import { create } from "zustand";
-import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { inTauri } from "@/lib/ipc";
 import { useStore } from "@/store";
-import { sftpClose, sftpOpen, transferAdd, transferAttach, transferSetLimit, transfersKept, transfersRestore, transferSubscribe, type Kept, type TransferView } from "./ipc";
+import { pickDownloadFolder, sftpClose, sftpOpen, transferAdd, transferAttach, transferSetLimit, transfersKept, transfersRestore, transferSubscribe, type Kept, type TransferView } from "./ipc";
 
 export const unfinished = (v: TransferView) => !["done", "cancelled"].includes(v.state.kind);
 
@@ -115,11 +114,7 @@ export const useFiles = create<Files>((set, get) => ({
 
   async download(pane, remote) {
     const last = useStore.getState().config.files.download_dir;
-    let dir: string | null = "/home/demo/Downloads";
-    if (inTauri) {
-      const picked = await pickFolder({ directory: true, defaultPath: last ?? undefined, title: "Download to" });
-      dir = typeof picked === "string" ? picked : null;
-    }
+    const dir = await pickDownloadFolder(last);
     if (!dir) return false;
     if (dir !== last) useStore.getState().updateConfig((c) => void (c.files.download_dir = dir));
     const { session, profile } = paneLabel(pane);

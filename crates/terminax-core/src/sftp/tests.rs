@@ -348,6 +348,16 @@ fn a_folder_is_counted_then_removed_with_what_stayed_reported() {
         r.join("outside/keep.txt").exists(),
         "links are not followed"
     );
+    std::os::unix::fs::symlink(r.join("outside"), r.join("to-outside")).unwrap();
+    assert!(block(remove_tree(&s, b"/to-outside")).is_empty());
+    assert!(
+        fs::symlink_metadata(r.join("to-outside")).is_err(),
+        "the link itself goes"
+    );
+    assert!(
+        r.join("outside/keep.txt").exists(),
+        "a link given as the folder is not followed"
+    );
     assert!(!r.join("tree/a").exists() && !r.join("tree/one.txt").exists());
 
     let mut p = fs::metadata(r.join("tree/locked")).unwrap().permissions();

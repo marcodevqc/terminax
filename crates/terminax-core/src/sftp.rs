@@ -324,26 +324,43 @@ async fn list_all<F: FileSession>(fs: &F, dir: &[u8]) -> FsResult<Vec<Entry>> {
 }
 
 /// How many entries are under `dir`, at every depth, not following links; `None` past `limit`.
+/// Only folder names are kept while counting. shortcut: one huge folder is still listed to its
+/// end before the limit is checked; stop the listing early if that ever matters.
 pub async fn count<F: FileSession>(fs: &F, dir: &[u8], limit: u64) -> FsResult<Option<u64>> {
-    let mut n = 0;
+    let mut n = 0u64;
     let mut todo = vec![dir.to_vec()];
     while let Some(d) = todo.pop() {
-        for e in list_all(fs, &d).await? {
-            n += 1;
-            if n > limit {
-                return Ok(None);
-            }
-            if e.kind == Kind::Dir {
-                todo.push(join(&d, &e.name));
-            }
+        let mut dirs = Vec::new();
+        fs.list(&d, &mut |b| {
+            n += b.len() as u64;
+            dirs.extend(
+                b.into_iter()
+                    .filter(|e| e.kind == Kind::Dir)
+                    .map(|e| e.name),
+            );
+        })
+        .await?;
+        if n > limit {
+            return Ok(None);
         }
+        todo.extend(dirs.iter().map(|name| join(&d, name)));
     }
     Ok(Some(n))
 }
 
-/// Remove `dir` and everything in it, depth first, never following links. Keeps going past
-/// failures; returns what could not be removed, in the order it was tried.
+/// Remove `dir` and everything in it, depth first. Keeps going past failures; returns what
+/// could not be removed, in the order it was tried. A link is removed, never followed: the
+/// kinds come from the listing (lstat). shortcut: SFTP v3 has no openat, so a folder swapped
+/// for a link between its listing and its removal is not caught; fine for a user's own files.
 pub async fn remove_tree<F: FileSession>(fs: &F, dir: &[u8]) -> Vec<FsError> {
+    // `dir` itself may be a link to a folder: remove the link only.
+    match fs.stat(dir, false).await {
+        Ok(e) if e.kind != Kind::Dir => {
+            return fs.remove_file(dir).await.err().into_iter().collect();
+        }
+        Ok(_) => {}
+        Err(e) => return vec![e],
+    }
     let mut left = Vec::new();
     // (folder, listed yet)
     let mut stack = vec![(dir.to_vec(), false)];

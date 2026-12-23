@@ -1,5 +1,7 @@
 // Profile model: the same rules as terminax-core's profile.rs, shown inline before saving.
 
+import type { FollowShell } from "@/files/model";
+
 export type Login = "password" | "key" | "agent" | "keyboard-interactive";
 
 export type Profile = {
@@ -17,7 +19,7 @@ export type Profile = {
   tags: string[];
   color: string | null;
   /** Type the folder-following line for this shell after each login (files/model.ts). */
-  follow?: "bash" | "zsh" | null;
+  follow?: FollowShell | null;
 };
 
 export const LOGINS: [Login, string][] = [

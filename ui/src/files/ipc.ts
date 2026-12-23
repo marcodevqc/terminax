@@ -2,6 +2,7 @@
 // demo file system and queue stand in, for design review and screenshots.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { open as pickNative } from "@tauri-apps/plugin-dialog";
 import { inTauri } from "@/lib/ipc";
 import { joinPath, parentPath, type Entry } from "./model";
 
@@ -32,6 +33,20 @@ export type TransferView = {
 export type TransferFile = { name: string; done: number; size: number; finished: boolean };
 export type Kept = { profile: string | null; session: string; name: string; direction: Direction; done: number; total: number };
 export type Batch = { changed: TransferView[]; removed: number[] };
+
+/** Local files or folders to upload; empty when the user cancelled. */
+export async function pickLocal(folders: boolean): Promise<string[]> {
+  if (!inTauri) return ["/home/you/report.pdf"];
+  const p = await pickNative({ multiple: true, directory: folders, title: folders ? "Upload folders" : "Upload files" });
+  return p === null ? [] : Array.isArray(p) ? p : [p];
+}
+
+/** A local folder to download into, starting at `last`; null when cancelled. */
+export async function pickDownloadFolder(last: string | null): Promise<string | null> {
+  if (!inTauri) return "/home/demo/Downloads";
+  const p = await pickNative({ directory: true, defaultPath: last ?? undefined, title: "Download to" });
+  return typeof p === "string" ? p : null;
+}
 
 export const sftpOpen = (sessionId: number) => (inTauri ? invoke<{ id: number; home: string }>("sftp_open", { sessionId }) : demoFs.open());
 export const sftpClose = (id: number) => (inTauri ? invoke<void>("sftp_close", { id }) : Promise.resolve());

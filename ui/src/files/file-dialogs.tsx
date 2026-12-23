@@ -143,7 +143,7 @@ export function PermissionsDialog({ entry, path, onApply, onClose }: { entry: En
                 if (m !== null) setMode(m);
               }}
             />
-            <span className="font-mono text-muted-foreground" aria-label="As ls shows it">
+            <span className="font-mono text-muted-foreground">
               {formatMode(mode, entry.kind)}
             </span>
           </div>

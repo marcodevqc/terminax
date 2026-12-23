@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import type { FollowShell } from "@/files/model";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { keysList, type KeyEntry } from "@/lib/ipc";
 import { useStore } from "@/store";
@@ -193,8 +194,8 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
             </Field>
           </div>
 
-          <Field id={ids.follow} label="Set up folder following after login" hint="Types a line into the shell so the file panel can follow cd. It stays out of the shell history.">
-            <Select value={f.follow ?? "__none"} onValueChange={(v) => set("follow", v === "__none" ? null : (v as "bash" | "zsh"))}>
+          <Field id={ids.follow} label="Set up folder following after login" hint="Types a line into the shell so the File Panel can follow cd. It stays out of the shell history.">
+            <Select value={f.follow ?? "__none"} onValueChange={(v) => set("follow", v === "__none" ? null : (v as FollowShell))}>
               <SelectTrigger id={ids.follow} className="w-full" aria-describedby={`${ids.follow}-hint`}>
                 <SelectValue />
               </SelectTrigger>

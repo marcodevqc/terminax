@@ -50,6 +50,7 @@ impl Default for Transfers {
         std::thread::Builder::new()
             .name("terminax-transfer-events".into())
             .spawn(move || {
+                // shortcut: wakes every 100 ms even when idle; a condvar would sleep instead.
                 loop {
                     std::thread::sleep(Duration::from_millis(100));
                     let (changed, removed) = {
@@ -95,7 +96,7 @@ pub fn transfer_attach(
         .unwrap()
         .get(&sftp_id)
         .map(|(_, s)| s.clone())
-        .ok_or("That file session has ended")?;
+        .ok_or("The SFTP Session of that Pane has ended")?;
     t.queue.attach(&pane, s);
     Ok(())
 }
@@ -198,6 +199,8 @@ pub async fn transfers_keep(
 ) -> Result<usize, String> {
     t.queue.pause_all();
     // Give running Transfers a moment to stop and note how far they got.
+    // shortcut: waits at most 2 s, then keeps what it has (a resume re-checks the part file
+    // anyway); wait on the Transfers themselves if quitting ever loses progress.
     for _ in 0..40 {
         if !t.queue.list().iter().any(|v| v.state == TState::Running) {
             break;
@@ -237,24 +240,11 @@ pub fn transfers_kept(vault: State<'_, VaultState>) -> Vec<Kept> {
         .transfers
         .iter()
         .map(|t| {
-            let (done, total) = t
-                .items
-                .iter()
-                .filter(|i| !i.dir)
-                .fold((0, 0), |(d, s), i| (d + i.done, s + i.size));
+            let (done, total) = t.totals();
             Kept {
                 profile: t.profile.clone(),
                 session: t.session.clone(),
-                name: match t.direction {
-                    Direction::Download => {
-                        terminax_core::sftp::display(terminax_core::sftp::basename(&t.remote))
-                    }
-                    Direction::Upload => t
-                        .local
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                },
+                name: t.top_name(),
                 direction: t.direction,
                 done,
                 total,

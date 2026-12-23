@@ -498,6 +498,7 @@ fn sftp_lists_50k_entries_quickly() {
     if !enabled() {
         return;
     }
+    let _alone = timed();
     let (_c, _rx, s) = alice_sftp();
     let start = Instant::now();
     let mut first = None;
@@ -544,6 +545,12 @@ fn sftp_through_a_jump_host() {
 // Transfers (M3-04, M3-06): big files each way, cut mid-way and resumed, checked by SHA-256.
 // `TERMINAX_TRANSFER_MB` (default 1024) and `TERMINAX_CUTS` (default 1) size the run;
 // `scripts/conformance/transfer-10g.sh` sets them for the 10 GB exit check.
+
+/// Timed tests and the big transfer take turns, so one does not slow the other's clock.
+fn timed() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn env_num(name: &str, default: u64) -> u64 {
     std::env::var(name)
@@ -666,6 +673,7 @@ fn transfers_survive_cut_connections_byte_identical() {
     if !enabled() {
         return;
     }
+    let _alone = timed();
     let mb = env_num("TERMINAX_TRANSFER_MB", 1024);
     let cuts = env_num("TERMINAX_CUTS", 1);
     in_target(&format!(
