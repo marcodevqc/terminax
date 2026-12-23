@@ -1,0 +1,546 @@
+//! SSH Sessions over russh (ADR 0006). russh is async; this module owns one tokio runtime and
+//! keeps [`TerminalSession`] synchronous: `write` and `resize` only queue.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use russh::client;
+use russh::keys::{HashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::{ChannelMsg, Disconnect};
+use tokio::runtime::Runtime;
+use tokio::sync::{mpsc, oneshot};
+use zeroize::Zeroizing;
+
+use crate::flow::Flow;
+use crate::local::MAX_QUEUED_INPUT;
+use crate::profile::Login;
+use crate::session::{Event, Size, TerminalSession};
+use crate::{Error, Result};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("terminax-ssh")
+        .enable_all()
+        .build()
+        .expect("tokio runtime")
+});
+
+/// The runtime every SSH task runs on. Await work from another runtime by spawning it here.
+pub fn runtime() -> &'static Runtime {
+    &RUNTIME
+}
+
+/// A host key the user has trusted for `host:port`, kept in the Vault.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct KnownHost {
+    pub host: String,
+    pub port: u16,
+    /// OpenSSH public key line without a comment, e.g. `ssh-ed25519 AAAA...`.
+    pub key: String,
+}
+
+/// Why a connection did not become a Session. Never carries a password.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, thiserror::Error)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Failure {
+    /// `host` and `port` name the hop that answered: a Jump Host, or the destination.
+    #[error("{host} is not a Known Host yet")]
+    #[serde(rename_all = "camelCase")]
+    UnknownHost {
+        host: String,
+        port: u16,
+        key_type: String,
+        fingerprint: String,
+        /// What to store if the user trusts it.
+        key: String,
+    },
+    #[error("the host key of {host} has changed")]
+    #[serde(rename_all = "camelCase")]
+    ChangedHost {
+        host: String,
+        port: u16,
+        key_type: String,
+        fingerprint: String,
+        known_fingerprint: String,
+    },
+    /// Every login method was tried; `detail` says why each did not work.
+    #[error("no login method worked ({detail})")]
+    AuthFailed { detail: String },
+    #[error("cancelled")]
+    Cancelled,
+    #[error("{reason}")]
+    Unreachable { reason: String },
+    #[error("{reason}")]
+    Other { reason: String },
+}
+
+pub struct Target {
+    pub host: String,
+    pub port: u16,
+    /// Empty means the local user name.
+    pub user: String,
+}
+
+/// One SSH server on the way: a Jump Host or the destination, each with its own Known Host
+/// and login.
+pub struct Hop {
+    pub target: Target,
+    pub known: Option<KnownHost>,
+    pub methods: Vec<Login>,
+    /// A password saved in the Vault, tried before asking.
+    pub password: Option<Zeroizing<String>>,
+    pub key: Option<KeyMaterial>,
+}
+
+pub struct Options {
+    /// Jump Hosts first, outermost first; the destination last. Each inner hop's connection
+    /// runs over a `direct-tcpip` channel of the one before it.
+    pub hops: Vec<Hop>,
+    pub agent_socket: Option<std::path::PathBuf>,
+    pub prompter: Prompter,
+    pub size: Size,
+    pub flow: Arc<Flow>,
+}
+
+/// A logged-in Session, the method that logged in to the destination, and what the user asked
+/// to save, each with the index of its hop.
+pub struct Connected {
+    pub session: SshSession,
+    pub method: Login,
+    pub saves: Vec<(usize, Save)>,
+}
+
+pub fn fingerprint(key: &PublicKey) -> String {
+    key.fingerprint(HashAlg::Sha256).to_string()
+}
+
+/// `ssh-ed25519 AAAA...`, without the comment.
+pub fn openssh_line(key: &PublicKey) -> String {
+    PublicKey::new(key.key_data().clone(), "")
+        .to_openssh()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+#[derive(Debug, Clone)]
+enum Verdict {
+    Unknown(PublicKey),
+    Changed {
+        presented: PublicKey,
+        known: PublicKey,
+    },
+}
+
+struct Checker {
+    known: Option<PublicKey>,
+    verdict: Arc<Mutex<Option<Verdict>>>,
+}
+
+impl client::Handler for Checker {
+    type Error = russh::Error;
+
+    /// Runs during key exchange, so the decision is made before any credential is sent.
+    async fn check_server_key(
+        &mut self,
+        presented: &PublicKeyOrCertificate,
+    ) -> std::result::Result<bool, Self::Error> {
+        // shortcut: host certificates are refused until a ticket asks for CA trust.
+        let PublicKeyOrCertificate::PublicKey { key, .. } = presented else {
+            return Ok(false);
+        };
+        let verdict = match &self.known {
+            Some(k) if k.key_data() == key.key_data() => return Ok(true),
+            Some(k) => Verdict::Changed {
+                presented: key.clone(),
+                known: k.clone(),
+            },
+            None => Verdict::Unknown(key.clone()),
+        };
+        *self.verdict.lock().unwrap() = Some(verdict);
+        Ok(false)
+    }
+}
+
+enum Cmd {
+    Data(Vec<u8>),
+    Resize(Size),
+}
+
+fn local_user() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_default()
+}
+
+type Handle = client::Handle<Checker>;
+
+async fn bye(s: Handle) {
+    let _ = s.disconnect(Disconnect::ByApplication, "", "en").await;
+}
+
+/// `user@host` as shown in prompts and messages.
+fn hop_label(t: &Target) -> String {
+    let user = if t.user.is_empty() {
+        local_user()
+    } else {
+        t.user.clone()
+    };
+    format!("{user}@{}", t.host)
+}
+
+/// Says which Jump Host a failure came from. Host key failures already name their host.
+fn on_jump(f: Failure, label: &str) -> Failure {
+    match f {
+        Failure::AuthFailed { detail } => Failure::AuthFailed {
+            detail: format!("Jump Host {label}: {detail}"),
+        },
+        Failure::Unreachable { reason } => Failure::Unreachable {
+            reason: format!("Jump Host {label}: {reason}"),
+        },
+        Failure::Other { reason } => Failure::Other {
+            reason: format!("Jump Host {label}: {reason}"),
+        },
+        f => f,
+    }
+}
+
+/// Connect one hop (directly, or through `via`), check its host key and log in.
+async fn open_hop(
+    hop: Hop,
+    via: Option<&Handle>,
+    agent_socket: Option<std::path::PathBuf>,
+    prompter: Prompter,
+    status: &(impl Fn(&str) + Send),
+) -> std::result::Result<(Handle, Login, Vec<Save>), Failure> {
+    let Hop {
+        target,
+        known,
+        methods,
+        password,
+        key,
+    } = hop;
+    let known = match known {
+        Some(k) => Some(
+            PublicKey::from_openssh(&k.key).map_err(|_| Failure::Unreachable {
+                reason: format!("the saved Known Host key of {} is unreadable", target.host),
+            })?,
+        ),
+        None => None,
+    };
+    let verdict = Arc::new(Mutex::new(None));
+    let config = Arc::new(client::Config {
+        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_max: 3,
+        nodelay: true,
+        ..Default::default()
+    });
+    let handler = Checker {
+        known,
+        verdict: verdict.clone(),
+    };
+    let (host, port) = (target.host.clone(), target.port);
+    // The error says whether the Jump Host could not open the channel (true) or the hop itself
+    // failed: refused its key, or did not answer.
+    let transport = async {
+        match via {
+            None => client::connect(config, (host.as_str(), port), handler)
+                .await
+                .map_err(|e| (false, e)),
+            Some(outer) => {
+                let ch = outer
+                    .channel_open_direct_tcpip(host.clone(), port.into(), "127.0.0.1", 0)
+                    .await
+                    .map_err(|e| (true, e))?;
+                client::connect_stream(config, ch.into_stream(), handler)
+                    .await
+                    .map_err(|e| (false, e))
+            }
+        }
+    };
+    let mut session = match tokio::time::timeout(CONNECT_TIMEOUT, transport).await {
+        Err(_) => {
+            return Err(Failure::Unreachable {
+                reason: format!(
+                    "no answer from {host} within {} s",
+                    CONNECT_TIMEOUT.as_secs()
+                ),
+            });
+        }
+        Ok(Ok(s)) => s,
+        Ok(Err((true, e))) => {
+            return Err(Failure::Unreachable {
+                reason: format!("the Jump Host could not reach {host}:{port} ({e})"),
+            });
+        }
+        Ok(Err((false, e))) => {
+            return Err(match verdict.lock().unwrap().take() {
+                Some(Verdict::Unknown(key)) => Failure::UnknownHost {
+                    host,
+                    port,
+                    key_type: key.algorithm().as_str().to_owned(),
+                    fingerprint: fingerprint(&key),
+                    key: openssh_line(&key),
+                },
+                Some(Verdict::Changed { presented, known }) => Failure::ChangedHost {
+                    host,
+                    port,
+                    key_type: presented.algorithm().as_str().to_owned(),
+                    fingerprint: fingerprint(&presented),
+                    known_fingerprint: fingerprint(&known),
+                },
+                None => Failure::Unreachable {
+                    reason: e.to_string(),
+                },
+            });
+        }
+    };
+    status("authenticating");
+    let user = if target.user.is_empty() {
+        local_user()
+    } else {
+        target.user.clone()
+    };
+    let creds = Creds {
+        label: hop_label(&target),
+        user,
+        methods,
+        password,
+        key,
+        agent_socket,
+        prompter,
+    };
+    match auth::login(&mut session, creds).await {
+        Ok((method, saves)) => Ok((session, method, saves)),
+        Err(f) => {
+            bye(session).await;
+            Err(f)
+        }
+    }
+}
+
+// shortcut: an unknown host key ends the attempt (UnknownHost) and trusting it reconnects the
+// whole chain, so a Jump Host's login is asked again once per new hop behind it; ask inside the
+// key exchange instead if that repeat bothers users of MFA Jump Hosts.
+/// Connect through each Jump Host in turn, check every host key, log in at every hop and start
+/// a shell at the last. `status("authenticating")` is called as each host is trusted. Events
+/// go to `on_event` from a reader thread, as for the local shell.
+pub async fn connect(
+    opts: Options,
+    status: impl Fn(&str) + Send + 'static,
+    on_event: impl FnMut(Event) + Send + 'static,
+) -> std::result::Result<Connected, Failure> {
+    let Options {
+        hops,
+        agent_socket,
+        prompter,
+        size,
+        flow,
+    } = opts;
+    let n = hops.len();
+    if n == 0 {
+        return Err(Failure::Other {
+            reason: "nothing to connect to".into(),
+        });
+    }
+    // Every hop so far, outermost first; each carries the next one's connection.
+    let mut chain: Vec<Handle> = Vec::with_capacity(n);
+    let mut saves = Vec::new();
+    let mut method = Login::Password;
+    for (i, hop) in hops.into_iter().enumerate() {
+        if i > 0 {
+            status("connecting");
+        }
+        let label = hop_label(&hop.target);
+        match open_hop(
+            hop,
+            chain.last(),
+            agent_socket.clone(),
+            prompter.clone(),
+            &status,
+        )
+        .await
+        {
+            Ok((h, m, s)) => {
+                chain.push(h);
+                method = m;
+                saves.extend(s.into_iter().map(|s| (i, s)));
+            }
+            Err(f) => {
+                for h in chain.into_iter().rev() {
+                    bye(h).await;
+                }
+                return Err(if i + 1 < n { on_jump(f, &label) } else { f });
+            }
+        }
+    }
+    let session = chain.pop().expect("one Handle per hop");
+    let jumps = chain;
+
+    let lost = |e: russh::Error| Failure::Unreachable {
+        reason: format!("the server would not start a shell: {e}"),
+    };
+    let channel = session.channel_open_session().await.map_err(lost)?;
+    channel
+        .request_pty(
+            false,
+            "xterm-256color",
+            size.cols.max(1).into(),
+            size.rows.max(1).into(),
+            0,
+            0,
+            &[],
+        )
+        .await
+        .map_err(lost)?;
+    channel.request_shell(false).await.map_err(lost)?;
+    let (mut read, write) = channel.split();
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let q = queued.clone();
+    let (cancel, cancelled) = oneshot::channel::<()>();
+    // The writer owns the connection. It hangs up when the queue ends or on close(), which
+    // also interrupts a write stuck on a server that stopped reading.
+    RUNTIME.spawn(async move {
+        let work = async {
+            while let Some(cmd) = rx.recv().await {
+                let ok = match cmd {
+                    Cmd::Data(d) => {
+                        q.fetch_sub(d.len(), Ordering::SeqCst);
+                        write.data(&d[..]).await.is_ok()
+                    }
+                    Cmd::Resize(s) => write
+                        .window_change(s.cols.max(1).into(), s.rows.max(1).into(), 0, 0)
+                        .await
+                        .is_ok(),
+                };
+                if !ok {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            _ = work => {}
+            _ = cancelled => {}
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(2), write.close()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), bye(session)).await;
+        // Innermost first: each Jump Host carries the connection inside it.
+        for j in jumps.into_iter().rev() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), bye(j)).await;
+        }
+    });
+
+    let reader_flow = flow.clone();
+    let mut on_event = on_event;
+    thread::Builder::new()
+        .name("terminax-ssh-read".into())
+        .spawn(move || {
+            let mut code = None;
+            // Blocking here (flow control) only stalls this thread; russh then stops reading
+            // the socket once its channel buffer fills, which slows the server down.
+            RUNTIME.block_on(async {
+                while let Some(msg) = read.wait().await {
+                    match msg {
+                        ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                            let n = data.len();
+                            on_event(Event::Data(data.to_vec()));
+                            if !reader_flow.produced(n) {
+                                return;
+                            }
+                        }
+                        ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
+                        ChannelMsg::Close => break,
+                        _ => {}
+                    }
+                }
+            });
+            on_event(Event::Exit(code));
+        })
+        .map_err(|e| Failure::Unreachable {
+            reason: e.to_string(),
+        })?;
+
+    Ok(Connected {
+        session: SshSession {
+            cancel: Some(cancel),
+            tx: Some(tx),
+            queued,
+            flow,
+            closed: false,
+        },
+        method,
+        saves,
+    })
+}
+
+pub struct SshSession {
+    cancel: Option<oneshot::Sender<()>>,
+    tx: Option<mpsc::UnboundedSender<Cmd>>,
+    queued: Arc<AtomicUsize>,
+    flow: Arc<Flow>,
+    closed: bool,
+}
+
+fn closed() -> Error {
+    Error::Pty("session is closed".into())
+}
+
+impl TerminalSession for SshSession {
+    fn write(&mut self, data: &[u8]) -> Result<()> {
+        let tx = self.tx.as_ref().ok_or_else(closed)?;
+        if self.queued.fetch_add(data.len(), Ordering::SeqCst) + data.len() > MAX_QUEUED_INPUT {
+            self.queued.fetch_sub(data.len(), Ordering::SeqCst);
+            return Err(Error::Pty("the server is not reading its input".into()));
+        }
+        tx.send(Cmd::Data(data.to_vec())).map_err(|_| closed())
+    }
+
+    fn resize(&mut self, size: Size) -> Result<()> {
+        match &self.tx {
+            Some(tx) => {
+                let _ = tx.send(Cmd::Resize(size)); // a gone connection has nothing to resize
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn ack(&self, n: usize) {
+        self.flow.ack(n);
+    }
+
+    fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        self.tx = None; // queued input is dropped, never sent to a closing Session
+        if let Some(c) = self.cancel.take() {
+            let _ = c.send(());
+        }
+        self.flow.close();
+    }
+}
+
+impl Drop for SshSession {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+mod auth;
+use auth::Creds;
+pub use auth::{Answer, Field, KeyMaterial, Prompt, Prompter, Save, method_name};
+
+#[cfg(test)]
+pub(crate) mod fixture;
+
+#[cfg(test)]
+mod tests;

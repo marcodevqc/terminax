@@ -4,6 +4,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Config, ShellSpec, Theme } from "@/theme/types";
 import { DEFAULT_CONFIG } from "@/theme/types";
+import type { Profile } from "@/profiles/model";
 import builtinThemes from "../../../crates/terminax-core/src/themes.json";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -41,6 +42,239 @@ export const themesList = () =>
 export const themeImport = (fileName: string, data: Uint8Array) =>
   inTauri ? invoke<Theme>("theme_import", { fileName, data: Array.from(data) }) : Promise.reject(new Error("Importing themes needs the desktop app."));
 export const themeDelete = (id: string) => (inTauri ? invoke<void>("theme_delete", { id }) : Promise.resolve());
+
+export type VaultStatus = { exists: boolean; unlocked: boolean; keychain: boolean };
+
+export const vaultStatus = () => (inTauri ? invoke<VaultStatus>("vault_status") : demoVault.status());
+export const vaultCreate = (password: string) => (inTauri ? invoke<void>("vault_create", { password }) : demoVault.create(password));
+export const vaultUnlock = (password: string) => (inTauri ? invoke<void>("vault_unlock", { password }) : demoVault.unlock(password));
+export const vaultUnlockKeychain = () => (inTauri ? invoke<boolean>("vault_unlock_keychain") : Promise.resolve(false));
+export const vaultLock = () => (inTauri ? invoke<void>("vault_lock") : demoVault.lock());
+export const vaultChangePassword = (current: string, next: string) =>
+  inTauri ? invoke<void>("vault_change_password", { current, new: next }) : demoVault.change(current, next);
+export const vaultSetKeychain = (enabled: boolean) =>
+  inTauri ? invoke<void>("vault_set_keychain", { enabled }) : Promise.reject(new Error("The system keychain needs the desktop app."));
+
+/** What the backend reports when an SSH connection does not become a Session (ssh.rs `Failure`). */
+type Failure =
+  | { kind: "unknown-host"; host: string; port: number; keyType: string; fingerprint: string; key: string }
+  | { kind: "changed-host"; host: string; port: number; keyType: string; fingerprint: string; knownFingerprint: string }
+  | { kind: "auth-failed"; detail: string }
+  | { kind: "cancelled" }
+  | { kind: "unreachable" | "other"; reason: string };
+
+/** A question the server or a key needs answered (ssh/auth.rs `Prompt`). Hidden fields are masked. */
+export type SshPrompt = {
+  /** The server asking, `user@host`: a Jump Host or the destination. */
+  hop: string;
+  title: string;
+  instructions: string;
+  fields: { label: string; echo: boolean }[];
+  offerSave: boolean;
+  error: string | null;
+};
+
+/** Where an SSH Pane stands before it has a Session. */
+export type SshState =
+  | { phase: "connecting" | "authenticating" }
+  | { phase: "prompt"; id: number; prompt: SshPrompt }
+  /** `host` and `port` name the hop that answered: a Jump Host or the destination. */
+  | { phase: "unknown-host"; host: string; port: number; keyType: string; fingerprint: string }
+  | { phase: "changed-host"; host: string; port: number; keyType: string; fingerprint: string; knownFingerprint: string }
+  | { phase: "failed"; reason: string };
+
+const capital = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
+
+export function failureState(e: unknown): SshState {
+  const f = (typeof e === "object" && e && "kind" in e ? e : { kind: "other", reason: String(e) }) as Failure;
+  switch (f.kind) {
+    case "unknown-host":
+      return { phase: "unknown-host", host: f.host, port: f.port, keyType: f.keyType, fingerprint: f.fingerprint };
+    case "changed-host":
+      return { phase: "changed-host", host: f.host, port: f.port, keyType: f.keyType, fingerprint: f.fingerprint, knownFingerprint: f.knownFingerprint };
+    case "cancelled":
+      return { phase: "failed", reason: "Not connected." };
+    case "auth-failed":
+      return { phase: "failed", reason: `No login method worked. ${capital(f.detail.replaceAll("; ", ". "))}.` };
+    default:
+      return { phase: "failed", reason: capital(f.reason) };
+  }
+}
+
+export type Login = Profile["logins"][number];
+
+type SshCallbacks = {
+  onEvent: (e: SessionEvent) => void;
+  onAuthenticating: () => void;
+  onPrompt: (id: number, prompt: SshPrompt) => void;
+};
+
+/** Connect a Profile. Prompts arrive through `onPrompt`; answer each with `sshPromptAnswer`. */
+export async function sshOpen(profileId: string, cols: number, rows: number, cb: SshCallbacks): Promise<{ id: number; method: Login }> {
+  if (!inTauri) return demoSsh.open(profileId, cb);
+  const ch = new Channel<ArrayBuffer | { exit: number | null } | { status: string } | { prompt: { id: number; prompt: SshPrompt } }>();
+  ch.onmessage = (m) => {
+    if (m instanceof ArrayBuffer) cb.onEvent({ kind: "data", bytes: new Uint8Array(m) });
+    else if ("exit" in m) cb.onEvent({ kind: "exit", code: m.exit });
+    else if ("prompt" in m) cb.onPrompt(m.prompt.id, m.prompt.prompt);
+    else cb.onAuthenticating();
+  };
+  return invoke<{ id: number; method: Login }>("ssh_open", { profileId, cols, rows, onEvent: ch });
+}
+
+/** `null` cancels the login. */
+export const sshPromptAnswer = (id: number, answer: { values: string[]; save: boolean } | null) =>
+  inTauri ? invoke<void>("ssh_prompt_answer", { id, answer }) : demoSsh.answer(id, answer);
+
+/** Trust the key the server presented with `fingerprint`, the one the user was shown. */
+export const knownHostTrust = (host: string, port: number, fingerprint: string) =>
+  inTauri ? invoke<void>("known_host_trust", { host, port, fingerprint }) : demoSsh.trust(`${host}:${port}`);
+
+// shortcut: browser-preview SSH. The first contact with each hop asks for trust; hosts named
+// "staging*" have a changed key; "mfa*" hosts ask for a password and then a code (any 6
+// digits); others take "demo". Jump Hosts are walked like the backend does, outermost first.
+const demoSsh = (() => {
+  const trusted = new Set<string>();
+  const waiting = new Map<number, (a: { values: string[]; save: boolean } | null) => void>();
+  let next = 0;
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const ask = (cb: SshCallbacks, prompt: SshPrompt) =>
+    new Promise<string[]>((resolve, reject) => {
+      const id = ++next;
+      waiting.set(id, (a) => (a ? resolve(a.values) : reject({ kind: "cancelled" })));
+      cb.onPrompt(id, prompt);
+    });
+  const secret = (title: string, label: string, error: string | null) => ({ title, instructions: "", fields: [{ label, echo: false }], offerSave: true, error });
+  return {
+    async open(profileId: string, cb: SshCallbacks): Promise<{ id: number; method: Login }> {
+      const all = await demoProfiles.list();
+      const chain: Profile[] = [];
+      for (let id: string | null = profileId; id; id = chain[chain.length - 1]!.jump) {
+        const p = all.find((x) => x.id === id);
+        if (!p) throw { kind: "other", reason: "the Jump Host Profile no longer exists" };
+        chain.push(p);
+      }
+      let method: Login = "password";
+      // Outermost Jump Host first, as the backend does.
+      for (const [i, p] of chain.reverse().entries()) {
+        await wait(400);
+        const hostKey = { host: p.host, port: p.port, keyType: "ssh-ed25519" };
+        if (p.host.startsWith("staging")) throw { kind: "changed-host", ...hostKey, fingerprint: "SHA256:Xn2v0dQ8pH6Jk1y9aTqLr4mWcZb7sEuNfGhI3oPdK5A", knownFingerprint: "SHA256:qF7cM2hR9tVw1xYz4LbN8eKd6sJpA3uG0iOoTnBmC5E" };
+        if (!trusted.has(`${p.host}:${p.port}`)) throw { kind: "unknown-host", ...hostKey, fingerprint: "SHA256:jR4m9Qx2Lw7TzN1bVc8KdF5hYs3pGeA6uIoWnMtXq0E", key: "" };
+        cb.onAuthenticating();
+        method = await this.login(p, cb, i < chain.length - 1);
+      }
+      demoProfiles.remember(profileId);
+      return { id: await demo.open(cb.onEvent), method };
+    },
+    async login(p: Profile, cb: SshCallbacks, isJump: boolean): Promise<Login> {
+      const hop = `${p.user || "you"}@${p.host}`;
+      const fail = (detail: string) => ({ kind: "auth-failed", detail: isJump ? `Jump Host ${hop}: ${detail}` : detail });
+      if (p.host.startsWith("mfa")) {
+        await ask(cb, { hop, title: "Two-step login", instructions: "", fields: [{ label: "Password: ", echo: false }], offerSave: false, error: null });
+        const [code] = await ask(cb, { hop, title: "Two-step login", instructions: "Open your authenticator app.", fields: [{ label: "Verification code: ", echo: true }], offerSave: false, error: null });
+        if (!/^\d{6}$/.test(code ?? "")) throw fail("keyboard-interactive: refused");
+        return "keyboard-interactive";
+      }
+      let error: string | null = null;
+      for (let i = 0; i < 3; i++) {
+        const [pw] = await ask(cb, { hop, ...secret(`Password for ${hop}`, "Password", error) });
+        await wait(300);
+        if (pw === "demo") return p.logins[0] ?? "password";
+        error = "The server refused this password.";
+      }
+      throw fail("password: refused");
+    },
+    trust: async (addr: string) => void trusted.add(addr),
+    async answer(id: number, a: { values: string[]; save: boolean } | null) {
+      waiting.get(id)?.(a);
+      waiting.delete(id);
+    },
+  };
+})();
+
+export const profilesList = () => (inTauri ? invoke<Profile[]>("profiles_list") : demoProfiles.list());
+export const profileSave = (profile: Profile) => (inTauri ? invoke<void>("profile_save", { profile }) : demoProfiles.save(profile));
+export const recentProfiles = () => (inTauri ? invoke<string[]>("recent_profiles") : demoProfiles.recent());
+export const profileDelete = (id: string) => (inTauri ? invoke<void>("profile_delete", { id }) : demoProfiles.remove(id));
+
+// shortcut: browser-preview Profiles, in memory; `?profiles=500` seeds many for the filter check.
+const demoProfiles = (() => {
+  const count = Number(new URLSearchParams(globalThis.location?.search).get("profiles") ?? 0);
+  const mk = (i: number, name: string, folder: string, tags: string[], color: string | null = null): Profile => ({
+    id: `demo-${i}`, name, host: `${name}.example.net`, port: 22, user: "deploy", logins: ["password"], key: null, jump: null, folder, tags, color,
+  });
+  let all: Profile[] = count
+    ? Array.from({ length: count }, (_, i) => mk(i, `host-${i}`, `folder-${i % 40}`, [`t${i % 7}`]))
+    : [
+        mk(1, "prod-web-1", "Production", ["web"], "#e06c75"),
+        mk(2, "prod-db", "Production", ["db"], "#e06c75"),
+        mk(3, "staging", "Staging", ["web"], "#e5c07b"),
+        mk(4, "build-runner", "Staging", ["ci"]),
+        mk(5, "nas", "", ["home"], "#56b6c2"),
+        mk(6, "mfa-bastion", "Production", ["mfa"]),
+        { ...mk(7, "app-internal", "Production", ["web"]), jump: "demo-6" },
+      ];
+  const unlocked = async () => {
+    if (!(await demoVault.status()).unlocked) throw new Error("Unlock the Vault first");
+  };
+  let history: string[] = [];
+  return {
+    list: async () => (await unlocked(), structuredClone(all)),
+    save: async (p: Profile) => {
+      await unlocked();
+      all = all.some((x) => x.id === p.id) ? all.map((x) => (x.id === p.id ? p : x)) : [...all, p];
+    },
+    remove: async (id: string) => {
+      await unlocked();
+      all = all.filter((x) => x.id !== id).map((x) => (x.jump === id ? { ...x, jump: null } : x));
+    },
+    recent: async () => (await unlocked(), history.filter((h) => all.some((p) => p.id === h))),
+    remember: (id: string) => void (history = [id, ...history.filter((h) => h !== id)].slice(0, 50)),
+    forgetKey: (id: string) => void (all = all.map((x) => (x.key === id ? { ...x, key: null } : x))),
+  };
+})();
+
+/** A private key known to the Vault (keys.rs `KeyEntry`). `path` set means it is read from disk. */
+export type KeyEntry = { id: string; name: string; kind: string; public: string; fingerprint: string; encrypted: boolean; path: string | null };
+
+export const keysList = () => (inTauri ? invoke<KeyEntry[]>("keys_list") : demoKeys.list());
+export const keyImport = (name: string, text: string) => (inTauri ? invoke<KeyEntry>("key_import", { name, text }) : demoKeys.add(name, null));
+export const keyAddFile = (name: string, path: string) => (inTauri ? invoke<KeyEntry>("key_add_file", { name, path }) : demoKeys.add(name, path));
+export const keyGenerate = (name: string) => (inTauri ? invoke<KeyEntry>("key_generate", { name }) : demoKeys.add(name, null));
+export const keyDelete = (id: string) => (inTauri ? invoke<void>("key_delete", { id }) : demoKeys.remove(id));
+
+// shortcut: browser-preview keys, in memory, with made-up fingerprints; no key text is kept.
+const demoKeys = (() => {
+  let all: KeyEntry[] = [];
+  const b64 = (n: number) => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/=+$/, "");
+  return {
+    list: async () => structuredClone(all),
+    async add(name: string, path: string | null) {
+      const k: KeyEntry = { id: crypto.randomUUID(), name: name.trim(), kind: "ssh-ed25519", public: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${b64(32)} ${name.trim()}`, fingerprint: `SHA256:${b64(32)}`, encrypted: false, path };
+      all = [...all, k];
+      return k;
+    },
+    async remove(id: string) {
+      all = all.filter((k) => k.id !== id);
+      demoProfiles.forgetKey(id);
+    },
+  };
+})();
+
+// shortcut: browser-preview Vault, in memory only, with a fake Argon2 delay; never stores anything.
+const demoVault = (() => {
+  let password: string | null = null;
+  let unlocked = false;
+  const slow = <T,>(f: () => T) => new Promise<T>((res, rej) => setTimeout(() => { try { res(f()); } catch (e) { rej(e); } }, 450));
+  return {
+    status: () => Promise.resolve<VaultStatus>({ exists: password !== null, unlocked, keychain: false }),
+    create: (p: string) => slow(() => { if (p.length < 8) throw new Error("Use at least 8 characters"); password = p; unlocked = true; }),
+    unlock: (p: string) => slow(() => { if (p !== password) throw new Error("wrong password, or the Vault file is damaged"); unlocked = true; }),
+    lock: () => { unlocked = false; return Promise.resolve(); },
+    change: (c: string, n: string) => slow(() => { if (c !== password) throw new Error("wrong password, or the Vault file is damaged"); password = n; }),
+  };
+})();
 
 // shortcut: the demo backend only echoes; it exists for browser-based design review, not as a shell.
 const demo = (() => {

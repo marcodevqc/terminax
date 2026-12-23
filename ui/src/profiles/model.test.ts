@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+import { blank, buildTree, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, toggleLogin, validate, type Profile } from "./model";
+
+const form = (over: Partial<ReturnType<typeof blank>> = {}) => ({ ...blank(), host: "prod.example.com", ...over });
+
+const p = (id: string, name: string, folder = "", tags: string[] = []): Profile => ({
+  id, name, host: `${name}.example.com`, port: 22, user: "deploy", logins: ["password"], key: null, jump: null, folder, tags, color: null,
+});
+
+describe("Profile validation", () => {
+  it("accepts a host with the default port", () => {
+    expect(validate(form())).toEqual({});
+  });
+
+  it("requires a host without spaces or a leading dash", () => {
+    expect(validate(form({ host: "  " })).host).toBeDefined();
+    expect(validate(form({ host: "a b" })).host).toBeDefined();
+    expect(validate(form({ host: "-oProxyCommand=x" })).host).toBeDefined();
+  });
+
+  it("keeps the port within 1 to 65535", () => {
+    for (const port of ["0", "65536", "", "22a", "-1", "2.5"]) expect(validate(form({ port })).port, port).toBeDefined();
+    for (const port of ["1", "22", "65535"]) expect(validate(form({ port })).port, port).toBeUndefined();
+  });
+
+  it("rejects spaces in the user name and too many tags", () => {
+    expect(validate(form({ user: "a b" })).user).toBeDefined();
+    expect(validate(form({ tags: Array.from({ length: 33 }, (_, i) => `t${i}`).join(",") })).tags).toBeDefined();
+  });
+
+  it("names a Profile after its host when the name is empty, and trims", () => {
+    const out = fromForm(form({ host: " db1 ", port: " 2222 ", tags: "a, b,, a" }));
+    expect(out).toMatchObject({ name: "db1", host: "db1", port: 2222, tags: ["a", "b"] });
+  });
+});
+
+describe("folders", () => {
+  const all = [p("1", "web", "Work"), p("2", "db", "Work", ["sql"]), p("3", "nas", "Home"), p("4", "pi")];
+
+  it("groups by folder, sorted, with loose Profiles apart", () => {
+    const t = buildTree(all, "", null);
+    expect(t.folders.map((f) => [f.name, f.profiles.map((x) => x.name)])).toEqual([["Home", ["nas"]], ["Work", ["db", "web"]]]);
+    expect(t.loose.map((x) => x.name)).toEqual(["pi"]);
+  });
+
+  it("moving a Profile changes its folder and drops a folder left empty", () => {
+    const moved = all.map((x) => (x.id === "3" ? moveToFolder(x, " Work ") : x));
+    const t = buildTree(moved, "", null);
+    expect(t.folders.map((f) => f.name)).toEqual(["Work"]);
+    expect(t.folders[0]!.profiles.map((x) => x.name)).toEqual(["db", "nas", "web"]);
+    expect(buildTree([moveToFolder(all[0]!, "")], "", null).loose).toHaveLength(1);
+  });
+
+  it("filters by every word and by tag", () => {
+    expect(buildTree(all, "work db", null).folders[0]!.profiles.map((x) => x.id)).toEqual(["2"]);
+    expect(buildTree(all, "", "sql").folders[0]!.profiles.map((x) => x.id)).toEqual(["2"]);
+    expect(buildTree(all, "nothing", null)).toEqual({ folders: [], loose: [] });
+  });
+
+  it("filters 500 Profiles in 40 folders well under a frame", () => {
+    const many = Array.from({ length: 500 }, (_, i) => p(String(i), `host-${i}`, `folder-${i % 40}`, [`t${i % 7}`]));
+    const queries = ["h", "ho", "hos", "host", "host-", "host-4", "host-42"];
+    const pass = () => {
+      const t0 = performance.now();
+      for (const q of queries) buildTree(many, q, null);
+      return (performance.now() - t0) / queries.length;
+    };
+    pass(); // warm up: a cold JIT on a shared CI runner is not what users see
+    // Best of three, under half a frame per keystroke.
+    expect(Math.min(pass(), pass(), pass())).toBeLessThan(8);
+  });
+});
+
+describe("login methods", () => {
+  it("needs at least one, and a key for the key method", () => {
+    expect(validate(form({ logins: [] })).logins).toBeDefined();
+    expect(validate(form({ logins: ["key"], key: null })).key).toBeDefined();
+    expect(validate(form({ logins: ["key"], key: "k1" })).key).toBeUndefined();
+  });
+
+  it("lists chosen methods first, in order, then the rest", () => {
+    expect(loginRows(["agent", "password"]).map((r) => `${r.login}:${r.on}`)).toEqual(["agent:true", "password:true", "key:false", "keyboard-interactive:false"]);
+  });
+
+  it("toggles to the end and moves within bounds", () => {
+    expect(toggleLogin(["password"], "agent")).toEqual(["password", "agent"]);
+    expect(toggleLogin(["password", "agent"], "password")).toEqual(["agent"]);
+    expect(moveLogin(["password", "agent"], "agent", -1)).toEqual(["agent", "password"]);
+    expect(moveLogin(["password", "agent"], "password", -1)).toEqual(["password", "agent"]);
+    expect(moveLogin(["password", "agent"], "key", 1)).toEqual(["password", "agent"]);
+  });
+});
+
+describe("Jump Host choices", () => {
+  it("leaves out the Profile itself and any whose chain comes back to it", () => {
+    const all = [
+      { ...p("a", "a"), jump: null },
+      { ...p("b", "b"), jump: "a" },
+      { ...p("c", "c"), jump: "b" },
+      { ...p("d", "d"), jump: null },
+      { ...p("e", "e"), jump: "e" },
+    ];
+    expect(jumpCandidates(all, "a").map((x) => x.id)).toEqual(["d", "e"]);
+    expect(jumpCandidates(all, "c").map((x) => x.id)).toEqual(["a", "b", "d", "e"]);
+  });
+});

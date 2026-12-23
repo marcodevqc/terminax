@@ -7,7 +7,7 @@ export type Shortcut = { keys: string; label: string; run: () => void; match: (e
 const ctrlShift = (key: string) => (e: KeyboardEvent) => e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === key;
 const alt = (key: string) => (e: KeyboardEvent) => e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.key === key;
 
-const activePane = () => {
+export const activePane = () => {
   const s = useStore.getState();
   const t = s.tabs.find((t) => t.id === s.activeTab);
   return t?.kind === "terminal" ? getHost(t.activePane) : undefined;
@@ -15,6 +15,8 @@ const activePane = () => {
 
 // Ctrl+C, Ctrl+D and every plain Ctrl or Alt+letter combination always reach the shell.
 export const SHORTCUTS: Shortcut[] = [
+  // Not plain Ctrl+K (the ticket's first idea): readline uses it to delete to the end of the line.
+  { keys: "Ctrl+Shift+P", label: "Command palette", match: ctrlShift("p"), run: () => useStore.getState().setPalette() },
   { keys: "Ctrl+Shift+T", label: "New tab", match: ctrlShift("t"), run: () => useStore.getState().newTab() },
   { keys: "Ctrl+Shift+W", label: "Close pane", match: ctrlShift("w"), run: () => useStore.getState().closePane() },
   { keys: "Ctrl+Shift+D", label: "Split right", match: ctrlShift("d"), run: () => useStore.getState().splitPane("row") },
@@ -28,6 +30,9 @@ export const SHORTCUTS: Shortcut[] = [
   { keys: "Ctrl+Shift+↑", label: "Previous command", match: (e) => e.ctrlKey && e.shiftKey && e.key === "ArrowUp", run: () => activePane()?.jumpPrompt(-1) },
   { keys: "Ctrl+Shift+↓", label: "Next command", match: (e) => e.ctrlKey && e.shiftKey && e.key === "ArrowDown", run: () => activePane()?.jumpPrompt(1) },
   { keys: "Ctrl+Shift+O", label: "Copy last command output", match: ctrlShift("o"), run: () => activePane()?.copyLastOutput() },
+  // Not plain Ctrl+B: that is the tmux prefix, and plain Ctrl+letters belong to the shell.
+  { keys: "Ctrl+Shift+B", label: "Show or hide Profiles", match: ctrlShift("b"), run: () => useStore.getState().toggleSidebar() },
+  { keys: "Ctrl+Shift+L", label: "Lock the Vault", match: ctrlShift("l"), run: () => void useStore.getState().lockVault() },
   { keys: "Ctrl+,", label: "Settings", match: (e) => e.ctrlKey && !e.shiftKey && e.key === ",", run: () => useStore.getState().openSettings() },
   { keys: "Ctrl+Tab", label: "Next tab", match: (e) => e.ctrlKey && !e.shiftKey && e.key === "Tab", run: () => cycleTab(1) },
   { keys: "Ctrl+Shift+Tab", label: "Previous tab", match: (e) => e.ctrlKey && e.shiftKey && e.key === "Tab", run: () => cycleTab(-1) },

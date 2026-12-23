@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Copy, Minus, Plus, Settings2, Square, X } from "lucide-react";
+import { Copy, LockKeyhole, PanelLeft, LockKeyholeOpen, Minus, Plus, Settings2, Square, X } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { inTauri } from "@/lib/ipc";
 import { useStore, type Tab } from "@/store";
@@ -12,7 +12,10 @@ const iconBtn =
 function useTabTitle(tab: Tab): string {
   return useStore((s) => {
     if (tab.kind === "settings") return "Settings";
+    if (tab.kind === "vault") return "Vault";
     if (tab.title) return tab.title;
+    const profile = s.paneProfiles[tab.activePane];
+    if (profile) return profile.name;
     const info = s.panes[tab.activePane];
     if (info?.title) return info.title;
     if (info?.cwd) return info.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "/";
@@ -28,6 +31,7 @@ function TabButton({ tab, index, active }: { tab: Tab; index: number; active: bo
   const { activateTab, closeTab, renameTab, moveTab } = useStore.getState();
   const panes = tab.kind === "terminal" ? paneIds(tab.layout).length : 0;
   const activity = tab.kind === "terminal" && tab.activity;
+  const color = useStore((s) => (tab.kind === "terminal" ? s.paneProfiles[tab.activePane]?.color : null));
 
   useEffect(() => {
     if (editing) input.current?.select();
@@ -90,6 +94,7 @@ function TabButton({ tab, index, active }: { tab: Tab; index: number; active: bo
           onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}
           className="flex h-full min-w-0 items-center gap-[var(--space-xs)] outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-focus)]"
         >
+          {color && <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: color }} />}
           <span className="truncate">{title}</span>
           {panes > 1 && <span className="tabular-nums text-muted-foreground">{panes}</span>}
           {activity && (
@@ -139,7 +144,10 @@ function WindowControls() {
 export function TitleBar() {
   const tabs = useStore((s) => s.tabs);
   const activeTab = useStore((s) => s.activeTab);
-  const { newTab, openSettings, activateTab } = useStore.getState();
+  const { newTab, openSettings, openVault, activateTab } = useStore.getState();
+  const vault = useStore((s) => s.vault);
+  const sidebar = useStore((s) => s.sidebar);
+  const vaultLabel = !vault?.exists ? "Create your Vault" : vault.unlocked ? "Vault unlocked" : "Vault locked";
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -153,7 +161,17 @@ export function TitleBar() {
 
   return (
     <header data-tauri-drag-region className="flex h-[var(--h-titlebar)] min-w-0 items-stretch border-b border-border bg-card">
-      <span data-tauri-drag-region className="flex items-center px-[var(--space-md)] font-semibold text-foreground">
+      <div className="flex items-center pl-[var(--space-2xs)]">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button type="button" aria-label="Profiles" aria-pressed={sidebar} className={iconBtn} onClick={() => useStore.getState().toggleSidebar()}>
+              <PanelLeft className="size-4" aria-hidden />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>Profiles, Ctrl+Shift+B</TooltipContent>
+        </Tooltip>
+      </div>
+      <span data-tauri-drag-region className="flex items-center pr-[var(--space-md)] pl-[var(--space-xs)] font-semibold text-foreground">
         terminax
       </span>
       <div role="tablist" aria-label="Tabs" onKeyDown={onKeyDown} className="flex min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]">
@@ -164,7 +182,7 @@ export function TitleBar() {
       <div className="flex items-center px-[var(--space-2xs)]">
         <Tooltip>
           <TooltipTrigger asChild>
-            <button type="button" aria-label="New tab" className={iconBtn} onClick={newTab}>
+            <button type="button" aria-label="New tab" className={iconBtn} onClick={() => newTab()}>
               <Plus className="size-4" aria-hidden />
             </button>
           </TooltipTrigger>
@@ -172,7 +190,15 @@ export function TitleBar() {
         </Tooltip>
       </div>
       <div data-tauri-drag-region className="min-w-[var(--space-xl)] flex-1" />
-      <div className="flex items-center px-[var(--space-2xs)]">
+      <div className="flex items-center gap-[var(--space-3xs)] px-[var(--space-2xs)]">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button type="button" aria-label={vaultLabel} className={iconBtn} onClick={openVault}>
+              {vault?.unlocked ? <LockKeyholeOpen className="size-4 text-[var(--color-accent)]" aria-hidden /> : <LockKeyhole className="size-4" aria-hidden />}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>{vault?.unlocked ? "Vault unlocked. Ctrl+Shift+L locks it" : vaultLabel}</TooltipContent>
+        </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
             <button type="button" aria-label="Settings" className={iconBtn} onClick={openSettings}>

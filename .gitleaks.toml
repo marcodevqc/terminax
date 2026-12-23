@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test-only SSH keys used by the in-process server tests"
+paths = ['''crates/terminax-core/src/ssh/testkeys/''']

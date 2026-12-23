@@ -2,7 +2,7 @@
 
 **Blocked by:** M2-03
 
-Ctrl+K opens one fuzzy list of Profiles and app actions (every entry of the shortcut table, plus New local shell, Lock Vault, switch theme, open Settings).
+Ctrl+Shift+P (plain Ctrl+K is readline's kill-line and stays with the shell) opens one fuzzy list of Profiles and app actions (every entry of the shortcut table, plus New local shell, Lock Vault, switch theme, open Settings).
 - Recent Profiles first; matched characters highlighted; each action shows its shortcut.
 - Built on the shadcn `command` component (cmdk).
 

@@ -32,7 +32,7 @@ One free, GPLv3 desktop app for Linux and Windows that does local shell, SSH, SF
 
 **Workspace**
 - Tabs, Panes split horizontally and vertically, drag to resize.
-- A Profile sidebar with folders and tags; Ctrl+K command palette.
+- A Profile sidebar with folders and tags; command palette (Ctrl+Shift+P: plain Ctrl+K is readline's kill-line).
 - Broadcast Input across chosen Panes.
 - Workspace restore on restart (on by default; never restores Burner Sessions).
 

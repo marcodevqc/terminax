@@ -64,6 +64,16 @@ jobs:
         working-directory: ui
         run: pnpm tauri build --debug --no-bundle
 
+  ssh-interop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: SSH interop suite (OpenSSH in containers)
+        run: scripts/conformance/ssh-interop.sh
+
   licenses:
     runs-on: ubuntu-24.04
     steps:

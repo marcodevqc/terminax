@@ -11,3 +11,14 @@ serde_json.workspace = true
 thiserror.workspace = true
 toml = "1"
 plist = "1"
+getrandom = "0.4.4"
+argon2 = { version = "0.6", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+zeroize = "1.9"
+russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+
+[dev-dependencies]
+futures = "0.3"
+ring = "0.17"
+tokio = { version = "1", features = ["io-util"] }

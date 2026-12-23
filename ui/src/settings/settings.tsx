@@ -1,5 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { inTauri, vaultChangePassword, vaultSetKeychain } from "@/lib/ipc";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
@@ -238,6 +240,104 @@ function Shell() {
   );
 }
 
+const AUTO_LOCK: [string, string][] = [
+  ["0", "Never"],
+  ["5", "5 min"],
+  ["15", "15 min"],
+  ["30", "30 min"],
+  ["60", "1 hour"],
+];
+
+function ChangePassword() {
+  const id = useId();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [again, setAgain] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if ([...next].length < 8) return setNote({ ok: false, text: "Use at least 8 characters." });
+    if (next !== again) return setNote({ ok: false, text: "The new passwords differ." });
+    setBusy(true);
+    setNote(null);
+    try {
+      await vaultChangePassword(current, next);
+      setCurrent(""), setNext(""), setAgain("");
+      setNote({ ok: true, text: "Password changed. The Vault was re-encrypted with a new key." });
+      await useStore.getState().refreshVault();
+    } catch (err) {
+      setNote({ ok: false, text: String(err instanceof Error ? err.message : err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const field = (label: string, v: string, set: (s: string) => void, ac: string, n: number) => (
+    <div className="grid gap-[var(--space-3xs)]">
+      <label htmlFor={`${id}-${n}`} className="text-foreground">
+        {label}
+      </label>
+      <Input id={`${id}-${n}`} type="password" value={v} autoComplete={ac} onChange={(e) => (set(e.target.value), setNote(null))} className="font-mono" />
+    </div>
+  );
+  return (
+    <form onSubmit={submit} aria-busy={busy} className="grid gap-[var(--space-sm)] py-[var(--space-sm)] sm:grid-cols-3">
+      {field("Current password", current, setCurrent, "current-password", 1)}
+      {field("New password", next, setNext, "new-password", 2)}
+      {field("New password again", again, setAgain, "new-password", 3)}
+      <div className="flex flex-wrap items-center gap-[var(--space-sm)] sm:col-span-3">
+        <Button type="submit" variant="outline" disabled={busy || !current || !next}>
+          {busy ? "Changing…" : "Change password"}
+        </Button>
+        {note && (
+          <p role={note.ok ? "status" : "alert"} className={note.ok ? "text-[var(--color-ink-2)]" : "text-[var(--color-error)]"}>
+            {note.text}
+          </p>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function VaultSettings() {
+  const id = useId();
+  const minutes = useStore((s) => s.config.vault.auto_lock_minutes);
+  const vault = useStore((s) => s.vault);
+  const [keychainError, setKeychainError] = useState<string | null>(null);
+  const toggleKeychain = async (on: boolean) => {
+    setKeychainError(null);
+    try {
+      await vaultSetKeychain(on);
+    } catch (err) {
+      setKeychainError(String(err instanceof Error ? err.message : err));
+    }
+    await useStore.getState().refreshVault();
+  };
+  return (
+    <Section id="s-vault" title="Vault" intro="The encrypted file that holds Profiles, Known Hosts and saved passwords.">
+      {!vault?.unlocked ? (
+        <div className="flex flex-wrap items-center gap-[var(--space-sm)] border-b border-border py-[var(--space-sm)]">
+          <p className="text-muted-foreground">{vault?.exists ? "Unlock the Vault to change these." : "No Vault yet."}</p>
+          <Button variant="outline" size="sm" onClick={() => useStore.getState().openVault()}>
+            {vault?.exists ? "Unlock" : "Create Vault"}
+          </Button>
+        </div>
+      ) : null}
+      <Row label="Lock when idle" hint="Also locks when the computer sleeps.">
+        <Choice label="Lock when idle" value={String(minutes)} options={AUTO_LOCK} onChange={(v) => set((c) => void (c.vault.auto_lock_minutes = Number(v)))} />
+      </Row>
+      <Row
+        label="Unlock with the system keychain"
+        hint={keychainError ?? "Stores the Vault key in your login keychain, so Terminax opens unlocked. Anyone logged in as you can then open it."}
+        htmlFor={`${id}-kc`}
+      >
+        <Switch id={`${id}-kc`} disabled={!inTauri || !vault?.unlocked} checked={!!vault?.keychain} onCheckedChange={(v) => void toggleKeychain(v)} />
+      </Row>
+      {vault?.unlocked && <ChangePassword />}
+    </Section>
+  );
+}
+
 function Keyboard() {
   return (
     <Section id="s-keys" title="Keyboard" intro="Ctrl+C, Ctrl+D and other plain control keys always go to the shell.">
@@ -281,6 +381,7 @@ export function Settings() {
         <Appearance />
         <Terminal />
         <Shell />
+        <VaultSettings />
         <Keyboard />
       </div>
     </div>

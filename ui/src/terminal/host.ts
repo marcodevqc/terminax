@@ -10,7 +10,8 @@ import { SearchAddon } from "@xterm/addon-search";
 import { ImageAddon } from "@xterm/addon-image";
 import { LigaturesAddon } from "@xterm/addon-ligatures";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, inTauri } from "@/lib/ipc";
+import type { Profile } from "@/profiles/model";
+import { failureState, inTauri, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, sshPromptAnswer, type Login, type SessionEvent, type SshState } from "@/lib/ipc";
 import { readClipboard, writeClipboard } from "@/lib/clipboard";
 import type { Config, Theme } from "@/theme/types";
 import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
@@ -25,6 +26,10 @@ export type PaneInfo = {
   exited: boolean;
   exitCode: number | null;
   latencyMs: number | null;
+  /** Set while an SSH Pane is not (yet) connected; null once it is. */
+  ssh: SshState | null;
+  /** The login method that connected this SSH Pane. */
+  login: Login | null;
 };
 
 export type HostEvents = {
@@ -32,6 +37,10 @@ export type HostEvents = {
   activity: () => void;
   bell: () => void;
   pasteRequest: (text: string) => void; // multi-line paste waiting for confirmation
+  /** Whether this Pane is the one the user is working in; focus is never taken otherwise. */
+  isActive: () => boolean;
+  /** An SSH Session just logged in. */
+  connected: () => void;
 };
 
 export const FONT_STACKS: Record<string, string> = {
@@ -82,6 +91,8 @@ export class TermHost {
   private outputStart: IMarker | null = null;
   private lastOutput: { start: IMarker; end: IMarker } | null = null;
   events: HostEvents;
+  /** Set for a Pane opened from a Profile; otherwise the local shell runs. */
+  profile: Profile | null = null;
 
   constructor(config: Config, theme: Theme, rule: string, events: HostEvents) {
     this.config = config;
@@ -309,20 +320,80 @@ export class TermHost {
   }
 
   async start() {
+    if (this.profile) return this.connectSsh();
     const { cols, rows } = this.term;
-    this.sessionId = await sessionOpen(this.config.shell, cols, rows, (e) => {
-      if (e.kind === "data") {
-        this.events.activity();
-        const n = e.bytes.length;
-        // Ack only once xterm has parsed the bytes: that is what keeps the UI responsive.
-        this.term.write(e.bytes, () => this.ack(n));
-      } else {
-        this.events.info({ exited: true, exitCode: e.code });
-        this.term.write(`\r\n\x1b[2mSession ended${e.code !== null ? ` with code ${e.code}` : ""}.\x1b[0m\r\n`);
-        this.sessionId = null;
-      }
-    });
+    this.adopt(await sessionOpen(this.config.shell, cols, rows, (e) => this.onEvent(e)));
     this.lastSize = { cols, rows };
+  }
+
+  private disposed = false;
+  private connecting = false;
+
+  /** Keep a newly opened Session, unless the Pane was closed while it was opening. */
+  private adopt(id: number): boolean {
+    if (this.disposed) {
+      void sessionClose(id);
+      return false;
+    }
+    this.sessionId = id;
+    return true;
+  }
+
+  /** The prompt shown in this Pane, if any; cancelled if the Pane closes. */
+  private promptId: number | null = null;
+
+  /** (Re)connect an SSH Pane. Questions (passwords, passphrases, codes) arrive as prompts. */
+  async connectSsh() {
+    const p = this.profile;
+    if (!p || this.sessionId !== null || this.connecting || this.disposed) return;
+    this.connecting = true;
+    this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null });
+    const { cols, rows } = this.term;
+    try {
+      const { id, method } = await sshOpen(p.id, cols, rows, {
+        onEvent: (e) => this.onEvent(e),
+        onAuthenticating: () => this.events.info({ ssh: { phase: "authenticating" } }),
+        onPrompt: (id, prompt) => {
+          if (this.disposed) return void sshPromptAnswer(id, null);
+          this.promptId = id;
+          this.events.info({ ssh: { phase: "prompt", id, prompt } });
+        },
+      });
+      if (!this.adopt(id)) return;
+      this.lastSize = { cols, rows };
+      this.events.info({ ssh: null, login: method });
+      this.events.connected();
+      if (this.events.isActive()) this.focus();
+    } catch (e) {
+      if (!this.disposed) this.events.info({ ssh: failureState(e) });
+    } finally {
+      this.connecting = false;
+      this.promptId = null;
+    }
+  }
+
+  /** Answer the prompt shown in this Pane; `null` cancels the login. */
+  answerPrompt(id: number, answer: { values: string[]; save: boolean } | null) {
+    if (id !== this.promptId) return;
+    this.promptId = null;
+    if (answer) this.events.info({ ssh: { phase: "authenticating" } });
+    void sshPromptAnswer(id, answer);
+  }
+
+  private onEvent(e: SessionEvent) {
+    if (e.kind === "data") {
+      this.events.activity();
+      const n = e.bytes.length;
+      // Ack only once xterm has parsed the bytes: that is what keeps the UI responsive.
+      this.term.write(e.bytes, () => this.ack(n));
+    } else {
+      this.events.info({ exited: true, exitCode: e.code });
+      const what = this.profile && e.code === null ? "Disconnected" : "Session ended";
+      this.term.write(`\r\n\x1b[2m${what}${e.code !== null ? ` with code ${e.code}` : ""}.\x1b[0m\r\n`);
+      // The backend still holds the ended Session (and for SSH, its connection): release it.
+      if (this.sessionId !== null) void sessionClose(this.sessionId);
+      this.sessionId = null;
+    }
   }
 
   private ack(n: number) {
@@ -371,6 +442,8 @@ export class TermHost {
   }
 
   dispose() {
+    this.disposed = true;
+    if (this.promptId !== null) void sshPromptAnswer(this.promptId, null);
     cancelAnimationFrame(this.resizeFrame);
     if (this.ackTimer !== null) clearTimeout(this.ackTimer);
     if (this.sessionId !== null) void sessionClose(this.sessionId);
