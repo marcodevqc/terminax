@@ -41,6 +41,10 @@ _Avoid_: SFTP browser, explorer
 A mode in which keystrokes typed in one **Pane** are sent to several chosen **Panes** at once.
 _Avoid_: MultiExec, sync input
 
+**Server Stats**:
+Live CPU, memory, load, disk and network figures of the host an SSH **Pane** is connected to, read over that **Session** and kept only in memory.
+_Avoid_: Monitoring, remote monitor, telemetry (telemetry is data about the user sent elsewhere; Terminax has none)
+
 **Transfer Queue**:
 The ordered list of uploads and downloads waiting, running or finished, across all **Sessions**.
 

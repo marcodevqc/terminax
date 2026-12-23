@@ -19,7 +19,8 @@ One free, GPLv3 desktop app for Linux and Windows that does local shell, SSH, SF
 5. As someone on a hostile network, I open a Burner Session that leaves nothing on disk.
 6. As a fleet operator, I split a Tab into four Panes and use Broadcast Input to type one command into all of them.
 7. As a user moving files, I drag files into the File Panel and watch progress, pause and retry in the Transfer Queue.
-8. As a user who cares about looks, I pick from hand-tuned themes or import my iTerm2 or Windows Terminal scheme, and the whole window recolors to match.
+8. As someone looking after a server, I see its CPU, memory, disk and network traffic at a glance under my SSH Pane, without installing anything on it.
+9. As a user who cares about looks, I pick from hand-tuned themes or import my iTerm2 or Windows Terminal scheme, and the whole window recolors to match.
 
 ## Scope (v1)
 
@@ -34,6 +35,7 @@ One free, GPLv3 desktop app for Linux and Windows that does local shell, SSH, SF
 - Tabs, Panes split horizontally and vertically, drag to resize.
 - A Profile sidebar with folders and tags; command palette (Ctrl+Shift+P: plain Ctrl+K is readline's kill-line).
 - Broadcast Input across chosen Panes.
+- Server Stats under each SSH Pane: CPU, memory, load, disk use and network traffic of a Linux host, read over the same connection (on by default, can be turned off globally and per Profile).
 - Workspace restore on restart (on by default; never restores Burner Sessions).
 
 **Terminal**
@@ -95,8 +97,8 @@ ui/                    React, Tailwind v4, shadcn/ui, Motion, xterm.js
 | M1 | Local shell, the terminal, design system, themes, Tabs and Panes, settings | Release checks pass for the local shell |
 | M2 | SSH, Vault and unlock screen, Known Hosts, Profiles sidebar, command palette | Can SSH into real hosts with password, key and agent logins |
 | M3 | File Panel, SFTP, Transfer Queue | Move 10 GB with resume, the panel follows `cd` |
-| M4 | FTP/FTPS, Telnet, the three importers | Import real PuTTY and MobaXterm exports |
+| M4 | FTP/FTPS, Telnet, the three importers, Server Stats | Import real PuTTY and MobaXterm exports |
 | M5 | Proxy Routes (SOCKS5 and Tor), port forwarding, Broadcast Input, Burner Sessions, workspace restore | A Tor Profile connects; Burner leaves no files (checked by diffing the disk) |
 | M6 | Packaging, signing, updater, docs site | Signed installers on GitHub Releases |
 
-M1, M2 and M3 are ticketed in `docs/tickets/`. Later milestones get ticketed when the one before lands.
+M1 to M4 are ticketed in `docs/tickets/`. Later milestones get ticketed when the one before lands.
