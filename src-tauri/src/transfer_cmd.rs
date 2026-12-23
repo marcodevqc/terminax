@@ -29,6 +29,12 @@ pub struct Transfers {
     sink: Sink,
 }
 
+impl Transfers {
+    pub fn cancel_profile(&self, id: &str) {
+        self.queue.cancel_profile(id);
+    }
+}
+
 impl Default for Transfers {
     fn default() -> Self {
         let pending = Arc::new(Mutex::new(Pending::default()));

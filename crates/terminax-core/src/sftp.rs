@@ -205,12 +205,12 @@ pub trait FileSession: Send + Sync + 'static {
     fn stat(&self, path: &[u8], follow: bool) -> impl Future<Output = FsResult<Entry>> + Send;
     fn realpath(&self, path: &[u8]) -> impl Future<Output = FsResult<Vec<u8>>> + Send;
     fn open_read(&self, path: &[u8]) -> impl Future<Output = FsResult<Self::File>> + Send;
-    /// Creates a missing file with the server's default permissions (its umask applies);
-    /// `truncate` empties an existing one.
+    /// `fresh` creates a new file with the server's default permissions (its umask applies)
+    /// and fails if anything, even a link, has the name; otherwise the file must exist.
     fn open_write(
         &self,
         path: &[u8],
-        truncate: bool,
+        fresh: bool,
     ) -> impl Future<Output = FsResult<Self::File>> + Send;
     /// Up to `len` bytes at `offset`; empty at the end of the file.
     fn read(
@@ -573,10 +573,10 @@ impl FileSession for SftpSession {
         })
     }
 
-    async fn open_write(&self, path: &[u8], truncate: bool) -> FsResult<SftpFile> {
-        let mut flags = OpenFlags::WRITE | OpenFlags::CREATE;
-        if truncate {
-            flags |= OpenFlags::TRUNCATE;
+    async fn open_write(&self, path: &[u8], fresh: bool) -> FsResult<SftpFile> {
+        let mut flags = OpenFlags::WRITE;
+        if fresh {
+            flags |= OpenFlags::CREATE | OpenFlags::EXCLUDE;
         }
         let h = self
             .raw

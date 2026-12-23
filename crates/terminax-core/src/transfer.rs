@@ -607,6 +607,18 @@ impl<F: FileSession> Queue<F> {
     }
 
     /// The user's answer to a conflict; `all` applies it to the rest of this Transfer.
+    /// Cancel every unfinished Transfer of a Profile, so none goes on to another server.
+    pub fn cancel_profile(&self, profile: &str) {
+        let ids = self.with(|s| {
+            s.slots
+                .iter()
+                .filter(|x| x.t.profile.as_deref() == Some(profile))
+                .map(|x| x.t.id)
+                .collect::<Vec<_>>()
+        });
+        ids.into_iter().for_each(|id| self.cancel(id));
+    }
+
     pub fn answer(&self, id: u64, r: Resolve, all: bool) {
         let tx = self.with(|s| {
             let slot = s.slots.iter_mut().find(|x| x.t.id == id)?;
@@ -876,6 +888,8 @@ impl<F: FileSession> Queue<F> {
                     Direction::Upload => fs
                         .stat(&remote_part(&item.remote), false)
                         .await
+                        .ok()
+                        .filter(|e| e.kind == Kind::File)
                         .map_or(0, |e| e.size),
                 };
                 offset = item.done.min(part);
@@ -1049,7 +1063,8 @@ impl<F: FileSession> Queue<F> {
             .map_err(le)?;
         let part = remote_part(&item.remote);
         if offset == 0 {
-            // Start from a new file, not through whatever had the part's name.
+            // Start from a new file, not through whatever had the part's name; the exclusive
+            // create below fails if a name reappears in between.
             match fs.remove_file(&part).await {
                 Err(e) if e.reason != Reason::NotFound => return Err(e.into()),
                 _ => {}

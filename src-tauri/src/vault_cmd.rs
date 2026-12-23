@@ -356,12 +356,22 @@ pub fn profiles_list(state: State<'_, VaultState>) -> CmdResult<Vec<Profile>> {
 
 /// Insert or replace by id.
 #[tauri::command]
-pub fn profile_save(state: State<'_, VaultState>, profile: Profile) -> CmdResult<()> {
-    save_profile(&state, profile)
+pub fn profile_save(
+    state: State<'_, VaultState>,
+    transfers: State<'_, crate::transfer_cmd::Transfers>,
+    profile: Profile,
+) -> CmdResult<()> {
+    let id = profile.id.clone();
+    if save_profile(&state, profile)? {
+        transfers.cancel_profile(&id);
+    }
+    Ok(())
 }
 
-fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<()> {
+/// True when an existing Profile now points at another server.
+fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<bool> {
     profile.validate().map_err(|e| e.to_string())?;
+    let mut moved = false;
     edit_vault(state, |e| {
         if let Some(k) = &profile.key
             && !e.keys.iter().any(|x| &x.id == k)
@@ -372,6 +382,7 @@ fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<()> {
             Some(p) => {
                 // A saved password belongs to one destination: never send it to a new one.
                 if (&p.host, p.port, &p.user) != (&profile.host, profile.port, &profile.user) {
+                    moved = true;
                     e.secrets.remove(&password_key(&profile.id));
                     // Nor resume a kept Transfer against another server.
                     e.transfers
@@ -393,12 +404,18 @@ fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<()> {
             })?;
         }
         Ok(())
-    })
+    })?;
+    Ok(moved)
 }
 
 /// Profiles that used it as their Jump Host connect directly afterwards.
 #[tauri::command]
-pub fn profile_delete(state: State<'_, VaultState>, id: String) -> CmdResult<()> {
+pub fn profile_delete(
+    state: State<'_, VaultState>,
+    transfers: State<'_, crate::transfer_cmd::Transfers>,
+    id: String,
+) -> CmdResult<()> {
+    transfers.cancel_profile(&id);
     edit_vault(&state, |e| {
         e.profiles.retain(|p| p.id != id);
         for p in e

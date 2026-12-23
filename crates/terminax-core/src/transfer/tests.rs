@@ -59,9 +59,9 @@ impl FileSession for Flaky {
         self.up()?;
         self.s.open_read(path).await
     }
-    async fn open_write(&self, path: &[u8], truncate: bool) -> FsResult<SftpFile> {
+    async fn open_write(&self, path: &[u8], fresh: bool) -> FsResult<SftpFile> {
         self.up()?;
-        self.s.open_write(path, truncate).await
+        self.s.open_write(path, fresh).await
     }
     async fn read(&self, f: &SftpFile, offset: u64, len: u32) -> FsResult<Vec<u8>> {
         self.up()?;
