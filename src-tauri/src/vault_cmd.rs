@@ -380,8 +380,11 @@ fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<bool> {
         }
         match e.profiles.iter_mut().find(|p| p.id == profile.id) {
             Some(p) => {
-                // A saved password belongs to one destination: never send it to a new one.
-                if (&p.host, p.port, &p.user) != (&profile.host, profile.port, &profile.user) {
+                // A saved password belongs to one destination and one protocol: never send it
+                // to a new one, nor in the clear where it was encrypted (FTPS to FTP).
+                if (p.protocol, &p.host, p.port, &p.user)
+                    != (profile.protocol, &profile.host, profile.port, &profile.user)
+                {
                     moved = true;
                     e.secrets.remove(&password_key(&profile.id));
                     // Nor resume a kept Transfer against another server.
@@ -688,6 +691,34 @@ mod tests {
             "logins": ["password"], "jump": jump,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_saved_password_never_follows_a_profile_to_another_protocol() {
+        let s = unlocked("proto");
+        let mut p = profile("a", None);
+        p.protocol = terminax_core::profile::Protocol::FtpsExplicit;
+        p.port = 21;
+        for next in [
+            terminax_core::profile::Protocol::Ftp,
+            terminax_core::profile::Protocol::Ssh,
+        ] {
+            save_profile(&s, p.clone()).unwrap();
+            edit_vault(&s, |e| {
+                e.secrets.set(password_key("a"), "pw");
+                Ok(())
+            })
+            .unwrap();
+            let moved = Profile {
+                protocol: next,
+                ..p.clone()
+            };
+            assert!(
+                save_profile(&s, moved).unwrap(),
+                "{next:?} counts as a move"
+            );
+            assert!(!secrets(&s).contains_key(&password_key("a")), "{next:?}");
+        }
     }
 
     #[test]

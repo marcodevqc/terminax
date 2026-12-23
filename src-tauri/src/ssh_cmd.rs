@@ -297,7 +297,11 @@ pub async fn ssh_open(
             // Only if the Profile still points where this password was just accepted.
             Save::Password(pw) => save_secret(&vault, password_key(&p.id), &pw, |e| {
                 e.profiles.iter().any(|q| {
-                    q.id == p.id && q.host == p.host && q.port == p.port && q.user == p.user
+                    q.id == p.id
+                        && q.protocol == p.protocol
+                        && q.host == p.host
+                        && q.port == p.port
+                        && q.user == p.user
                 })
             }),
             Save::Passphrase { key_id, value } => {
