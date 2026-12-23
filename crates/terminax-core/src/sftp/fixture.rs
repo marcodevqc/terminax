@@ -63,15 +63,17 @@ impl Fs {
     }
 
     fn real(&self, path: &[u8]) -> PathBuf {
+        // Every file under `hostile` is the payload, whatever its (made-up) name.
+        let path = if path.starts_with(b"/hostile/") {
+            b"/hostile/payload"
+        } else {
+            path
+        };
         let mut p = self.root.clone();
         for c in Self::virt(path) {
             p.push(OsStr::from_bytes(&c));
         }
         p
-    }
-
-    fn hostile(path: &[u8]) -> bool {
-        path.starts_with(b"/hostile/")
     }
 
     fn handle(&mut self, open: Open) -> String {
@@ -173,11 +175,7 @@ impl Handler for Fs {
         pflags: OpenFlags,
         attrs: FileAttributes,
     ) -> Result<Handle, StatusCode> {
-        let real = if Self::hostile(&filename) {
-            self.real(b"/hostile/payload")
-        } else {
-            self.real(&filename)
-        };
+        let real = self.real(&filename);
         let mut o = OpenOptions::new();
         o.read(pflags.contains(OpenFlags::READ))
             .write(pflags.contains(OpenFlags::WRITE))
