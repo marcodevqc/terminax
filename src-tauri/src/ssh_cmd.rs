@@ -164,6 +164,9 @@ pub async fn ssh_open(
             .as_ref()
             .ok_or_else(|| other("Unlock the Vault to connect"))?;
         let chain = profile::chain(&v.store.profiles, &profile_id).map_err(|e| other(reason(e)))?;
+        if chain[0].protocol != profile::Protocol::Ssh {
+            return Err(other("This Profile does not use SSH"));
+        }
         let secret = |name: String| {
             v.store
                 .secrets
@@ -184,7 +187,7 @@ pub async fn ssh_open(
                         .store
                         .known_hosts
                         .iter()
-                        .find(|k| k.host == p.host && k.port == p.port)
+                        .find(|k| k.host == p.host && k.port == p.port && !k.is_tls())
                         .cloned(),
                     saved: secret(password_key(&p.id)),
                     key_text: key.as_ref().and_then(|e| secret(keys::secret_name(&e.id))),
@@ -354,7 +357,7 @@ pub fn known_host_trust(
     edit_vault(&vault, |e| {
         if e.known_hosts
             .iter()
-            .any(|k| k.host == host && k.port == port)
+            .any(|k| k.host == host && k.port == port && !k.is_tls())
         {
             return Err("This host already has a different trusted key".into());
         }

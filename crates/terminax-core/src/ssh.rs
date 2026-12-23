@@ -40,8 +40,19 @@ pub fn runtime() -> &'static Runtime {
 pub struct KnownHost {
     pub host: String,
     pub port: u16,
-    /// OpenSSH public key line without a comment, e.g. `ssh-ed25519 AAAA...`.
+    /// OpenSSH public key line without a comment, e.g. `ssh-ed25519 AAAA...`, or for an FTPS
+    /// server's certificate [`TLS_PREFIX`] and its SHA-256 in hex (ADR 0010).
     pub key: String,
+}
+
+/// Starts the `key` of a trusted TLS certificate; no SSH key line does.
+pub const TLS_PREFIX: &str = "tls-sha256 ";
+
+impl KnownHost {
+    /// An FTPS certificate, not an SSH host key: the two never stand in for each other.
+    pub fn is_tls(&self) -> bool {
+        self.key.starts_with(TLS_PREFIX)
+    }
 }
 
 /// Why a connection did not become a Session. Never carries a password.

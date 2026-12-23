@@ -12,4 +12,4 @@ Profiles today are SSH only. Give them a protocol, so Telnet, FTP and FTPS have 
 ## Acceptance
 - A Vault saved before this change opens unchanged, every Profile as SSH (test with a stored fixture).
 - Unit tests for each protocol's defaults and refused combinations.
-- The Profile dialog is keyboard-complete and its fields change without a layout jump when the protocol changes.
+- The Profile dialog is keyboard-complete; Protocol is its first field, so Host and Port keep their place when it changes, and only the fields the protocol uses are shown.

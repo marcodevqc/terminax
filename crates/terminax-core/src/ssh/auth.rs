@@ -88,6 +88,7 @@ pub fn method_name(m: Login) -> &'static str {
         Login::Key => "private key",
         Login::Agent => "SSH agent",
         Login::KeyboardInteractive => "keyboard-interactive",
+        Login::Anonymous => "anonymous",
     }
 }
 
@@ -108,6 +109,8 @@ pub(super) async fn login(s: &mut Session, mut c: Creds) -> Result<(Login, Vec<S
             Login::Key => key(s, &mut c, &mut saves).await?,
             Login::Agent => agent(s, &c).await?,
             Login::KeyboardInteractive => interactive(s, &c).await?,
+            // Refused by `Profile::validate` for SSH; never tried.
+            Login::Anonymous => Outcome::Next("not an SSH login".into()),
         };
         match outcome {
             Outcome::Done => return Ok((m, saves)),

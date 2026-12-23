@@ -3,6 +3,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { useStore } from "@/store";
 import { activePane, SHORTCUTS } from "./shortcuts";
 import { rank, type Entry } from "./palette";
+import { protocolTag } from "@/profiles/model";
 
 /** Characters of `text` at `hits` are shown as matched. */
 function Marked({ text, hits, className }: { text: string; hits: number[]; className?: string }) {
@@ -54,7 +55,7 @@ function useEntries(): Entry[] {
         id: `profile:${p.id}`,
         kind: "profile",
         label: p.name,
-        detail: `${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`,
+        detail: `${p.protocol && p.protocol !== "ssh" ? `${protocolTag(p.protocol)}://` : ""}${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`,
         color: p.color,
         run: () => st().openProfile(p.id, false),
       }),

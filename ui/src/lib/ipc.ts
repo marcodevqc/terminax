@@ -202,7 +202,7 @@ export const profileDelete = (id: string) => (inTauri ? invoke<void>("profile_de
 const demoProfiles = (() => {
   const count = Number(new URLSearchParams(globalThis.location?.search).get("profiles") ?? 0);
   const mk = (i: number, name: string, folder: string, tags: string[], color: string | null = null): Profile => ({
-    id: `demo-${i}`, name, host: `${name}.example.net`, port: 22, user: "deploy", logins: ["password"], key: null, jump: null, folder, tags, color,
+    id: `demo-${i}`, name, protocol: "ssh", host: `${name}.example.net`, port: 22, user: "deploy", logins: ["password"], key: null, jump: null, folder, tags, color,
   });
   let all: Profile[] = count
     ? Array.from({ length: count }, (_, i) => mk(i, `host-${i}`, `folder-${i % 40}`, [`t${i % 7}`]))
@@ -214,6 +214,8 @@ const demoProfiles = (() => {
         mk(5, "nas", "", ["home"], "#56b6c2"),
         mk(6, "mfa-bastion", "Production", ["mfa"]),
         { ...mk(7, "app-internal", "Production", ["web"]), jump: "demo-6" },
+        { ...mk(8, "core-switch", "", ["net"]), protocol: "telnet", port: 23, user: "", logins: [] },
+        { ...mk(9, "media-share", "", ["home"]), protocol: "ftps-explicit", port: 21, user: "media" },
       ];
   const unlocked = async () => {
     if (!(await demoVault.status()).unlocked) throw new Error("Unlock the Vault first");

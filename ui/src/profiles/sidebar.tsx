@@ -6,7 +6,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { pointerDrag } from "@/lib/pointer-drag";
 import { useStore } from "@/store";
 import { UnlockForm } from "@/vault/vault-view";
-import { allTags, blank, buildTree, duplicate, moveToFolder, toForm, type Profile, type ProfileForm } from "./model";
+import { allTags, blank, buildTree, duplicate, moveToFolder, protocolTag, toForm, type Profile, type ProfileForm } from "./model";
 import { DeleteDialog, ProfileDialog } from "./profile-dialog";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -27,6 +27,7 @@ function ProfileRow({ p }: { p: Profile }) {
       <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: p.color ?? "transparent", boxShadow: p.color ? undefined : "inset 0 0 0 1px var(--color-rule)" }} />
       <span className="min-w-0 shrink-0 truncate text-foreground [max-width:60%]">{p.name}</span>
       <span className="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)]">{p.host}</span>
+      {p.protocol && p.protocol !== "ssh" && <span className="shrink-0 font-mono text-[length:var(--text-xs)] uppercase tracking-wide">{protocolTag(p.protocol)}</span>}
     </>
   );
 }
@@ -94,7 +95,7 @@ const Row = memo(function Row({ i, setSize, pos, selected, act, children }: RowP
       }}
       onClick={() => a().focus(i.key)}
       onDoubleClick={(e) => a().open(i, e.ctrlKey || e.metaKey)}
-      title={`${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`}
+      title={`${p.protocol && p.protocol !== "ssh" ? `${protocolTag(p.protocol)}://` : ""}${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`}
     >
       <div className={rowBase} style={{ paddingLeft: `calc(var(--space-xs) + ${(i.level - 1) * 16 + (i.level === 2 ? 6 : 0)}px)` }}>
         <ProfileRow p={p} />
