@@ -18,6 +18,7 @@ use terminax_core::session::{Event, Size};
 use terminax_core::ssh::{
     self, Answer, Failure, Hop, KeyMaterial, KnownHost, Options, Prompter, Save, Target,
 };
+use terminax_core::telnet;
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
@@ -340,6 +341,59 @@ pub async fn ssh_open(
         id,
         method: connected.method,
     })
+}
+
+/// Open a Telnet Session for Profile `profile_id` (ADR 0011). The UI has already warned that
+/// it is not encrypted; nothing from the Vault but the address is used.
+#[tauri::command]
+pub async fn telnet_open(
+    sessions: State<'_, Sessions>,
+    vault: State<'_, VaultState>,
+    prompts: State<'_, Prompts>,
+    profile_id: String,
+    cols: u16,
+    rows: u16,
+    on_event: Channel<InvokeResponseBody>,
+) -> Result<u32, Failure> {
+    let (host, port, (_, mut locked)) = {
+        let open = vault.open.lock().unwrap();
+        let v = open
+            .as_ref()
+            .ok_or_else(|| other("Unlock the Vault to connect"))?;
+        let p = v
+            .store
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| other("This Profile no longer exists"))?;
+        if p.protocol != profile::Protocol::Telnet {
+            return Err(other("This Profile does not use Telnet"));
+        }
+        (p.host.clone(), p.port, prompts.watch())
+    };
+    let events = move |e| {
+        let _ = match e {
+            Event::Data(d) => on_event.send(InvokeResponseBody::Raw(d)),
+            Event::Exit(code) => on_event.send(InvokeResponseBody::Json(
+                serde_json::json!({ "exit": code }).to_string(),
+            )),
+        };
+    };
+    let size = Size { cols, rows };
+    let mut task = ssh::runtime().spawn(async move {
+        telnet::connect(&host, port, size, Arc::new(Flow::default()), events).await
+    });
+    let session = tokio::select! {
+        r = &mut task => r.map_err(|e| other(e.to_string()))??,
+        _ = locked.changed() => {
+            task.abort();
+            return Err(Failure::Cancelled);
+        }
+    };
+    let _ = remember_connection(&vault, &profile_id);
+    let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
+    sessions.live.lock().unwrap().insert(id, Box::new(session));
+    Ok(id)
 }
 
 /// Trust the key the server presented with `fingerprint`. A host that already has a Known

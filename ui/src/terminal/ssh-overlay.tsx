@@ -3,14 +3,14 @@ import { ShieldAlert, ShieldQuestion } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { knownHostTrust, type SshState } from "@/lib/ipc";
-import type { Profile } from "@/profiles/model";
+import { PROTOCOLS, type Profile } from "@/profiles/model";
 import { useStore } from "@/store";
 import { getHost } from "./host";
 
 /** Whether the hop that answered is a Jump Host rather than the destination. */
 const isJump = (s: { host: string; port: number }, p: Profile) => s.host !== p.host || s.port !== p.port;
 
-const address = (p: Profile) => `${p.user ? `${p.user}@` : ""}${p.host}${p.port === 22 ? "" : `:${p.port}`}`;
+const address = (p: Profile) => `${p.user ? `${p.user}@` : ""}${p.host}${p.port === (PROTOCOLS.find(([x]) => x === (p.protocol ?? "ssh"))?.[2] ?? 22) ? "" : `:${p.port}`}`;
 
 function Card({ children, label }: { children: ReactNode; label: string }) {
   return (
@@ -147,6 +147,39 @@ function TrustPrompt({ paneId, profile, s, active }: { paneId: string; profile: 
   );
 }
 
+function PlainWarning({ paneId, profile, active }: { paneId: string; profile: Profile; active: boolean }) {
+  const [remember, setRemember] = useState(false);
+  const connect = async () => {
+    if (remember) await useStore.getState().saveProfile({ ...profile, plain_ok: true }).catch(() => {});
+    getHost(paneId)?.connectPlain();
+  };
+  return (
+    <Card label="Not encrypted">
+      <div className="flex items-start gap-[var(--space-sm)]">
+        <ShieldAlert className="mt-0.5 size-5 shrink-0 text-[var(--color-accent)]" aria-hidden />
+        <div className="grid gap-[var(--space-2xs)]">
+          <h2 className="font-semibold text-foreground">Telnet is not encrypted</h2>
+          <p className="text-[var(--color-ink-2)]">
+            Anyone on the network path to <span className="font-mono text-foreground">{address(profile)}</span> can read everything in this Session, including the
+            password you type. Use SSH when the device offers it.
+          </p>
+        </div>
+      </div>
+      <label className="flex items-center gap-[var(--space-xs)] text-[var(--color-ink-2)]">
+        <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="size-4 accent-[var(--color-accent)]" />
+        Don't ask again for this Profile
+      </label>
+      <div className="flex gap-[var(--space-xs)]">
+        <Button onClick={() => void connect()}>Connect anyway</Button>
+        {/* Focus rests on Cancel, so a stray Enter never connects in the clear. */}
+        <Button variant="outline" autoFocus={active} onClick={() => cancel(paneId)}>
+          Cancel
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
 function ChangedHost({ paneId, profile, s, active }: { paneId: string; profile: Profile; s: Extract<SshState, { phase: "changed-host" }>; active: boolean }) {
   return (
     <div role="alert" className="absolute inset-0 z-[var(--z-raised)] overflow-y-auto bg-background p-[var(--space-xl)]">
@@ -196,6 +229,8 @@ export function SshOverlay({ paneId, profile, state, active }: { paneId: string;
       return <TrustPrompt paneId={paneId} profile={profile} s={state} active={active} />;
     case "changed-host":
       return <ChangedHost paneId={paneId} profile={profile} s={state} active={active} />;
+    case "plain":
+      return <PlainWarning paneId={paneId} profile={profile} active={active} />;
     case "failed":
       return (
         <Card label="Not connected">

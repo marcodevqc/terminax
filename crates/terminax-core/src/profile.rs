@@ -77,6 +77,10 @@ pub struct Profile {
     /// Type the folder-following hook (ADR 0009) for this shell after each login.
     #[serde(default)]
     pub follow: Option<FollowShell>,
+    /// The user asked not to be warned again that this Profile's protocol is not encrypted
+    /// (Telnet, plain FTP). Cleared when the protocol changes.
+    #[serde(default)]
+    pub plain_ok: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +269,7 @@ pub(crate) fn sample(id: &str) -> Profile {
         tags: vec!["web".into()],
         color: Some("#d9a441".into()),
         follow: None,
+        plain_ok: false,
     }
 }
 

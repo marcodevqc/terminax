@@ -36,6 +36,8 @@ export type Profile = {
   color: string | null;
   /** Type the folder-following line for this shell after each login (files/model.ts). */
   follow?: FollowShell | null;
+  /** Not warned again that the protocol is unencrypted (Telnet, plain FTP). */
+  plain_ok?: boolean;
 };
 
 /** SSH's login methods, in the dialog's order. */
@@ -55,7 +57,7 @@ export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
   const port = f.port.trim() === was || f.port.trim() === "" ? String(info(protocol)[2]) : f.port;
   if (protocol === "ssh") return { ...f, protocol, port, logins: f.logins.filter((l) => l !== "anonymous").length ? f.logins.filter((l) => l !== "anonymous") : ["password"] };
   const logins: Login[] = protocol === "telnet" ? [] : f.logins.includes("anonymous") ? ["anonymous"] : ["password"];
-  return { ...f, protocol, port, logins, key: null, jump: null, follow: null };
+  return { ...f, protocol, port, logins, key: null, jump: null, follow: null, plain_ok: false };
 }
 
 /** What the dialog edits: the port and tags as typed. */

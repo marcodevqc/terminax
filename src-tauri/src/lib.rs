@@ -205,6 +205,7 @@ pub fn run() {
             vault_cmd::vault_change_password,
             vault_cmd::vault_set_keychain,
             vault_cmd::profiles_list,
+            ssh_cmd::telnet_open,
             vault_cmd::profile_save,
             vault_cmd::profile_delete,
             ssh_cmd::ssh_open,

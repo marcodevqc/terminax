@@ -81,7 +81,9 @@ export type SshState =
   /** `host` and `port` name the hop that answered: a Jump Host or the destination. */
   | { phase: "unknown-host"; host: string; port: number; keyType: string; fingerprint: string }
   | { phase: "changed-host"; host: string; port: number; keyType: string; fingerprint: string; knownFingerprint: string }
-  | { phase: "failed"; reason: string };
+  | { phase: "failed"; reason: string }
+  /** Telnet or plain FTP: asked before every connect unless the Profile says not to. */
+  | { phase: "plain" };
 
 const capital = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
 
@@ -120,6 +122,14 @@ export async function sshOpen(profileId: string, cols: number, rows: number, cb:
     else cb.onAuthenticating();
   };
   return invoke<{ id: number; method: Login }>("ssh_open", { profileId, cols, rows, onEvent: ch });
+}
+
+/** A Telnet Session for the Profile (ADR 0011); its output arrives like an SSH Session's. */
+export async function telnetOpen(profileId: string, cols: number, rows: number, onEvent: (e: SessionEvent) => void): Promise<number> {
+  if (!inTauri) throw { kind: "other", reason: "Telnet needs the desktop app: the browser preview cannot open a socket." };
+  const ch = new Channel<ArrayBuffer | { exit: number | null }>();
+  ch.onmessage = (m) => onEvent(m instanceof ArrayBuffer ? { kind: "data", bytes: new Uint8Array(m) } : { kind: "exit", code: m.exit });
+  return invoke<number>("telnet_open", { profileId, cols, rows, onEvent: ch });
 }
 
 /** `null` cancels the login. */

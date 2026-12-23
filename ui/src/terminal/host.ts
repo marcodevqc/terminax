@@ -11,7 +11,7 @@ import { ImageAddon } from "@xterm/addon-image";
 import { LigaturesAddon } from "@xterm/addon-ligatures";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Profile } from "@/profiles/model";
-import { failureState, inTauri, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, sshPromptAnswer, type Login, type SessionEvent, type SshState } from "@/lib/ipc";
+import { failureState, inTauri, telnetOpen, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, sshPromptAnswer, type Login, type SessionEvent, type SshState } from "@/lib/ipc";
 import { readClipboard, writeClipboard } from "@/lib/clipboard";
 import type { Config, Theme } from "@/theme/types";
 import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
@@ -348,10 +348,37 @@ export class TermHost {
   /** The prompt shown in this Pane, if any; cancelled if the Pane closes. */
   private promptId: number | null = null;
 
-  /** (Re)connect an SSH Pane. Questions (passwords, passphrases, codes) arrive as prompts. */
+  /** (Re)connect a Telnet Pane; `accepted` once the user has read the plaintext warning. */
+  private async connectTelnet(p: Profile, accepted: boolean) {
+    if (!p.plain_ok && !accepted) return this.events.info({ ssh: { phase: "plain" }, exited: false, login: null });
+    this.connecting = true;
+    this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null });
+    const { cols, rows } = this.term;
+    try {
+      const id = await telnetOpen(p.id, cols, rows, (e) => this.onEvent(e));
+      if (!this.adopt(id)) return;
+      this.lastSize = { cols, rows };
+      this.events.info({ ssh: null, session: id, cwd: null, settled: false });
+      this.events.connected();
+      if (this.events.isActive()) this.focus();
+    } catch (e) {
+      if (!this.disposed) this.events.info({ ssh: failureState(e) });
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  /** Connect after the user accepted the plaintext warning. */
+  connectPlain() {
+    const p = this.profile;
+    if (p?.protocol === "telnet" && this.sessionId === null && !this.connecting && !this.disposed) void this.connectTelnet(p, true);
+  }
+
+  /** (Re)connect a remote Pane. SSH questions (passwords, passphrases, codes) arrive as prompts. */
   async connectSsh() {
     const p = this.profile;
     if (!p || this.sessionId !== null || this.connecting || this.disposed) return;
+    if (p.protocol === "telnet") return this.connectTelnet(p, false);
     this.connecting = true;
     this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null });
     const { cols, rows } = this.term;

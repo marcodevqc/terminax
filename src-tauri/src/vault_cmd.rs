@@ -369,7 +369,7 @@ pub fn profile_save(
 }
 
 /// True when an existing Profile now points at another server.
-fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<bool> {
+fn save_profile(state: &VaultState, mut profile: Profile) -> CmdResult<bool> {
     profile.validate().map_err(|e| e.to_string())?;
     let mut moved = false;
     edit_vault(state, |e| {
@@ -380,6 +380,10 @@ fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<bool> {
         }
         match e.profiles.iter_mut().find(|p| p.id == profile.id) {
             Some(p) => {
+                // Consent to an unencrypted protocol was given for that protocol only.
+                if p.protocol != profile.protocol {
+                    profile.plain_ok = false;
+                }
                 // A saved password belongs to one destination and one protocol: never send it
                 // to a new one, nor in the clear where it was encrypted (FTPS to FTP).
                 if (p.protocol, &p.host, p.port, &p.user)
