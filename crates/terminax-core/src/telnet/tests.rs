@@ -227,3 +227,41 @@ fn a_refused_connection_says_so() {
         .unwrap();
     assert!(e.to_string().contains("refused"), "{e}");
 }
+
+#[test]
+fn close_ends_the_reader_even_when_the_server_is_silent() {
+    let rt = runtime();
+    let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (held_tx, held) = std_mpsc::channel();
+    rt.spawn(async move {
+        // Accept and keep the socket open without ever writing.
+        let (s, _) = listener.accept().await.unwrap();
+        let _ = held_tx.send(());
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        drop(s);
+    });
+    let (ev_tx, events) = std_mpsc::channel::<Event>();
+    let mut session = rt
+        .block_on(connect(
+            "127.0.0.1",
+            port,
+            SIZE,
+            Arc::new(Flow::default()),
+            move |e| {
+                let _ = ev_tx.send(e);
+            },
+        ))
+        .unwrap();
+    held.recv_timeout(Duration::from_secs(5)).unwrap();
+    session.close();
+    // The reader thread ends (after an Exit), which drops its event sender.
+    let end = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match events.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
+            Ok(_) => {}
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std_mpsc::RecvTimeoutError::Timeout) => panic!("the reader is still running"),
+        }
+    }
+}

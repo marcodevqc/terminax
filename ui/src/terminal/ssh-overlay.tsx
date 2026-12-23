@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { ShieldAlert, ShieldQuestion } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { knownHostTrust, type SshState } from "@/lib/ipc";
+import { knownHostTrust, profileSetPlainOk, profilesList, type SshState } from "@/lib/ipc";
 import { PROTOCOLS, type Profile } from "@/profiles/model";
 import { useStore } from "@/store";
 import { getHost } from "./host";
@@ -150,7 +150,12 @@ function TrustPrompt({ paneId, profile, s, active }: { paneId: string; profile: 
 function PlainWarning({ paneId, profile, active }: { paneId: string; profile: Profile; active: boolean }) {
   const [remember, setRemember] = useState(false);
   const connect = async () => {
-    if (remember) await useStore.getState().saveProfile({ ...profile, plain_ok: true }).catch(() => {});
+    if (remember) {
+      // Only the flag, and only if the Profile still matches what this warning showed.
+      await profileSetPlainOk(profile)
+        .then(async () => useStore.setState({ profiles: await profilesList() }))
+        .catch(() => {});
+    }
     getHost(paneId)?.connectPlain();
   };
   return (

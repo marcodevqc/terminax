@@ -415,6 +415,37 @@ fn save_profile(state: &VaultState, mut profile: Profile) -> CmdResult<bool> {
     Ok(moved)
 }
 
+/// "Don't ask again" on the plaintext warning: sets only that flag, and only while the stored
+/// Profile still has the protocol and address the warning showed.
+#[tauri::command]
+pub fn profile_set_plain_ok(
+    state: State<'_, VaultState>,
+    id: String,
+    protocol: terminax_core::profile::Protocol,
+    host: String,
+    port: u16,
+) -> CmdResult<()> {
+    set_plain_ok(&state, &id, protocol, &host, port)
+}
+
+fn set_plain_ok(
+    state: &VaultState,
+    id: &str,
+    protocol: terminax_core::profile::Protocol,
+    host: &str,
+    port: u16,
+) -> CmdResult<()> {
+    edit_vault(state, |e| {
+        match e.profiles.iter_mut().find(|p| p.id == id) {
+            Some(p) if (p.protocol, p.host.as_str(), p.port) == (protocol, host, port) => {
+                p.plain_ok = true;
+                Ok(())
+            }
+            _ => Err("This Profile changed since the warning was shown".into()),
+        }
+    })
+}
+
 /// Profiles that used it as their Jump Host connect directly afterwards.
 #[tauri::command]
 pub fn profile_delete(
@@ -723,6 +754,24 @@ mod tests {
             );
             assert!(!secrets(&s).contains_key(&password_key("a")), "{next:?}");
         }
+    }
+
+    #[test]
+    fn plain_ok_is_set_only_for_what_was_shown() {
+        use terminax_core::profile::Protocol;
+        let s = unlocked("plain");
+        let mut p = profile("t", None);
+        p.protocol = Protocol::Telnet;
+        p.logins.clear();
+        p.port = 23;
+        save_profile(&s, p).unwrap();
+        let ok =
+            |s: &VaultState| s.open.lock().unwrap().as_ref().unwrap().store.profiles[0].plain_ok;
+        assert!(set_plain_ok(&s, "t", Protocol::Telnet, "other", 23).is_err());
+        assert!(set_plain_ok(&s, "t", Protocol::Ftp, "h", 23).is_err());
+        assert!(!ok(&s));
+        set_plain_ok(&s, "t", Protocol::Telnet, "h", 23).unwrap();
+        assert!(ok(&s));
     }
 
     #[test]

@@ -355,7 +355,7 @@ pub async fn telnet_open(
     rows: u16,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<u32, Failure> {
-    let (host, port, (_, mut locked)) = {
+    let (host, port, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
         let v = open
             .as_ref()
@@ -392,6 +392,11 @@ pub async fn telnet_open(
     };
     let _ = remember_connection(&vault, &profile_id);
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
+    // Under the Vault's lock: a lock that came while connecting still wins (as for SSH).
+    let _open = vault.open.lock().unwrap();
+    if *locked.borrow() != epoch {
+        return Err(Failure::Cancelled);
+    }
     sessions.live.lock().unwrap().insert(id, Box::new(session));
     Ok(id)
 }

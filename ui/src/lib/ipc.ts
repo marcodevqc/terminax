@@ -206,6 +206,9 @@ const demoSsh = (() => {
 export const profilesList = () => (inTauri ? invoke<Profile[]>("profiles_list") : demoProfiles.list());
 export const profileSave = (profile: Profile) => (inTauri ? invoke<void>("profile_save", { profile }) : demoProfiles.save(profile));
 export const recentProfiles = () => (inTauri ? invoke<string[]>("recent_profiles") : demoProfiles.recent());
+/** "Don't ask again" on the plaintext warning, for the protocol and address it showed. */
+export const profileSetPlainOk = (p: Profile) =>
+  inTauri ? invoke<void>("profile_set_plain_ok", { id: p.id, protocol: p.protocol ?? "ssh", host: p.host, port: p.port }) : demoProfiles.save({ ...p, plain_ok: true });
 export const profileDelete = (id: string) => (inTauri ? invoke<void>("profile_delete", { id }) : demoProfiles.remove(id));
 
 // shortcut: browser-preview Profiles, in memory; `?profiles=500` seeds many for the filter check.

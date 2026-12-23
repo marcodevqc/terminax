@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, watch};
 
 use crate::flow::Flow;
 use crate::local::MAX_QUEUED_INPUT;
@@ -33,6 +33,8 @@ const NAWS: u8 = 31;
 const TERM: &[u8] = b"XTERM-256COLOR";
 /// Longest subnegotiation we hold; a server that never ends one is cut off.
 const MAX_SB: usize = 1024;
+/// Negotiation answers waiting for a server that does not read them; past this it is cut off.
+const MAX_REPLY_QUEUED: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum St {
@@ -238,7 +240,8 @@ enum Cmd {
 }
 
 pub struct TelnetSession {
-    cancel: Option<oneshot::Sender<()>>,
+    /// Set on close: ends both the reader and the writer.
+    stop: Option<watch::Sender<bool>>,
     tx: Option<mpsc::UnboundedSender<Cmd>>,
     queued: Arc<AtomicUsize>,
     flow: Arc<Flow>,
@@ -273,9 +276,12 @@ pub async fn connect(
     let codec = Arc::new(std::sync::Mutex::new(Codec::new(size)));
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
     let queued = Arc::new(AtomicUsize::new(0));
-    let (cancel, cancelled) = oneshot::channel::<()>();
+    // Answers queued but not yet written: a server that negotiates without reading is cut off.
+    let replies = Arc::new(AtomicUsize::new(0));
+    let (stop, stopped) = watch::channel(false);
+    let mut writer_stopped = stopped.clone();
 
-    let (c, q) = (codec.clone(), queued.clone());
+    let (c, q, r) = (codec.clone(), queued.clone(), replies.clone());
     runtime().spawn(async move {
         let work = async {
             while let Some(cmd) = rx.recv().await {
@@ -284,7 +290,10 @@ pub async fn connect(
                         q.fetch_sub(d.len(), Ordering::SeqCst);
                         c.lock().unwrap().encode(&d)
                     }
-                    Cmd::Raw(b) => b,
+                    Cmd::Raw(b) => {
+                        r.fetch_sub(b.len(), Ordering::SeqCst);
+                        b
+                    }
                     Cmd::Resize(s) => c.lock().unwrap().resize(s),
                 };
                 if !bytes.is_empty() && write.write_all(&bytes).await.is_err() {
@@ -294,26 +303,36 @@ pub async fn connect(
         };
         tokio::select! {
             _ = work => {}
-            _ = cancelled => {}
+            _ = writer_stopped.wait_for(|s| *s) => {}
         }
         let _ = write.shutdown().await;
     });
 
     let (reply, mut on_event) = (tx.clone(), on_event);
     let reader_flow = flow.clone();
+    let mut stopped = stopped;
     thread::Builder::new()
         .name("terminax-telnet-read".into())
         .spawn(move || {
             runtime().block_on(async {
                 let mut buf = vec![0u8; 64 * 1024];
                 loop {
-                    let n = match read.read(&mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
+                    // close() ends the read at once, even from a server that sends nothing.
+                    let n = tokio::select! {
+                        r = read.read(&mut buf) => match r {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        },
+                        _ = stopped.wait_for(|s| *s) => return,
                     };
-                    let d = codec.lock().unwrap().decode(&buf[..n]);
+                    let mut d = codec.lock().unwrap().decode(&buf[..n]);
                     if !d.reply.is_empty() {
-                        let _ = reply.send(Cmd::Raw(d.reply));
+                        let n = d.reply.len();
+                        if replies.fetch_add(n, Ordering::SeqCst) + n > MAX_REPLY_QUEUED {
+                            d.broken = true;
+                        } else {
+                            let _ = reply.send(Cmd::Raw(d.reply));
+                        }
                     }
                     if !d.data.is_empty() {
                         let n = d.data.len();
@@ -335,7 +354,7 @@ pub async fn connect(
         .map_err(net)?;
 
     Ok(TelnetSession {
-        cancel: Some(cancel),
+        stop: Some(stop),
         tx: Some(tx),
         queued,
         flow,
@@ -374,8 +393,8 @@ impl TerminalSession for TelnetSession {
         }
         self.closed = true;
         self.tx = None;
-        if let Some(c) = self.cancel.take() {
-            let _ = c.send(());
+        if let Some(s) = self.stop.take() {
+            let _ = s.send(true);
         }
         self.flow.close();
     }

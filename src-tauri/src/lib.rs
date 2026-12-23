@@ -207,6 +207,7 @@ pub fn run() {
             vault_cmd::profiles_list,
             ssh_cmd::telnet_open,
             vault_cmd::profile_save,
+            vault_cmd::profile_set_plain_ok,
             vault_cmd::profile_delete,
             ssh_cmd::ssh_open,
             ssh_cmd::known_host_trust,
