@@ -287,6 +287,8 @@ struct Slot {
     last_emit: Option<Instant>,
     /// (when, bytes done), for the rate.
     samples: VecDeque<(Instant, u64)>,
+    /// Its Profile moved or went: removed once its task stops, never run again.
+    revoked: bool,
 }
 
 struct Shared<F> {
@@ -430,6 +432,7 @@ impl<F: FileSession> Queue<F> {
                 t,
                 ctl: None,
                 ask: None,
+                revoked: false,
                 last_emit: None,
                 samples: VecDeque::new(),
             };
@@ -552,10 +555,12 @@ impl<F: FileSession> Queue<F> {
     /// Paused, failed or cancelled Transfers go back in line.
     pub fn resume(&self, id: u64) {
         self.update(id, false, |s| {
-            if matches!(
-                s.t.state,
-                State::Paused | State::Failed { .. } | State::Cancelled
-            ) {
+            if !s.revoked
+                && matches!(
+                    s.t.state,
+                    State::Paused | State::Failed { .. } | State::Cancelled
+                )
+            {
                 s.t.state = State::Queued;
                 s.t.note = None;
             }
@@ -606,19 +611,42 @@ impl<F: FileSession> Queue<F> {
         }
     }
 
-    /// The user's answer to a conflict; `all` applies it to the rest of this Transfer.
-    /// Cancel every unfinished Transfer of a Profile, so none goes on to another server.
+    /// Remove every Transfer of a Profile, so none goes on to another server. A running one
+    /// stops and cleans up its part file on the Session it already has, then goes. shortcut:
+    /// an idle upload's part file stays on the old server; nothing can safely reach it.
     pub fn cancel_profile(&self, profile: &str) {
-        let ids = self.with(|s| {
-            s.slots
+        let (ids, parts) = self.with(|s| {
+            let mine = |x: &Slot| x.t.profile.as_deref() == Some(profile);
+            for x in s.slots.iter_mut().filter(|x| mine(x)) {
+                x.revoked = true;
+                if Self::stop(x) {
+                    x.t.state = State::Cancelled;
+                }
+            }
+            let ids: Vec<u64> = s
+                .slots
                 .iter()
-                .filter(|x| x.t.profile.as_deref() == Some(profile))
+                .filter(|x| mine(x) && x.ctl.is_none())
                 .map(|x| x.t.id)
-                .collect::<Vec<_>>()
+                .collect();
+            let parts: Vec<PathBuf> = s
+                .slots
+                .iter()
+                .filter(|x| ids.contains(&x.t.id) && x.t.direction == Direction::Download)
+                .filter_map(|x| x.t.current().map(|i| with_part(&i.local)))
+                .collect();
+            s.slots.retain(|x| !ids.contains(&x.t.id));
+            (ids, parts)
         });
-        ids.into_iter().for_each(|id| self.cancel(id));
+        for p in parts {
+            let _ = std::fs::remove_file(p);
+        }
+        if !ids.is_empty() {
+            self.emit(Event::Removed { ids });
+        }
     }
 
+    /// The user's answer to a conflict; `all` applies it to the rest of this Transfer.
     pub fn answer(&self, id: u64, r: Resolve, all: bool) {
         let tx = self.with(|s| {
             let slot = s.slots.iter_mut().find(|x| x.t.id == id)?;
@@ -723,12 +751,20 @@ impl<F: FileSession> Queue<F> {
             }
             Some(!same)
         }) == Some(true);
+        let mut gone = false;
         self.update(id, false, |s| {
+            // Stopped on request: what the user set holds, even if the connection then dropped.
+            let asked = s
+                .ctl
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::SeqCst) == STOP);
             s.ctl = None;
             s.ask = None;
+            gone = s.revoked;
             match r {
                 Ok(()) => s.t.state = State::Done,
                 // The user already set the state (paused, cancelled, or resumed again).
+                Err(_) if asked => {}
                 Err(Stop::Asked) => {}
                 Err(Stop::Failed(_)) if lost => {
                     s.t.state = if back { State::Queued } else { State::Waiting };
@@ -740,6 +776,10 @@ impl<F: FileSession> Queue<F> {
                 }
             }
         });
+        if gone {
+            self.with(|s| s.slots.retain(|x| x.t.id != id));
+            self.emit(Event::Removed { ids: vec![id] });
+        }
         self.pump();
     }
 
@@ -799,10 +839,21 @@ impl<F: FileSession> Queue<F> {
     /// Wait for the user to say what to do about `file` already being there.
     async fn ask(&self, id: u64, file: String) -> Run<Resolve> {
         let (tx, rx) = oneshot::channel();
+        let mut stopped = false;
         self.update(id, false, |s| {
-            s.t.state = State::Conflict { file };
-            s.ask = Some(tx);
+            // A stop that came while we looked keeps its state; dropping `tx` ends the wait.
+            stopped = s
+                .ctl
+                .as_ref()
+                .is_none_or(|c| c.load(Ordering::SeqCst) == STOP);
+            if !stopped {
+                s.t.state = State::Conflict { file };
+                s.ask = Some(tx);
+            }
         });
+        if stopped {
+            return Err(Stop::Asked);
+        }
         let r = rx.await.map_err(|_| Stop::Asked)?;
         self.update(id, false, |s| s.t.state = State::Running);
         Ok(r)

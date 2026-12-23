@@ -539,3 +539,40 @@ fn local_names_are_one_safe_component() {
     assert_eq!(numbered(b"a.tar.gz", 2), b"a.tar (2).gz");
     assert_eq!(numbered(b".bashrc", 1), b".bashrc (1)");
 }
+
+#[test]
+fn a_moved_profile_takes_its_transfers_with_it() {
+    let r = rig(73);
+    fs::write(r.remote().join("f.bin"), data(1_000_000, 6)).unwrap();
+    fs::write(r.remote().join("big.bin"), data(8_000_000, 7)).unwrap();
+    let add = |name: &[u8]| {
+        r.q.add(Request {
+            group: "pane".into(),
+            session: "alice@fixture".into(),
+            profile: Some("p".into()),
+            direction: Direction::Download,
+            remote: name.to_vec(),
+            local: r.local.clone(),
+        })
+    };
+    // Waiting for its Session: gone at once, and the next Session never sees it.
+    r.connect(400_000);
+    let idle = add(b"/f.bin");
+    r.wait(idle, "waiting", |s| *s == State::Waiting);
+    r.q.cancel_profile("p");
+    assert!(r.q.get(idle).is_none());
+
+    // Running: stops, cleans up, then goes; it cannot be resumed meanwhile.
+    r.connect(NEVER);
+    let busy = add(b"/big.bin");
+    r.wait(busy, "running", |s| *s == State::Running);
+    r.q.cancel_profile("p");
+    r.q.resume(busy);
+    let end = Instant::now() + Duration::from_secs(5);
+    while r.q.get(busy).is_some() {
+        assert_ne!(r.q.get(busy).unwrap().state, State::Running);
+        assert!(Instant::now() < end, "never removed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(tree(&r.local).is_empty(), "{:?}", tree(&r.local));
+}
