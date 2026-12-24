@@ -343,19 +343,24 @@ pub async fn ssh_open(
     })
 }
 
-/// Open a Telnet Session for Profile `profile_id` (ADR 0011). The UI has already warned that
-/// it is not encrypted; nothing from the Vault but the address is used.
+/// Open a Telnet Session for Profile `profile_id` (ADR 0011) at the `host` and `port` the
+/// plaintext warning named, once accepted (`accept_plain`) or turned off for the Profile.
+/// Nothing from the Vault but the address is used.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn telnet_open(
     sessions: State<'_, Sessions>,
     vault: State<'_, VaultState>,
     prompts: State<'_, Prompts>,
     profile_id: String,
+    host: String,
+    port: u16,
+    accept_plain: bool,
     cols: u16,
     rows: u16,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<u32, Failure> {
-    let (host, port, (epoch, mut locked)) = {
+    let (epoch, mut locked) = {
         let open = vault.open.lock().unwrap();
         let v = open
             .as_ref()
@@ -369,7 +374,19 @@ pub async fn telnet_open(
         if p.protocol != profile::Protocol::Telnet {
             return Err(other("This Profile does not use Telnet"));
         }
-        (p.host.clone(), p.port, prompts.watch())
+        // The server the warning named, and consent given for it: as for plain FTP, enforced
+        // here, so a stale or skipped warning never sends keystrokes in the clear.
+        if (p.host.as_str(), p.port) != (host.as_str(), port) {
+            return Err(other(
+                "This Profile changed: close the Tab and open it again",
+            ));
+        }
+        if !p.plain_ok && !accept_plain {
+            return Err(other(
+                "Telnet is not encrypted: accept the warning to connect",
+            ));
+        }
+        prompts.watch()
     };
     let events = move |e| {
         let _ = match e {

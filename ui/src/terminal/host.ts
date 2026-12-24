@@ -355,7 +355,7 @@ export class TermHost {
     this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null });
     const { cols, rows } = this.term;
     try {
-      const id = await telnetOpen(p.id, cols, rows, (e) => this.onEvent(e));
+      const id = await telnetOpen(p, accepted, cols, rows, (e) => this.onEvent(e));
       if (!this.adopt(id)) return;
       this.lastSize = { cols, rows };
       this.events.info({ ssh: null, session: id, cwd: null, settled: false });

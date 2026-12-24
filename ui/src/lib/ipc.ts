@@ -127,11 +127,12 @@ export async function sshOpen(profileId: string, cols: number, rows: number, cb:
 }
 
 /** A Telnet Session for the Profile (ADR 0011); its output arrives like an SSH Session's. */
-export async function telnetOpen(profileId: string, cols: number, rows: number, onEvent: (e: SessionEvent) => void): Promise<number> {
+/** `p` is the Profile the warning was shown for; `acceptPlain` once the user accepted it. */
+export async function telnetOpen(p: { id: string; host: string; port: number }, acceptPlain: boolean, cols: number, rows: number, onEvent: (e: SessionEvent) => void): Promise<number> {
   if (!inTauri) throw { kind: "other", reason: "Telnet needs the desktop app: the browser preview cannot open a socket." };
   const ch = new Channel<ArrayBuffer | { exit: number | null }>();
   ch.onmessage = (m) => onEvent(m instanceof ArrayBuffer ? { kind: "data", bytes: new Uint8Array(m) } : { kind: "exit", code: m.exit });
-  return invoke<number>("telnet_open", { profileId, cols, rows, onEvent: ch });
+  return invoke<number>("telnet_open", { profileId: p.id, host: p.host, port: p.port, acceptPlain, cols, rows, onEvent: ch });
 }
 
 /** `null` cancels the login. */
