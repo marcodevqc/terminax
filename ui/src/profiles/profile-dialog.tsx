@@ -83,8 +83,9 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
   };
 
   const jumps = jumpCandidates(profiles, f.id);
-  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow`, protocol: `${id}-protocol` };
+  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow`, protocol: `${id}-protocol`, stats: `${id}-stats` };
   const ssh = f.protocol === "ssh";
+  const serverStats = useStore((s) => s.config.terminal.server_stats);
   const plain = f.protocol === "telnet" || f.protocol === "ftp";
 
   return (
@@ -241,6 +242,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
           </div>
 
           {ssh && (
+          <>
           <Field id={ids.follow} label="Set up folder following after login" hint="Types a line into the shell so the File Panel can follow cd. It stays out of the shell history.">
             <Select value={f.follow ?? "__none"} onValueChange={(v) => set("follow", v === "__none" ? null : (v as FollowShell))}>
               <SelectTrigger id={ids.follow} className="w-full" aria-describedby={`${ids.follow}-hint`}>
@@ -253,6 +255,19 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
               </SelectContent>
             </Select>
           </Field>
+          <Field id={ids.stats} label="Server Stats" hint="CPU, memory, network and disk under the Pane. Runs a read-only command on the server, which shows in its logs.">
+            <Select value={f.stats == null ? "default" : f.stats ? "on" : "off"} onValueChange={(v) => set("stats", v === "default" ? null : v === "on")}>
+              <SelectTrigger id={ids.stats} className="w-full" aria-describedby={`${ids.stats}-hint`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="default">Default ({serverStats ? "on" : "off"}, from Settings)</SelectItem>
+                <SelectItem value="on">On</SelectItem>
+                <SelectItem value="off">Off</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          </>
           )}
 
           <Field id={ids.tags} label="Tags" error={errors.tags} hint="Separated by commas.">

@@ -81,6 +81,9 @@ pub struct Profile {
     /// (Telnet, plain FTP). Cleared when the protocol changes.
     #[serde(default)]
     pub plain_ok: bool,
+    /// Server Stats for this Profile; `None` follows the setting.
+    #[serde(default)]
+    pub stats: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +273,7 @@ pub(crate) fn sample(id: &str) -> Profile {
         color: Some("#d9a441".into()),
         follow: None,
         plain_ok: false,
+        stats: None,
     }
 }
 

@@ -116,6 +116,7 @@ impl Planned {
             color: None,
             follow: None,
             plain_ok: false,
+            stats: None,
         }
     }
 

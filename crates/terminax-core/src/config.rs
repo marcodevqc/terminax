@@ -87,6 +87,8 @@ pub struct Terminal {
     pub copy_on_select: bool,
     pub right_click: RightClick,
     pub renderer: Renderer,
+    /// Server Stats under SSH Panes (ADR 0012); a Profile can override it.
+    pub server_stats: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -145,6 +147,7 @@ impl Default for Terminal {
             copy_on_select: false,
             right_click: RightClick::Menu,
             renderer: Renderer::Auto,
+            server_stats: true,
         }
     }
 }

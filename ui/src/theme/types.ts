@@ -35,6 +35,7 @@ export type Config = {
     copy_on_select: boolean;
     right_click: RightClick;
     renderer: Renderer;
+    server_stats: boolean;
   };
   shell: ShellSpec;
   vault: { auto_lock_minutes: number };
@@ -55,6 +56,7 @@ export const DEFAULT_CONFIG: Config = {
     copy_on_select: false,
     right_click: "menu",
     renderer: "auto",
+    server_stats: true,
   },
   shell: { program: null, args: [], cwd: null },
   vault: { auto_lock_minutes: 15 },

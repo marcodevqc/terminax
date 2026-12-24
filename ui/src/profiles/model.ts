@@ -38,6 +38,8 @@ export type Profile = {
   follow?: FollowShell | null;
   /** Not warned again that the protocol is unencrypted (Telnet, plain FTP). */
   plain_ok?: boolean;
+  /** Server Stats for this Profile; absent or null follows the setting. */
+  stats?: boolean | null;
 };
 
 /** SSH's login methods, in the dialog's order. */
