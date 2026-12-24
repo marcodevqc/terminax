@@ -40,7 +40,7 @@ export type Config = {
   };
   shell: ShellSpec;
   vault: { auto_lock_minutes: number; restore_workspace: boolean };
-  files: { panel_width: number; show_hidden: boolean; download_dir: string | null; transfers_per_session: number };
+  files: { panel_width: number; show_hidden: boolean; download_dir: string | null; transfers_per_session: number; editor: string; editor_args: string[] };
 };
 
 export const DEFAULT_CONFIG: Config = {
@@ -62,5 +62,5 @@ export const DEFAULT_CONFIG: Config = {
   },
   shell: { program: null, args: [], cwd: null },
   vault: { auto_lock_minutes: 15, restore_workspace: true },
-  files: { panel_width: 380, show_hidden: false, download_dir: null, transfers_per_session: 3 },
+  files: { panel_width: 380, show_hidden: false, download_dir: null, transfers_per_session: 3, editor: "", editor_args: [] },
 };

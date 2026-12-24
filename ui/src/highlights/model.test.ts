@@ -22,6 +22,16 @@ describe("complete lines", () => {
     expect(completeLines(rows(buf), 0, 201).lines[0]!.length).toBe(MAX_LINE);
   });
 
+  it("a line still being written over more than MAX_WRAP rows is read in pieces, not walked back", () => {
+    const get = (i: number): Row => ({ text: "y", wrapped: i > 0 });
+    // Without the bound this waited at row 0 for ever while the line grew.
+    const r = completeLines(get, 0, 100_000);
+    expect(r.next).toBe(100_000);
+    expect(r.lines).toEqual(["y".repeat(MAX_LINE)]);
+    // A short line being written still waits.
+    expect(completeLines(get, 0, MAX_WRAP - 1)).toEqual({ lines: [], next: 0 });
+  });
+
   it("joins wrapped rows, and waits while the cursor is on one of them", () => {
     const buf: Row[] = [
       { text: "aaaa", wrapped: false },

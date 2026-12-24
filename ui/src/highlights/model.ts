@@ -79,9 +79,9 @@ export type Row = { text: string; wrapped: boolean };
  */
 export function completeLines(row: (i: number) => Row | undefined, from: number, cursor: number): { lines: string[]; next: number } {
   let next = cursor;
-  while (next > from && row(next)?.wrapped) next--;
-  // shortcut: a line wrapped over more rows than this is read in pieces of MAX_WRAP rows.
-  if (next - from > MAX_WRAP && row(next)?.wrapped) next = cursor;
+  while (next > from && cursor - next < MAX_WRAP && row(next)?.wrapped) next--;
+  // shortcut: a line still being written over MAX_WRAP rows or more is read in pieces.
+  if (cursor - next >= MAX_WRAP && row(next)?.wrapped) next = cursor;
   const lines: string[] = [];
   for (let i = from; i < next; i++) {
     const r = row(i);
