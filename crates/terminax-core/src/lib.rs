@@ -4,6 +4,7 @@ pub mod config;
 pub mod flow;
 pub mod fsutil;
 pub mod ftp;
+pub mod edit;
 pub mod highlight;
 pub mod import;
 pub mod keys;

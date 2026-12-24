@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { BUILTIN, check, compile, completeLines, MAX_LINE, runBatch, segments, type Row } from "./model";
+import { BUILTIN, check, compile, completeLines, MAX_LINE, MAX_WRAP, runBatch, segments, type Row } from "./model";
 import { Matcher, type WorkerLike } from "./matcher";
 
 const rows = (list: Row[]) => (i: number) => list[i];

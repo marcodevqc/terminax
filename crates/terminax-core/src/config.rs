@@ -28,6 +28,9 @@ pub struct Files {
     /// The local folder downloads went to last.
     pub download_dir: Option<String>,
     pub transfers_per_session: u32,
+    /// The program "Edit" opens a remote file with; empty is the system's default for its type.
+    pub editor: String,
+    pub editor_args: Vec<String>,
 }
 
 impl Default for Files {
@@ -37,6 +40,8 @@ impl Default for Files {
             show_hidden: false,
             download_dir: None,
             transfers_per_session: crate::transfer::DEFAULT_LIMIT as u32,
+            editor: String::new(),
+            editor_args: Vec::new(),
         }
     }
 }
