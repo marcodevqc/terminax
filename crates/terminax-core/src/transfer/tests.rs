@@ -14,6 +14,8 @@ struct Flaky {
     s: Arc<SftpSession>,
     budget: AtomicI64,
     broken: AtomicBool,
+    /// Refuses to write after the start of an existing file, as FTP servers that refuse APPE.
+    no_append: AtomicBool,
 }
 
 impl Flaky {
@@ -22,6 +24,7 @@ impl Flaky {
             s: s.clone(),
             budget: AtomicI64::new(budget),
             broken: AtomicBool::new(false),
+            no_append: AtomicBool::new(false),
         })
     }
 
@@ -61,6 +64,9 @@ impl FileSession for Flaky {
     }
     async fn open_write(&self, path: &[u8], fresh: bool) -> FsResult<SftpFile> {
         self.up()?;
+        if !fresh && self.no_append.load(Ordering::SeqCst) {
+            return Err(FsError::new(path, Reason::NoAppend));
+        }
         self.s.open_write(path, fresh).await
     }
     async fn read(&self, f: &SftpFile, offset: u64, len: u32) -> FsResult<Vec<u8>> {
@@ -145,9 +151,10 @@ impl Rig {
         self.f.root.as_deref().unwrap()
     }
 
-    fn connect(&self, budget: i64) {
-        self.q
-            .attach("pane", Flaky::new(&self.s, budget), "alice@fixture:22");
+    fn connect(&self, budget: i64) -> Arc<Flaky> {
+        let f = Flaky::new(&self.s, budget);
+        self.q.attach("pane", f.clone(), "alice@fixture:22");
+        f
     }
 
     fn add(&self, direction: Direction, remote: &[u8], local: &Path) -> u64 {
@@ -301,6 +308,34 @@ fn a_dropped_connection_resumes_byte_identical_at_any_offset() {
         );
         no_parts(r.remote());
     }
+}
+
+#[test]
+fn an_upload_the_server_cannot_resume_starts_over_and_says_why() {
+    let r = rig(72);
+    fs::create_dir(r.remote().join("up")).unwrap();
+    let src = r.local.join("f.bin");
+    fs::write(&src, data(1_000_000, 3)).unwrap();
+    r.connect(400_000);
+    let id = r.add(Direction::Upload, b"/up", &src);
+    r.wait(id, "waiting", |s| *s == State::Waiting);
+    assert!(
+        r.q.get(id).unwrap().items[0].done > 0,
+        "some bytes landed first"
+    );
+
+    r.connect(NEVER).no_append.store(true, Ordering::SeqCst);
+    let t = r.done(id);
+    assert_eq!(
+        fs::read(r.remote().join("up/f.bin")).unwrap(),
+        data(1_000_000, 3)
+    );
+    assert_eq!(t.items[0].done, 1_000_000, "counted once, not twice");
+    assert_eq!(
+        t.note.as_deref(),
+        Some("This server cannot resume uploads, so f.bin started over")
+    );
+    no_parts(r.remote());
 }
 
 #[test]

@@ -30,6 +30,9 @@ pub enum Reason {
     /// Also a server that stopped answering: either way the Session has to reconnect.
     ConnectionLost,
     NoSftp,
+    /// Writing past the start of an existing file was refused (FTP `APPE`): an upload can only
+    /// start over.
+    NoAppend,
     /// The server's own words, cleaned of control characters.
     Other(String),
 }
@@ -57,6 +60,7 @@ impl FsError {
             Reason::Exists => "exists",
             Reason::ConnectionLost => "connection-lost",
             Reason::NoSftp => "no-sftp",
+            Reason::NoAppend => "no-append",
             Reason::Other(_) => "other",
         }
     }
@@ -71,6 +75,7 @@ impl fmt::Display for FsError {
             Reason::Exists => write!(f, "{p} already exists"),
             Reason::ConnectionLost => write!(f, "The connection was lost"),
             Reason::NoSftp => write!(f, "This server does not offer SFTP"),
+            Reason::NoAppend => write!(f, "This server cannot resume uploads: {p}"),
             Reason::Other(m) if p.is_empty() => write!(f, "{m}"),
             Reason::Other(m) => write!(f, "{m}: {p}"),
         }

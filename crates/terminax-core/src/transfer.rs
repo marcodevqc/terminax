@@ -1011,7 +1011,21 @@ impl<F: FileSession> Queue<F> {
 
         match dir {
             Direction::Download => self.download(id, i, &item, size, offset, fs, ctl).await?,
-            Direction::Upload => self.upload(id, i, &item, size, offset, fs, ctl).await?,
+            Direction::Upload => match self.upload(id, i, &item, size, offset, fs, ctl).await {
+                // The server cannot add to the part it holds: send it all again, once.
+                Err(Stop::Failed(e)) if offset > 0 && e.reason == Reason::NoAppend => {
+                    let name = sftp::display(sftp::basename(&item.remote));
+                    self.update(id, false, |s| {
+                        s.t.items[i].done = 0;
+                        s.samples.clear();
+                        s.t.note = Some(format!(
+                            "This server cannot resume uploads, so {name} started over"
+                        ));
+                    });
+                    self.upload(id, i, &item, size, 0, fs, ctl).await?
+                }
+                r => r?,
+            },
         }
 
         // Complete and the right size: into place.

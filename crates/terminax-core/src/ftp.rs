@@ -1006,14 +1006,20 @@ impl FileSession for FtpSession {
             if st.stream.is_none() {
                 let p = arg(&file.path)?;
                 let ftp = st.ftp.as_mut().ok_or_else(|| lost(&file.path))?;
-                // shortcut: a server that refuses APPE (ProFTPD without AllowStoreRestart) fails a
-                // resumed upload with its own words; restarting it from zero would need the engine.
-                let s = if file.write == Some(true) {
-                    ftp.put_with_stream(&p).await
+                st.stream = Some(if file.write == Some(true) {
+                    ftp.put_with_stream(&p)
+                        .await
+                        .map_err(|e| fail(&file.path, e))?
                 } else {
-                    ftp.append_with_stream(&p).await
-                };
-                st.stream = Some(s.map_err(|e| fail(&file.path, e))?);
+                    // A refused APPE (a ProFTPD `<Limit APPE>`, servers without it): the
+                    // Transfer Queue starts the upload over with STOR.
+                    ftp.append_with_stream(&p).await.map_err(|e| match e {
+                        FtpError::UnexpectedResponse(_) => {
+                            FsError::new(&file.path, Reason::NoAppend)
+                        }
+                        e => fail(&file.path, e),
+                    })?
+                });
             }
             st.stream
                 .as_mut()

@@ -305,32 +305,40 @@ fn certificates_are_trusted_like_host_keys() {
     }
 }
 
+/// Until `id` is done; with `pause_at`, it must really pause once part-way, so it resumes.
 fn wait(q: &Queue<FtpSession>, id: u64, pause_at: Option<u64>) {
     let start = Instant::now();
-    let mut paused = pause_at.is_none();
+    let (mut asked, mut paused) = (pause_at.is_none(), pause_at.is_none());
     loop {
         let v = q.list().into_iter().find(|v| v.id == id).unwrap();
         match v.state {
-            State::Done => return,
-            State::Failed { reason } => panic!("failed: {reason}"),
-            State::Running if !paused && v.done >= pause_at.unwrap() => {
-                q.pause(id);
-                paused = true;
+            State::Done => {
+                assert!(paused, "finished before it could be paused");
+                return;
             }
-            State::Paused => q.resume(id),
+            State::Failed { reason } => panic!("failed: {reason}"),
+            State::Running if !asked && v.done >= pause_at.unwrap() => {
+                q.pause(id);
+                asked = true;
+            }
+            State::Paused => {
+                paused = true;
+                q.resume(id);
+            }
             _ => {}
         }
         assert!(
             start.elapsed() < Duration::from_secs(120),
             "too slow: {v:?}"
         );
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_micros(200));
     }
 }
 
 fn tree(root: &Path) {
     std::fs::create_dir_all(root.join("nested/deeper")).unwrap();
-    let mut big = vec![0u8; 3 << 20];
+    // Big enough that a loopback transfer is still running when the test pauses it.
+    let mut big = vec![0u8; 64 << 20];
     for (i, b) in big.iter_mut().enumerate() {
         *b = (i * 7919 % 251) as u8;
     }
@@ -406,6 +414,41 @@ fn transfers_implicit_tls_vsftpd() {
     if enabled() {
         round_trip(IMPLICIT, Security::Implicit);
     }
+}
+
+/// APPE refused (`<Limit APPE>` in this folder): a paused upload starts over.
+#[test]
+fn an_upload_proftpd_cannot_resume_starts_over() {
+    if !enabled() {
+        return;
+    }
+    let s = Arc::new(dave(PROFTPD, Security::Explicit));
+    // Made by setup.sh: ProFTPD applies its <Directory> only to folders there at startup.
+    let remote = b"/home/dave/norestart";
+    let base = std::env::temp_dir().join(format!("terminax-ftp-nr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    tree(&base);
+    let q: Queue<FtpSession> = Queue::new(|_| {});
+    q.attach("dave", s.clone(), "dave@ftp");
+    let up = q.add(Request {
+        group: "dave".into(),
+        session: "dave@ftp".into(),
+        profile: None,
+        direction: Direction::Upload,
+        remote: remote.to_vec(),
+        local: base.join("big.bin"),
+    });
+    wait(&q, up, Some(1 << 20));
+    let t = q.get(up).unwrap();
+    assert_eq!(
+        t.note.as_deref(),
+        Some("This server cannot resume uploads, so big.bin started over")
+    );
+    let v = list(&s, remote).unwrap();
+    assert_eq!(find(&v, b"big.bin").size, 64 << 20);
+    assert!(v.iter().all(|e| !e.name.ends_with(b".terminax-part")));
+    block(s.remove_file(b"/home/dave/norestart/big.bin")).unwrap();
+    std::fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
