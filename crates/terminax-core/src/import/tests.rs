@@ -73,7 +73,7 @@ fn config(main: &str, files: &[(&str, &str)]) -> Plan {
         home: "/home/ann",
         user: "ann",
     };
-    let mut include = |pattern: &str| {
+    let mut include = |pattern: &str, _left: usize| {
         files
             .iter()
             .filter(|(name, _)| ssh_config_wild(pattern, name))
@@ -273,7 +273,7 @@ fn parsers_survive_garbage() {
                 home: "/h",
                 user: "u",
             };
-            let _ = ssh_config::parse(&v, &env, &mut |_| vec![]);
+            let _ = ssh_config::parse(&v, &env, &mut |_, _| vec![]);
         }
     }
 }
@@ -290,12 +290,32 @@ fn includes_are_read_from_disk_by_glob() {
     ] {
         std::fs::write(dir.join(name), body).unwrap();
     }
-    let got = ssh_config::read_include(&format!("{}/conf.d/*.conf", dir.display()));
+    let got = ssh_config::read_include(&format!("{}/conf.d/*.conf", dir.display()), MAX_FILE);
     let bodies: Vec<_> = got.iter().map(|(_, d)| d.as_slice()).collect();
     assert_eq!(bodies, [b"A", b"B"], "name order, no dot files, no folders");
-    let one = ssh_config::read_include(&format!("{}/c?n*/c.txt", dir.display()));
+    let one = ssh_config::read_include(&format!("{}/c?n*/c.txt", dir.display()), MAX_FILE);
     assert_eq!(one.len(), 1, "globs in a folder part too");
-    assert!(ssh_config::read_include(&format!("{}/missing/*", dir.display())).is_empty());
+    assert!(ssh_config::read_include(&format!("{}/missing/*", dir.display()), MAX_FILE).is_empty());
+    // The byte budget: reading stops at the first file past it, which shows one byte too many.
+    let tight = ssh_config::read_include(&format!("{}/conf.d/*", dir.display()), 1);
+    assert_eq!(
+        tight.iter().map(|(_, d)| d.len()).collect::<Vec<_>>(),
+        [1, 1]
+    );
+    let none = ssh_config::read_include(&format!("{}/conf.d/*", dir.display()), 0);
+    assert_eq!(none.len(), 1);
+    // Network and device paths are never opened.
+    for p in [
+        r"\\server\share\x",
+        "//server/share/x",
+        r"\\?\UNC\s\x",
+        r"/\\s\x",
+        r"\\.\pipe\x",
+    ] {
+        assert!(!local(p), "{p}");
+        assert!(ssh_config::read_include(p, MAX_FILE).is_empty());
+    }
+    assert!(local("/home/ann/.ssh/config") && local(r"C:\Users\ann\key.ppk"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

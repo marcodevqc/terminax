@@ -228,6 +228,14 @@ impl Builder {
     }
 }
 
+/// Whether `path` may be opened: never a network or device path (`\\server\share`,
+/// `//server/share`, `\\?\...`, `\\.\...`), which on Windows would reach out to
+/// another machine (leaking the user's NTLM hash) just to read an imported file's reference.
+pub fn local(path: &str) -> bool {
+    let mut c = path.chars();
+    !matches!((c.next(), c.next()), (Some('/' | '\\'), Some('/' | '\\')))
+}
+
 /// The text of a file: UTF-16 with a byte-order mark (regedit's default), UTF-8, or else
 /// Windows' ANSI read as Latin-1. `None` past [`MAX_FILE`].
 fn decode(bytes: &[u8]) -> Option<String> {

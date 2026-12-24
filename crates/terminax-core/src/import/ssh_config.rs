@@ -17,11 +17,14 @@ const MAX_MATCHES: usize = 256;
 const MAX_KEPT: usize = 20_000;
 /// Most Host names turned into Profiles.
 const MAX_HOSTS: usize = 1000;
+/// Most `Include` patterns followed in all, nested ones counted.
+const MAX_INCLUDES: usize = 1000;
 
 /// What is left to read: bytes of included files, and names plus settings kept.
 struct Budget {
     bytes: usize,
     kept: usize,
+    includes: usize,
 }
 
 impl Budget {
@@ -42,9 +45,10 @@ pub struct Env<'a> {
     pub user: &'a str,
 }
 
-/// Every file an `Include` names, with its contents. `pattern` is an absolute path that may
-/// hold `*` and `?`.
-pub type Includer<'a> = dyn FnMut(&str) -> Vec<(String, Vec<u8>)> + 'a;
+/// Every file an `Include` names, with its contents, reading no more than the byte budget
+/// given (plus one byte, so a file past it shows). `pattern` is an absolute path that may hold
+/// `*` and `?`.
+pub type Includer<'a> = dyn FnMut(&str, usize) -> Vec<(String, Vec<u8>)> + 'a;
 
 struct Block {
     /// `None`: before any `Host` line, which applies to every host.
@@ -74,6 +78,7 @@ pub fn parse(main: &[u8], env: &Env, include: &mut Includer) -> Plan {
     let mut budget = Budget {
         bytes: MAX_FILE,
         kept: MAX_KEPT,
+        includes: MAX_INCLUDES,
     };
     read(main, 0, env, include, &mut blocks, &mut b, &mut budget);
 
@@ -180,13 +185,18 @@ fn read(
             "include" => {
                 let open = blocks.last().map(|x| (x.hosts.clone(), x.matched));
                 for arg in args {
+                    if budget.includes == 0 {
+                        b.note("Only the first 1000 Includes were followed.");
+                        break;
+                    }
+                    budget.includes -= 1;
                     let pattern = expand(&arg, env, None, None);
                     let pattern = if Path::new(&pattern).is_absolute() {
                         pattern
                     } else {
                         format!("{}/.ssh/{pattern}", env.home)
                     };
-                    for (_, data) in include(&pattern) {
+                    for (_, data) in include(&pattern, budget.bytes) {
                         if data.len() > budget.bytes {
                             b.note("Included files past 4 MB in all were not read.");
                             break;
@@ -394,8 +404,12 @@ fn wild(pattern: &str, text: &str) -> bool {
 }
 
 /// Read the files an `Include` pattern names from disk: `*` and `?` in any part of the path,
-/// matches in name order, regular files only, each capped at [`MAX_FILE`].
-pub fn read_include(pattern: &str) -> Vec<(String, Vec<u8>)> {
+/// matches in name order, regular files only, `left` bytes in all (see [`Includer`]). Network
+/// and device paths are never opened (see [`super::local`]).
+pub fn read_include(pattern: &str, left: usize) -> Vec<(String, Vec<u8>)> {
+    if !super::local(pattern) {
+        return Vec::new();
+    }
     let mut found = vec![PathBuf::new()];
     for part in Path::new(pattern).components() {
         let part = part.as_os_str().to_string_lossy();
@@ -420,15 +434,23 @@ pub fn read_include(pattern: &str) -> Vec<(String, Vec<u8>)> {
         next.truncate(MAX_MATCHES);
         found = next;
     }
-    found
-        .into_iter()
-        .filter(|p| p.is_file())
-        .filter_map(|p| {
-            use std::io::Read;
-            let mut data = Vec::new();
-            let f = std::fs::File::open(&p).ok()?;
-            f.take(MAX_FILE as u64 + 1).read_to_end(&mut data).ok()?;
-            Some((p.to_string_lossy().into_owned(), data))
-        })
-        .collect()
+    let mut left = left;
+    let mut out = Vec::new();
+    for p in found.into_iter().filter(|p| p.is_file()) {
+        use std::io::Read;
+        let mut data = Vec::new();
+        let Ok(f) = std::fs::File::open(&p) else {
+            continue;
+        };
+        if f.take(left as u64 + 1).read_to_end(&mut data).is_err() {
+            continue;
+        }
+        let over = data.len() > left;
+        left = left.saturating_sub(data.len());
+        out.push((p.to_string_lossy().into_owned(), data));
+        if over {
+            break;
+        }
+    }
+    out
 }
