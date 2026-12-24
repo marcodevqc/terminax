@@ -198,14 +198,27 @@ mod tests {
         let mut same = before.clone();
         same.triggers[0].name = "Renamed".into();
         revoke_changed(&mut same, &before);
-        assert_eq!(same.triggers[0].allowed, ["web-1"], "a new name keeps the yes");
+        assert_eq!(
+            same.triggers[0].allowed,
+            ["web-1"],
+            "a new name keeps the yes"
+        );
         let mut changed = before.clone();
-        changed.triggers[0].action = Action::Send { text: "rm -rf ~".into(), enter: true };
+        changed.triggers[0].action = Action::Send {
+            text: "rm -rf ~".into(),
+            enter: true,
+        };
         revoke_changed(&mut changed, &before);
-        assert!(changed.triggers[0].allowed.is_empty(), "new text: asked again");
+        assert!(
+            changed.triggers[0].allowed.is_empty(),
+            "new text: asked again"
+        );
         let mut pattern = before.clone();
         pattern.triggers[0].pattern = ".*".into();
         revoke_changed(&mut pattern, &before);
-        assert!(pattern.triggers[0].allowed.is_empty(), "new pattern: asked again");
+        assert!(
+            pattern.triggers[0].allowed.is_empty(),
+            "new pattern: asked again"
+        );
     }
 }
