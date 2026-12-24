@@ -27,6 +27,9 @@ sleep 2; done'";
 pub const DF_SCRIPT: &str = "sh -c 'case $(uname -s) in Linux) ;; *) exit 0;; esac; \
 while :; do echo @@S; echo @@D; df -P -k 2>/dev/null; echo @@E; sleep 10; done'";
 
+/// The least time between two figures sent on, whatever the server sends (it sends every 2 s).
+const MIN_GAP: Duration = Duration::from_millis(500);
+
 /// Disk figures older than this are marked [`Stats::disks_stale`].
 pub const DF_STALL: Duration = Duration::from_secs(30);
 
@@ -455,6 +458,7 @@ pub async fn run(link: Link, mut stop: oneshot::Receiver<()>, mut emit: impl FnM
     let (mut reader, mut df_reader) = (Reader::default(), Reader::disks());
     let (mut disks, mut df_last) = (Vec::new(), Instant::now());
     let (mut last, mut stalled) = (Instant::now(), false);
+    let mut sent: Option<Instant> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let close = async |ch: russh::Channel<russh::client::Msg>, df: Option<russh::Channel<_>>| {
         let _ = ch.close().await;
@@ -469,15 +473,22 @@ pub async fn run(link: Link, mut stop: oneshot::Receiver<()>, mut emit: impl FnM
                 Some(ChannelMsg::Data { data }) => {
                     let now = Instant::now();
                     (last, stalled) = (now, false);
+                    let mut latest = None;
                     for e in reader.feed(&data, now) {
-                        emit(match e {
-                            Event::Stats(mut s) => {
-                                s.disks = disks.clone();
-                                s.disks_stale = df_ok && now - df_last > DF_STALL;
-                                Event::Stats(s)
-                            }
-                            e => e,
-                        });
+                        match e {
+                            Event::Stats(s) => latest = Some(s),
+                            e => emit(e),
+                        }
+                    }
+                    // A server can pack many tiny samples into one message: the UI gets the
+                    // latest one, at most every MIN_GAP, whatever the server sends.
+                    if let Some(mut s) = latest
+                        && sent.is_none_or(|t: Instant| now - t >= MIN_GAP)
+                    {
+                        sent = Some(now);
+                        s.disks = disks.clone();
+                        s.disks_stale = df_ok && now - df_last > DF_STALL;
+                        emit(Event::Stats(s));
                     }
                 }
                 None | Some(ChannelMsg::Close) => {
