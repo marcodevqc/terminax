@@ -13,6 +13,9 @@ pub enum Mode {
     Raw,
 }
 
+/// Longest line kept before it is written out as is.
+const MAX_LINE: usize = 64 * 1024;
+
 /// Turns terminal output into the text it put on screen, a line at a time.
 #[derive(Default)]
 pub struct Plain {
@@ -55,6 +58,12 @@ impl Plain {
         self.partial = rest;
         for c in text.chars() {
             self.state = match (self.state, c) {
+                // As in xterm: CAN and SUB abort a sequence; ESC aborts it and starts another.
+                (
+                    Parse::AfterEsc | Parse::Csi | Parse::Str | Parse::AfterStrEsc,
+                    '\x18' | '\x1a',
+                ) => Parse::Text,
+                (Parse::AfterEsc | Parse::Csi, '\x1b') => Parse::AfterEsc,
                 (Parse::Text, '\x1b') => Parse::AfterEsc,
                 (Parse::Text, '\n') => {
                     out.push(
@@ -97,8 +106,22 @@ impl Plain {
                 (Parse::Str, '\x1b') => Parse::AfterStrEsc,
                 (Parse::Str, _) => Parse::Str,
                 (Parse::AfterStrEsc, '\\') => Parse::Text,
-                (Parse::AfterStrEsc, _) => Parse::Str,
+                (Parse::AfterStrEsc, '\x1b') => Parse::AfterEsc,
+                (Parse::AfterStrEsc, '[') => Parse::Csi,
+                (Parse::AfterStrEsc, ']' | 'P' | '_' | '^' | 'X') => Parse::Str,
+                (Parse::AfterStrEsc, _) => Parse::Text,
             };
+            // Output that never ends a line still reaches the log, in bounded pieces.
+            if self.col >= MAX_LINE || self.line.len() >= MAX_LINE {
+                out.push(
+                    self.line
+                        .drain(..)
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned(),
+                );
+                self.col = 0;
+            }
         }
         out
     }
@@ -155,7 +178,12 @@ impl Log {
         let mut path = folder.join(format!("{}-{start}.{ext}", safe(name)));
         let mut n = 1;
         let file = loop {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            let mut o = OpenOptions::new();
+            o.write(true).create_new(true);
+            // Owner only: a log can hold whatever the Session showed.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+            match o.open(&path) {
                 Ok(f) => break f,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 100 => {
                     n += 1;
@@ -295,6 +323,38 @@ mod tests {
 
         let again = Log::create(&dir, "web", Mode::Raw, false).unwrap();
         assert_ne!(again.path(), raw, "never overwrites an earlier log");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn aborted_and_unterminated_sequences_hide_nothing_after_them() {
+        let mut p = Plain::default();
+        // An OSC cut by ESC [ starts a CSI; CAN ends a DCS; ESC inside a CSI starts over.
+        let lines =
+            p.feed(b"\x1b]0;x\x1b[31mone\n\x1bPq\x18two\n\x1b[3\x1b[0mthree\n\x1b]0;\x1b\\four\n");
+        assert_eq!(lines, ["one", "two", "three", "four"]);
+    }
+
+    #[test]
+    fn a_line_that_never_ends_is_written_in_pieces() {
+        let mut p = Plain::default();
+        let lines = p.feed(&vec![b'\t'; MAX_LINE]);
+        assert!(!lines.is_empty() && p.line.len() < MAX_LINE);
+        let lines = p.feed(&vec![b'a'; MAX_LINE * 2 + 5]);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(p.rest().map(|r| r.len()), Some(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logs_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("terminax-logmode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let l = Log::create(&dir, "x", Mode::Plain, false).unwrap();
+        let mode = std::fs::metadata(l.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
