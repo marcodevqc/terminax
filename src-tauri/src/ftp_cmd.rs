@@ -13,6 +13,7 @@ use terminax_core::sftp::{FileSession, path_to_ui};
 use terminax_core::ssh::{self, Failure, Field, Prompt};
 use zeroize::Zeroizing;
 
+use crate::Sessions;
 use crate::sftp_cmd::{Opened, Sftps};
 use crate::ssh_cmd::{PendingKeys, Prompts, other, pending_key};
 use crate::vault_cmd::{VaultState, password_key, remember_connection, save_secret};
@@ -20,13 +21,21 @@ use crate::vault_cmd::{VaultState, password_key, remember_connection, save_secre
 /// Wrong passwords before the login gives up.
 const TRIES: usize = 3;
 
+/// `protocol`, `host` and `port` are what the Pane showed the user: a Profile changed since
+/// is refused rather than reached. `accept_plain`: the user just accepted the plain-FTP warning.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn ftp_open(
+    sessions: State<'_, Sessions>,
     sftps: State<'_, Sftps>,
     vault: State<'_, VaultState>,
     pending: State<'_, PendingKeys>,
     prompts: State<'_, Prompts>,
     profile_id: String,
+    protocol: Protocol,
+    host: String,
+    port: u16,
+    accept_plain: bool,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Opened, Failure> {
     // Everything from one look at the Vault, under its lock (see `Prompts::watch`).
@@ -44,6 +53,17 @@ pub async fn ftp_open(
             .ok_or_else(|| other("This Profile no longer exists"))?;
         if !p.protocol.is_ftp() {
             return Err(other("This Profile does not use FTP"));
+        }
+        if (p.protocol, p.host.as_str(), p.port) != (protocol, host.as_str(), port) {
+            return Err(other(
+                "This Profile changed: close the Tab and open it again",
+            ));
+        }
+        // The warning is enforced here, not only shown: nothing goes out in the clear unasked.
+        if p.protocol == Protocol::Ftp && !p.plain_ok && !accept_plain {
+            return Err(other(
+                "Plain FTP is not encrypted: accept the warning to connect",
+            ));
         }
         let saved = v
             .store
@@ -178,7 +198,7 @@ pub async fn ftp_open(
     if *locked.borrow() != epoch {
         return Err(Failure::Cancelled);
     }
-    let id = sftps.add((0, Arc::new(Remote::Ftp(s)), dest));
+    let id = sftps.add(&sessions, (0, Arc::new(Remote::Ftp(s)), dest));
     Ok(Opened {
         id,
         home: path_to_ui(&home),

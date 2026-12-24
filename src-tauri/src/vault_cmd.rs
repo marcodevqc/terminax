@@ -170,10 +170,18 @@ pub async fn vault_unlock_keychain(
 }
 
 #[tauri::command]
-pub fn vault_lock(state: State<'_, VaultState>, prompts: State<'_, crate::ssh_cmd::Prompts>) {
+pub fn vault_lock(
+    state: State<'_, VaultState>,
+    prompts: State<'_, crate::ssh_cmd::Prompts>,
+    sftps: State<'_, crate::sftp_cmd::Sftps>,
+) {
     let mut open = state.open.lock().unwrap();
     // Under the same lock that logins read secrets under: none finishes on a pre-lock read.
     prompts.cancel_all();
+    // FTP Sessions keep their password to open more connections; it goes with the Vault.
+    for (_, fs, _) in sftps.live.lock().unwrap().values() {
+        fs.forget_password();
+    }
     state.generation.fetch_add(1, Ordering::SeqCst);
     // Dropping the Vault wipes its keys and contents.
     open.take();

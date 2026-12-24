@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -17,10 +17,10 @@ use terminax_core::sftp::{
 use terminax_core::ssh;
 
 use crate::Sessions;
+use crate::transfer_cmd::Transfers;
 
 #[derive(Default)]
 pub struct Sftps {
-    next: AtomicU32,
     /// By id: the SSH Session an SFTP Session rides on (0 for FTP, which has none), the File
     /// Session, and the server it reaches.
     pub(crate) live: Mutex<HashMap<u32, Live>>,
@@ -35,8 +35,10 @@ impl Sftps {
         self.live.lock().unwrap().retain(|_, (s, ..)| *s != session);
     }
 
-    pub(crate) fn add(&self, live: Live) -> u32 {
-        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+    /// Ids come from the Sessions' counter: a Pane holds an FTP File Session's id where an SSH
+    /// Session's would be, and the two must never name each other.
+    pub(crate) fn add(&self, sessions: &Sessions, live: Live) -> u32 {
+        let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
         self.live.lock().unwrap().insert(id, live);
         id
     }
@@ -91,7 +93,7 @@ pub async fn sftp_open(
     if !sessions.links.lock().unwrap().contains_key(&session_id) {
         return Err(FsError::new(b"", Reason::ConnectionLost));
     }
-    let id = sftps.add((session_id, Arc::new(Remote::Sftp(s)), dest));
+    let id = sftps.add(&sessions, (session_id, Arc::new(Remote::Sftp(s)), dest));
     Ok(Opened {
         id,
         home: path_to_ui(&home),
@@ -99,8 +101,14 @@ pub async fn sftp_open(
 }
 
 #[tauri::command]
-pub fn sftp_close(sftps: State<'_, Sftps>, id: u32) {
-    sftps.live.lock().unwrap().remove(&id);
+pub fn sftp_close(sftps: State<'_, Sftps>, transfers: State<'_, Transfers>, id: u32) {
+    let gone = sftps.live.lock().unwrap().remove(&id);
+    // An FTP Session has no SSH Session whose end closes it: wipe its password and let the
+    // queue drop it, so it does not outlive its Tab.
+    if let Some((0, fs, _)) = gone {
+        fs.forget_password();
+        transfers.detach_fs(&fs);
+    }
 }
 
 /// Batches of entries go out on `on_batch` as they arrive (the first at once).

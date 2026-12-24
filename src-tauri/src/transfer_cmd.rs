@@ -37,6 +37,10 @@ impl Transfers {
     pub fn cancel_profile(&self, id: &str) {
         self.queue.cancel_profile(id);
     }
+
+    pub fn detach_fs(&self, fs: &Arc<Remote>) {
+        self.queue.detach_fs(fs);
+    }
 }
 
 impl Default for Transfers {

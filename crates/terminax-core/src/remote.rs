@@ -29,6 +29,15 @@ macro_rules! each {
     };
 }
 
+impl Remote {
+    /// See [`FtpSession::forget_password`]; an SFTP Session holds no password.
+    pub fn forget_password(&self) {
+        if let Remote::Ftp(s) = self {
+            s.forget_password();
+        }
+    }
+}
+
 impl FileSession for Remote {
     type File = RemoteFile;
 

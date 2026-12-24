@@ -12,8 +12,10 @@ import { adoptFs, unfinished, useFiles } from "./store";
 
 class FtpConnector implements Remote {
   private busy = false;
-  /** The plaintext warning was just accepted; asked again on every new connect. */
-  private accepted = false;
+  /** The plaintext warning was just accepted; it is shown again on every connect the user starts. */
+  private justAccepted = false;
+  /** Accepted once in this Pane: an automatic reconnect after a drop does not ask again. */
+  private plainAccepted = false;
   private promptId: number | null = null;
   disposed = false;
 
@@ -27,12 +29,12 @@ class FtpConnector implements Remote {
   async connectSsh(again = false) {
     const p = useStore.getState().paneProfiles[this.paneId];
     if (!p || this.busy || this.disposed) return;
-    if (p.protocol === "ftp" && !p.plain_ok && !this.accepted && !again) return this.info({ ssh: { phase: "plain" }, session: null });
-    this.accepted = false;
+    if (p.protocol === "ftp" && !p.plain_ok && !this.justAccepted && !again) return this.info({ ssh: { phase: "plain" }, session: null });
+    this.justAccepted = false;
     this.busy = true;
     this.info({ ssh: { phase: "connecting" }, exited: false });
     try {
-      const s = await ftpOpen(p.id, (id, prompt) => {
+      const s = await ftpOpen({ ...p, protocol: p.protocol ?? "ftp" }, this.plainAccepted, (id, prompt) => {
         if (this.disposed) return void sshPromptAnswer(id, null);
         this.promptId = id;
         this.info({ ssh: { phase: "prompt", id, prompt } });
@@ -50,7 +52,7 @@ class FtpConnector implements Remote {
   }
 
   connectPlain() {
-    this.accepted = true;
+    this.justAccepted = this.plainAccepted = true;
     void this.connectSsh();
   }
 
@@ -78,11 +80,14 @@ export function FtpPane({ paneId, active }: { paneId: string; active: boolean })
     };
   }, [paneId]);
 
+  // Once per drop: a Transfer still waiting after the new login is left for the user, never retried in a loop.
   useEffect(() => {
-    if (!waiting || ssh) return;
-    const t = setTimeout(() => void (remotes.get(paneId) as FtpConnector | undefined)?.connectSsh(true), 1500);
+    if (!waiting) return;
+    const t = setTimeout(() => {
+      if (!useStore.getState().panes[paneId]?.ssh) void (remotes.get(paneId) as FtpConnector | undefined)?.connectSsh(true);
+    }, 1500);
     return () => clearTimeout(t);
-  }, [waiting, ssh, paneId]);
+  }, [waiting, paneId]);
 
   return (
     <div className="relative flex h-full w-full min-w-0">

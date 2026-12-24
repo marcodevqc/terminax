@@ -159,8 +159,11 @@ struct Feats {
 }
 
 struct Cfg {
+    /// Its `password` is moved to [`Cfg::password`] on connect.
     target: Target,
     tls: Option<Arc<Pinned>>,
+    /// For new pool connections; `None` once the Vault is locked, so no more can be made.
+    password: Mutex<Option<Zeroizing<String>>>,
 }
 
 pub struct FtpSession {
@@ -385,6 +388,14 @@ fn passive(
 /// One logged-in control connection; the error is for the user.
 async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
     let t = &cfg.target;
+    let secret = cfg
+        .password
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| Failure::Unreachable {
+            reason: "the Vault was locked: log in again".into(),
+        })?;
     let net = |e: io::Error| match e.kind() {
         io::ErrorKind::ConnectionRefused => Failure::Unreachable {
             reason: format!("{} refused the connection", t.host),
@@ -481,7 +492,7 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
     let mut ftp = ftp.passive_stream_builder(passive);
     let user = t.user.as_deref().unwrap_or("anonymous");
     let pass: &str = if t.user.is_some() {
-        &t.password
+        &secret
     } else {
         "anonymous@"
     };
@@ -509,7 +520,8 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
 
 /// Log in; trust problems come back as [`Failure::UnknownHost`] or [`Failure::ChangedHost`]
 /// with the certificate's fingerprint, as for SSH.
-pub async fn connect(target: Target) -> Result<FtpSession, Failure> {
+pub async fn connect(mut target: Target) -> Result<FtpSession, Failure> {
+    let password = std::mem::take(&mut target.password);
     let tls = (target.security != Security::None).then(|| {
         // The ring provider has no post-quantum key exchange; FTPS servers do not offer one either.
         #[allow(deprecated)]
@@ -520,7 +532,11 @@ pub async fn connect(target: Target) -> Result<FtpSession, Failure> {
             provider,
         })
     });
-    let cfg = Arc::new(Cfg { target, tls });
+    let cfg = Arc::new(Cfg {
+        target,
+        tls,
+        password: Mutex::new(Some(password)),
+    });
     let (ftp, feats) = tokio::time::timeout(TIMEOUT * 2, dial(&cfg))
         .await
         .map_err(|_| Failure::Unreachable {
@@ -537,6 +553,12 @@ pub async fn connect(target: Target) -> Result<FtpSession, Failure> {
 }
 
 impl FtpSession {
+    /// Wipe the password (the Vault was locked, or the Tab closed): connections already open
+    /// carry on, new ones fail as a lost connection until the user logs in again.
+    pub fn forget_password(&self) {
+        self.cfg.password.lock().unwrap().take();
+    }
+
     /// A connection for one command; give it back with [`Self::put`] once it is clean.
     async fn take(&self, path: &[u8]) -> FsResult<Ftp> {
         loop {

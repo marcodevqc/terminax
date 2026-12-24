@@ -520,6 +520,11 @@ impl<F: FileSession> Queue<F> {
         self.with(|s| s.sessions.remove(group));
     }
 
+    /// Let go of `fs` wherever it is attached (its Tab closed), so it can be dropped.
+    pub fn detach_fs(&self, fs: &Arc<F>) {
+        self.with(|s| s.sessions.retain(|_, (f, _)| !Arc::ptr_eq(f, fs)));
+    }
+
     pub fn get(&self, id: u64) -> Option<Transfer> {
         self.with(|s| s.slots.iter().find(|x| x.t.id == id).map(|x| x.t.clone()))
     }

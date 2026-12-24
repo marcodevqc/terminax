@@ -48,13 +48,17 @@ export async function pickDownloadFolder(last: string | null): Promise<string | 
   return typeof p === "string" ? p : null;
 }
 
-/** Log in to an FTP or FTPS Profile; password questions arrive on `onPrompt`. Once open it is
- * used like an SFTP Session (same id space and commands). */
-export async function ftpOpen(profileId: string, onPrompt: (id: number, prompt: SshPrompt) => void): Promise<{ id: number; home: string }> {
+/** Log in to an FTP or FTPS Profile as the Pane showed it (a Profile changed since is refused);
+ * password questions arrive on `onPrompt`. Once open it is used like an SFTP Session. */
+export async function ftpOpen(
+  p: { id: string; protocol: string; host: string; port: number },
+  acceptPlain: boolean,
+  onPrompt: (id: number, prompt: SshPrompt) => void,
+): Promise<{ id: number; home: string }> {
   if (!inTauri) return demoFs.open();
   const ch = new Channel<{ prompt: { id: number; prompt: SshPrompt } }>();
   ch.onmessage = (m) => "prompt" in m && onPrompt(m.prompt.id, m.prompt.prompt);
-  return invoke<{ id: number; home: string }>("ftp_open", { profileId, onEvent: ch });
+  return invoke<{ id: number; home: string }>("ftp_open", { profileId: p.id, protocol: p.protocol, host: p.host, port: p.port, acceptPlain, onEvent: ch });
 }
 
 export const sftpOpen = (sessionId: number) => (inTauri ? invoke<{ id: number; home: string }>("sftp_open", { sessionId }) : demoFs.open());

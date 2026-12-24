@@ -92,6 +92,23 @@ fn vsftpd_lists_and_edits_over_list() {
     edits(&s, b"/home/dave/edits-plain");
     removing_a_link_keeps_its_target(&s);
     a_write_only_folder_never_hides_a_file(&s);
+    a_forgotten_password_opens_no_more_connections(s);
+}
+
+/// After the Vault locks: the connection already open still answers, a new one is refused.
+fn a_forgotten_password_opens_no_more_connections(s: FtpSession) {
+    s.forget_password();
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    let (mut fa, mut fb) = (|v: Vec<Entry>| a.extend(v), |v: Vec<Entry>| b.extend(v));
+    // Both at once: the first takes the idle connection, the second must dial.
+    let (one, two) = block(async {
+        futures::join!(
+            s.list(b"/home/dave", &mut fa),
+            s.list(b"/home/dave", &mut fb)
+        )
+    });
+    assert!(one.is_ok());
+    assert_eq!(two.unwrap_err().reason, Reason::ConnectionLost);
 }
 
 /// A folder dave may write into but not list (vsftpd shows it as empty): an existing file is
