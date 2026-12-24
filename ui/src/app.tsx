@@ -10,6 +10,10 @@ import { VaultView } from "@/vault/vault-view";
 import { useAutoLock } from "@/vault/use-auto-lock";
 import { Sidebar } from "@/profiles/sidebar";
 import { CommandPalette } from "@/workspace/command-palette";
+import { ImportDialog } from "@/profiles/import-dialog";
+import { TransferDrawer } from "@/files/transfer-drawer";
+import { useFiles } from "@/files/store";
+import { CloseGuard, useDesktopDrop } from "@/files/window";
 
 export function App() {
   const ready = useStore((s) => s.ready);
@@ -22,8 +26,9 @@ export function App() {
   const sidebar = useStore((s) => s.sidebar);
 
   useEffect(() => {
-    void useStore.getState().init();
+    void useStore.getState().init().then(() => useFiles.getState().subscribe());
   }, []);
+  useDesktopDrop();
 
   useEffect(() => {
     document.documentElement.dataset.density = density;
@@ -38,6 +43,7 @@ export function App() {
         <div className="flex min-h-0">
           {sidebar && <Sidebar />}
           <main className="relative min-h-0 min-w-0 flex-1">
+            <TransferDrawer />
             {tabs.map((t) => (
               <section
                 key={t.id}
@@ -55,6 +61,8 @@ export function App() {
         <StatusBar />
       </div>
       <CommandPalette />
+      <ImportDialog />
+      <CloseGuard />
     </TooltipProvider>
   );
 }

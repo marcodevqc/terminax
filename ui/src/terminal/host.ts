@@ -11,11 +11,12 @@ import { ImageAddon } from "@xterm/addon-image";
 import { LigaturesAddon } from "@xterm/addon-ligatures";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Profile } from "@/profiles/model";
-import { failureState, inTauri, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, sshPromptAnswer, type Login, type SessionEvent, type SshState } from "@/lib/ipc";
+import { failureState, inTauri, telnetOpen, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, sshPromptAnswer, type Login, type SessionEvent, type SshState } from "@/lib/ipc";
 import { readClipboard, writeClipboard } from "@/lib/clipboard";
 import type { Config, Theme } from "@/theme/types";
 import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
 import { pasteLines, pastePayload, sanitizePaste } from "./paste";
+import { FOLLOW_LINES } from "@/files/model";
 
 export type PaneInfo = {
   cwd: string | null;
@@ -30,6 +31,10 @@ export type PaneInfo = {
   ssh: SshState | null;
   /** The login method that connected this SSH Pane. */
   login: Login | null;
+  /** The backend Session while it runs; the File Panel opens SFTP on it. */
+  session: number | null;
+  /** The SSH Session's first prompt is up (see `firstPrompt`). */
+  settled?: boolean;
 };
 
 export type HostEvents = {
@@ -162,6 +167,7 @@ export class TermHost {
         const m = parseOsc133(data);
         if (!m) return false;
         if (m.kind === "prompt-start") {
+          this.promptSeen?.();
           const marker = term.registerMarker(0);
           if (marker) {
             this.prompts.push(marker);
@@ -342,10 +348,37 @@ export class TermHost {
   /** The prompt shown in this Pane, if any; cancelled if the Pane closes. */
   private promptId: number | null = null;
 
-  /** (Re)connect an SSH Pane. Questions (passwords, passphrases, codes) arrive as prompts. */
+  /** (Re)connect a Telnet Pane; `accepted` once the user has read the plaintext warning. */
+  private async connectTelnet(p: Profile, accepted: boolean) {
+    if (!p.plain_ok && !accepted) return this.events.info({ ssh: { phase: "plain" }, exited: false, login: null });
+    this.connecting = true;
+    this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null });
+    const { cols, rows } = this.term;
+    try {
+      const id = await telnetOpen(p, accepted, cols, rows, (e) => this.onEvent(e));
+      if (!this.adopt(id)) return;
+      this.lastSize = { cols, rows };
+      this.events.info({ ssh: null, session: id, cwd: null, settled: false });
+      this.events.connected();
+      if (this.events.isActive()) this.focus();
+    } catch (e) {
+      if (!this.disposed) this.events.info({ ssh: failureState(e) });
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  /** Connect after the user accepted the plaintext warning. */
+  connectPlain() {
+    const p = this.profile;
+    if (p?.protocol === "telnet" && this.sessionId === null && !this.connecting && !this.disposed) void this.connectTelnet(p, true);
+  }
+
+  /** (Re)connect a remote Pane. SSH questions (passwords, passphrases, codes) arrive as prompts. */
   async connectSsh() {
     const p = this.profile;
     if (!p || this.sessionId !== null || this.connecting || this.disposed) return;
+    if (p.protocol === "telnet") return this.connectTelnet(p, false);
     this.connecting = true;
     this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null });
     const { cols, rows } = this.term;
@@ -361,8 +394,13 @@ export class TermHost {
       });
       if (!this.adopt(id)) return;
       this.lastSize = { cols, rows };
-      this.events.info({ ssh: null, login: method });
+      this.events.info({ ssh: null, login: method, session: id, cwd: null, settled: false });
       this.events.connected();
+      void this.firstPrompt().then(() => {
+        if (this.sessionId !== id || this.disposed) return;
+        this.events.info({ settled: true });
+        if (p.follow) this.typeLine(FOLLOW_LINES[p.follow]);
+      });
       if (this.events.isActive()) this.focus();
     } catch (e) {
       if (!this.disposed) this.events.info({ ssh: failureState(e) });
@@ -385,9 +423,12 @@ export class TermHost {
       this.events.activity();
       const n = e.bytes.length;
       // Ack only once xterm has parsed the bytes: that is what keeps the UI responsive.
-      this.term.write(e.bytes, () => this.ack(n));
+      this.term.write(e.bytes, () => {
+        this.ack(n);
+        this.outputSeen?.();
+      });
     } else {
-      this.events.info({ exited: true, exitCode: e.code });
+      this.events.info({ exited: true, exitCode: e.code, session: null });
       const what = this.profile && e.code === null ? "Disconnected" : "Session ended";
       this.term.write(`\r\n\x1b[2m${what}${e.code !== null ? ` with code ${e.code}` : ""}.\x1b[0m\r\n`);
       // The backend still holds the ended Session (and for SSH, its connection): release it.
@@ -407,6 +448,39 @@ export class TermHost {
     };
     if (this.pendingAck >= ACK_BATCH) flush();
     else if (this.ackTimer === null) this.ackTimer = window.setTimeout(flush, 30);
+  }
+
+  /** Type `line` and Enter into the shell, as if the user had. */
+  private promptSeen: (() => void) | null = null;
+  private outputSeen: (() => void) | null = null;
+
+  /**
+   * Resolves at the first prompt: a prompt mark (OSC 133) if the shell sends one, else once
+   * output has been quiet for 400 ms; at most 10 s. shortcut: a login banner that pauses for
+   * 400 ms counts as the prompt; fine for an offer and the follow line, which only needs a
+   * shell reading input.
+   */
+  private firstPrompt(): Promise<void> {
+    return new Promise((resolve) => {
+      let quiet = 0;
+      const done = () => {
+        window.clearTimeout(quiet);
+        window.clearTimeout(limit);
+        this.promptSeen = this.outputSeen = null;
+        resolve();
+      };
+      const limit = window.setTimeout(done, 10_000);
+      this.promptSeen = done;
+      this.outputSeen = () => {
+        window.clearTimeout(quiet);
+        quiet = window.setTimeout(done, 400);
+      };
+      this.outputSeen();
+    });
+  }
+
+  typeLine(line: string) {
+    this.send(enc.encode(line + "\r"));
   }
 
   private send(bytes: Uint8Array) {
@@ -459,6 +533,19 @@ const hosts = new Map<string, TermHost>();
 export function getHost(paneId: string): TermHost | undefined {
   return hosts.get(paneId);
 }
+
+/** What a connect overlay drives: a terminal's TermHost, or an FTP Pane's connector. */
+export type Remote = {
+  /** `again`: after a dropped connection (FTP reconnects by itself, once per drop). */
+  connectSsh(again?: boolean): void | Promise<void>;
+  connectPlain(): void;
+  answerPrompt(id: number, answer: { values: string[]; save: boolean } | null): void;
+};
+
+/** FTP Panes, which have no terminal (files/ftp-pane.tsx). */
+export const remotes = new Map<string, Remote>();
+
+export const remote = (paneId: string): Remote | undefined => hosts.get(paneId) ?? remotes.get(paneId);
 
 export function createHost(paneId: string, make: () => TermHost): TermHost {
   let h = hosts.get(paneId);

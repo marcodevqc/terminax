@@ -1,10 +1,28 @@
 // Profile model: the same rules as terminax-core's profile.rs, shown inline before saving.
 
-export type Login = "password" | "key" | "agent" | "keyboard-interactive";
+import type { FollowShell } from "@/files/model";
+
+export type Login = "password" | "key" | "agent" | "keyboard-interactive" | "anonymous";
+
+export type Protocol = "ssh" | "telnet" | "ftp" | "ftps-explicit" | "ftps-implicit";
+
+/** Label, default port and short tag shown beside non-SSH Profiles. */
+export const PROTOCOLS: [Protocol, string, number, string][] = [
+  ["ssh", "SSH", 22, "ssh"],
+  ["telnet", "Telnet", 23, "telnet"],
+  ["ftp", "FTP", 21, "ftp"],
+  ["ftps-explicit", "FTPS (explicit, AUTH TLS)", 21, "ftps"],
+  ["ftps-implicit", "FTPS (implicit TLS)", 990, "ftps"],
+];
+const info = (p: Protocol) => PROTOCOLS.find(([x]) => x === p)!;
+export const protocolTag = (p: Protocol) => info(p)[3];
+export const isFtp = (p: Protocol) => p.startsWith("ftp");
 
 export type Profile = {
   id: string;
   name: string;
+  /** Older Profiles have none: SSH. */
+  protocol: Protocol;
   host: string;
   port: number;
   user: string;
@@ -16,14 +34,33 @@ export type Profile = {
   folder: string;
   tags: string[];
   color: string | null;
+  /** Type the folder-following line for this shell after each login (files/model.ts). */
+  follow?: FollowShell | null;
+  /** Not warned again that the protocol is unencrypted (Telnet, plain FTP). */
+  plain_ok?: boolean;
+  /** Server Stats for this Profile; absent or null follows the setting. */
+  stats?: boolean | null;
 };
 
+/** SSH's login methods, in the dialog's order. */
 export const LOGINS: [Login, string][] = [
   ["password", "Password"],
   ["key", "Private key"],
   ["agent", "SSH agent"],
   ["keyboard-interactive", "Keyboard-interactive"],
 ];
+
+/**
+ * Switch the form to `protocol`: the port follows when it was the old default, and only what
+ * the protocol uses stays (logins, key, Jump Host, folder following are SSH's).
+ */
+export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
+  const was = String(info(f.protocol ?? "ssh")[2]);
+  const port = f.port.trim() === was || f.port.trim() === "" ? String(info(protocol)[2]) : f.port;
+  if (protocol === "ssh") return { ...f, protocol, port, logins: f.logins.filter((l) => l !== "anonymous").length ? f.logins.filter((l) => l !== "anonymous") : ["password"] };
+  const logins: Login[] = protocol === "telnet" ? [] : f.logins.includes("anonymous") ? ["anonymous"] : ["password"];
+  return { ...f, protocol, port, logins, key: null, jump: null, follow: null, plain_ok: false };
+}
 
 /** What the dialog edits: the port and tags as typed. */
 export type ProfileForm = Omit<Profile, "port" | "tags"> & { port: string; tags: string };
@@ -47,8 +84,13 @@ export function validate(f: ProfileForm): FormErrors {
   if (control.test(f.name)) e.name = "The name contains an invisible control character.";
   if ([...f.folder.trim()].length > 100 || control.test(f.folder)) e.folder = "Keep the folder name under 100 characters.";
   const tags = parseTags(f.tags);
-  if (f.logins.length === 0) e.logins = "Choose at least one way to log in.";
-  else if (f.logins.includes("key") && !f.key) e.key = "Choose the key to log in with.";
+  if (f.protocol === "ssh") {
+    if (f.logins.length === 0 || f.logins.includes("anonymous")) e.logins = "Choose at least one way to log in.";
+    else if (f.logins.includes("key") && !f.key) e.key = "Choose the key to log in with.";
+  } else if (isFtp(f.protocol)) {
+    if (!(f.logins.length === 1 && (f.logins[0] === "password" || f.logins[0] === "anonymous"))) e.logins = "Log in with a password or anonymously.";
+    else if (f.logins[0] === "password" && !f.user.trim() && !e.user) e.user = "Enter the user name to log in with.";
+  }
   if (tags.length > 32 || tags.some((t) => [...t].length > 32 || control.test(t))) e.tags = "Up to 32 tags, each under 32 characters.";
   return e;
 }
@@ -73,7 +115,7 @@ export function moveLogin(chosen: Login[], l: Login, by: -1 | 1): Login[] {
   return next;
 }
 
-/** Profiles `id` may use as its Jump Host: not itself, nor any whose own chain reaches it. */
+/** SSH Profiles `id` may use as its Jump Host: not itself, nor any whose own chain reaches it. */
 export function jumpCandidates(all: Profile[], id: string): Profile[] {
   const byId = new Map(all.map((p) => [p.id, p]));
   const reaches = (p: Profile) => {
@@ -84,13 +126,13 @@ export function jumpCandidates(all: Profile[], id: string): Profile[] {
     }
     return false;
   };
-  return all.filter((p) => !reaches(p));
+  return all.filter((p) => (p.protocol ?? "ssh") === "ssh" && !reaches(p));
 }
 
 export const parseTags = (s: string) => [...new Set(s.split(",").map((t) => t.trim()).filter(Boolean))];
 
 export function toForm(p: Profile): ProfileForm {
-  return { ...p, port: String(p.port), tags: p.tags.join(", ") };
+  return { ...p, protocol: p.protocol ?? "ssh", port: String(p.port), tags: p.tags.join(", ") };
 }
 
 /** Call only once `validate` returned no errors. The name falls back to the host. */
@@ -110,7 +152,7 @@ export function fromForm(f: ProfileForm): Profile {
 export const newId = () => crypto.randomUUID();
 
 export function blank(folder = ""): ProfileForm {
-  return { id: newId(), name: "", host: "", port: "22", user: "", logins: ["password"], key: null, jump: null, folder, tags: "", color: null };
+  return { id: newId(), name: "", protocol: "ssh", host: "", port: "22", user: "", logins: ["password"], key: null, jump: null, folder, tags: "", color: null };
 }
 
 export function duplicate(p: Profile): Profile {

@@ -198,6 +198,9 @@ function Terminal() {
         <Row label="Right click">
           <Choice label="Right click" value={t.right_click} options={[["menu", "Menu"], ["paste", "Paste"], ["select-word", "Select word"]]} onChange={(v) => set((c) => void (c.terminal.right_click = v))} />
         </Row>
+        <Row label="Show Server Stats for SSH Panes" htmlFor={`${id}-stats`} hint="CPU, memory, network and disk of the server, from a read-only command on it. Each Profile can override this.">
+          <Switch id={`${id}-stats`} checked={t.server_stats} onCheckedChange={(v) => set((c) => void (c.terminal.server_stats = v))} />
+        </Row>
         <Row label="Renderer" hint="Auto uses the GPU and falls back to the DOM if WebGL fails.">
           <Choice label="Renderer" value={t.renderer} options={[["auto", "Auto"], ["webgl", "WebGL"], ["dom", "DOM"]]} onChange={(v) => set((c) => void (c.terminal.renderer = v))} />
         </Row>

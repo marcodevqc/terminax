@@ -1,0 +1,10 @@
+# vsftpd for the FTP interop suite (ftp-interop.sh): plain, explicit and implicit TLS, no MLSD
+# (so LIST is parsed).
+# Test-only user and certificate; never expose it beyond 127.0.0.1.
+FROM alpine:3.21
+RUN apk add --no-cache vsftpd openssl \
+ && mkdir -p /var/run/vsftpd/empty /etc/ssl/private \
+ && adduser -D -s /bin/sh dave
+COPY scripts/conformance/ftp/setup.sh scripts/conformance/ftp/start.sh scripts/conformance/ftp/vsftpd-common.conf /
+RUN sh /setup.sh
+CMD ["sh", "/start.sh"]

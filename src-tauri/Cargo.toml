@@ -18,6 +18,8 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 # Copy and paste; the webview's own clipboard API is unreliable on WebKitGTK.
 tauri-plugin-clipboard-manager = "2"
+# The native folder picker for downloads.
+tauri-plugin-dialog = "2"
 serde.workspace = true
 serde_json.workspace = true
 keyring = "4.2"

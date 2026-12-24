@@ -40,6 +40,12 @@ pub struct LocalShell {
     input: Option<mpsc::Sender<Vec<u8>>>,
     input_state: Arc<InputState>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    /// The shell's pid and whether it has been reaped, so close can SIGKILL a shell that
+    /// ignores SIGHUP without ever signalling a reused pid.
+    #[cfg(unix)]
+    reaped: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    #[cfg(unix)]
+    pid: Option<u32>,
     flow: Arc<Flow>,
     closed: bool,
 }
@@ -93,6 +99,13 @@ impl LocalShell {
         // The slave must be dropped here, or the reader never sees EOF when the shell exits.
         drop(pair.slave);
         let killer = child.clone_killer();
+        #[cfg(unix)]
+        let (pid, reaped) = (
+            child.process_id(),
+            Arc::new((Mutex::new(false), std::sync::Condvar::new())),
+        );
+        #[cfg(unix)]
+        let waiter_reaped = reaped.clone();
         let mut reader = pair.master.try_clone_reader().map_err(pty_err)?;
         let mut writer = pair.master.take_writer().map_err(pty_err)?;
         let (input, queued) = mpsc::channel::<Vec<u8>>();
@@ -125,6 +138,33 @@ impl LocalShell {
         thread::Builder::new()
             .name("pty-waiter".into())
             .spawn(move || {
+                // On Unix: wait for the exit without reaping (the pid stays ours as a zombie),
+                // then reap under the lock close's SIGKILL checks, so it never hits a reused pid.
+                #[cfg(unix)]
+                let code = {
+                    if let Some(pid) = pid {
+                        // SAFETY: `info` is a plain out-parameter; WNOWAIT leaves the child to `wait`.
+                        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                        while unsafe {
+                            libc::waitid(
+                                libc::P_PID,
+                                pid as libc::id_t,
+                                &mut info,
+                                libc::WEXITED | libc::WNOWAIT,
+                            )
+                        } != 0
+                            && std::io::Error::last_os_error().kind()
+                                == std::io::ErrorKind::Interrupted
+                        {}
+                    }
+                    let (gone, cv) = &*waiter_reaped;
+                    let mut g = gone.lock().unwrap();
+                    let code = child.wait().ok().map(|s| s.exit_code());
+                    *g = true;
+                    cv.notify_all();
+                    code
+                };
+                #[cfg(not(unix))]
                 let code = child.wait().ok().map(|s| s.exit_code());
                 // ConPTY keeps the output pipe open after the shell exits; only closing the
                 // pseudoconsole lets the reader see EOF. On Unix the reader already has it.
@@ -161,6 +201,10 @@ impl LocalShell {
             input: Some(input),
             input_state,
             killer,
+            #[cfg(unix)]
+            reaped,
+            #[cfg(unix)]
+            pid,
             flow,
             closed: false,
         })
@@ -201,6 +245,30 @@ impl TerminalSession for LocalShell {
         self.input_state.discard.store(true, Ordering::SeqCst);
         // Already-exited children make kill fail; that's fine.
         let _ = self.killer.kill();
+        // SIGHUP can be ignored (`trap '' HUP`, nohup) or land while the shell starts up: give
+        // it two seconds, then SIGKILL. The flag is checked under the lock the waiter sets it
+        // with, so a pid already reaped (and possibly reused) is never signalled.
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            let reaped = self.reaped.clone();
+            let _ = thread::Builder::new()
+                .name("pty-reaper".into())
+                .spawn(move || {
+                    let (gone, cv) = &*reaped;
+                    let g = cv
+                        .wait_timeout_while(
+                            gone.lock().unwrap(),
+                            std::time::Duration::from_secs(2),
+                            |g| !*g,
+                        )
+                        .unwrap()
+                        .0;
+                    if !*g {
+                        // SAFETY: plain syscall on a pid that is still our unreaped child.
+                        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+                    }
+                });
+        }
         self.input = None;
         self.flow.close();
     }
@@ -344,6 +412,34 @@ mod tests {
             }
         }
         panic!("close did not end the session");
+    }
+
+    /// A shell (or the program in it) that ignores SIGHUP still ends when its Pane closes.
+    #[cfg(unix)]
+    #[test]
+    fn close_ends_a_shell_that_ignores_hangup() {
+        let (mut sh, rx) = spawn(ShellSpec {
+            program: Some("/bin/sh".into()),
+            args: vec![
+                "-c".into(),
+                "trap '' HUP; echo ready; while :; do sleep 1; done".into(),
+            ],
+            cwd: None,
+        });
+        assert!(read_until(&mut sh, &rx, "ready"));
+        let start = Instant::now();
+        sh.close();
+        while start.elapsed() < Duration::from_secs(10) {
+            if let Some(Event::Exit(_)) = recv(&mut sh, &rx) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "took {:?}",
+                    start.elapsed()
+                );
+                return;
+            }
+        }
+        panic!("close did not end a shell that ignores SIGHUP");
     }
 
     #[test]

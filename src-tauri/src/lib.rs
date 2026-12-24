@@ -1,6 +1,11 @@
 //! Thin Tauri layer: commands plus one raw byte channel per Session. Logic lives in terminax-core.
 
+mod ftp_cmd;
+mod import_cmd;
+mod sftp_cmd;
 mod ssh_cmd;
+mod stats_cmd;
+mod transfer_cmd;
 mod vault_cmd;
 
 use std::collections::HashMap;
@@ -23,6 +28,8 @@ pub(crate) struct Sessions {
     pub(crate) next: AtomicU32,
     // shortcut: one lock for all Sessions; per-Session locks if write contention ever shows up.
     pub(crate) live: Mutex<HashMap<u32, Box<dyn TerminalSession>>>,
+    /// SSH Sessions' connections, for SFTP, with the server each reaches (`user@host:port`).
+    pub(crate) links: Mutex<HashMap<u32, (terminax_core::ssh::Link, String)>>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -101,7 +108,15 @@ fn session_ack(sessions: State<'_, Sessions>, id: u32, bytes: usize) -> CmdResul
 }
 
 #[tauri::command]
-fn session_close(sessions: State<'_, Sessions>, id: u32) {
+fn session_close(
+    sessions: State<'_, Sessions>,
+    sftps: State<'_, sftp_cmd::Sftps>,
+    stats: State<'_, stats_cmd::StatsRuns>,
+    id: u32,
+) {
+    stats.stop(id);
+    sessions.links.lock().unwrap().remove(&id);
+    sftps.drop_session(id);
     if let Some(mut s) = sessions.live.lock().unwrap().remove(&id) {
         s.close();
     }
@@ -173,10 +188,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(Sessions::default())
         .manage(vault_cmd::VaultState::default())
         .manage(ssh_cmd::PendingKeys::default())
         .manage(ssh_cmd::Prompts::default())
+        .manage(sftp_cmd::Sftps::default())
+        .manage(transfer_cmd::Transfers::default())
+        .manage(import_cmd::Imports::default())
+        .manage(stats_cmd::StatsRuns::default())
         .invoke_handler(tauri::generate_handler![
             session_open,
             session_write,
@@ -196,11 +216,46 @@ pub fn run() {
             vault_cmd::vault_change_password,
             vault_cmd::vault_set_keychain,
             vault_cmd::profiles_list,
+            ssh_cmd::telnet_open,
             vault_cmd::profile_save,
+            vault_cmd::profile_set_plain_ok,
             vault_cmd::profile_delete,
             ssh_cmd::ssh_open,
             ssh_cmd::known_host_trust,
             ssh_cmd::ssh_prompt_answer,
+            sftp_cmd::sftp_open,
+            ftp_cmd::ftp_open,
+            import_cmd::import_preview,
+            import_cmd::import_apply,
+            stats_cmd::stats_start,
+            stats_cmd::stats_pause,
+            stats_cmd::stats_resume,
+            stats_cmd::stats_stop,
+            sftp_cmd::sftp_close,
+            sftp_cmd::sftp_list,
+            sftp_cmd::sftp_stat,
+            sftp_cmd::sftp_realpath,
+            sftp_cmd::sftp_rename,
+            sftp_cmd::sftp_mkdir,
+            sftp_cmd::sftp_chmod,
+            sftp_cmd::sftp_remove,
+            sftp_cmd::sftp_count,
+            sftp_cmd::sftp_remove_tree,
+            transfer_cmd::transfer_subscribe,
+            transfer_cmd::transfer_attach,
+            transfer_cmd::transfer_set_limit,
+            transfer_cmd::transfer_add,
+            transfer_cmd::transfer_pause,
+            transfer_cmd::transfer_resume,
+            transfer_cmd::transfer_retry,
+            transfer_cmd::transfer_cancel,
+            transfer_cmd::transfer_answer,
+            transfer_cmd::transfer_clear,
+            transfer_cmd::transfer_items,
+            transfer_cmd::transfers_keep,
+            transfer_cmd::transfers_kept,
+            transfer_cmd::transfers_restore,
+            transfer_cmd::transfers_forget,
             vault_cmd::keys_list,
             vault_cmd::recent_profiles,
             vault_cmd::key_import,

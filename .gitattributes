@@ -1,0 +1,2 @@
+# Test fixtures are byte-exact: no line-ending conversion on checkout (Windows CI).
+crates/terminax-core/src/**/fixtures/** -text

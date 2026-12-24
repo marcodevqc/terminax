@@ -27,3 +27,62 @@ wrong then right passphrase, a real `ssh-agent`, keyboard-interactive (PAM: pass
 TOTP code), a Jump Host, a changed host key, and Ctrl+C during a 100 MB `cat`. CI runs it on
 every PR (`ssh-interop` job). Extra arguments go to the test binary, e.g. `ssh-interop.sh jump_host`.
 Without the script, `cargo test` skips these tests.
+
+It also covers SFTP on the shell's own connection: list, stat, rename, mkdir, chmod and realpath,
+names that are not UTF-8 or hold a newline, a permission-denied folder, 50,000 entries listed
+(first batch under 200 ms, all under 2 s), and SFTP through a Jump Host. Then a 1 GB file goes
+down and back up through the Transfer engine; each way the connection is cut half-way (carol's
+`sshd` processes are killed, so the TCP connection drops), the engine reconnects as a Pane
+would and resumes, and the copies are compared by SHA-256. Memory may grow by at most 64 MB.
+
+## The 10 GB transfer check (M3 exit)
+
+```sh
+scripts/conformance/transfer-10g.sh
+```
+
+The same transfer test, built optimized: 10 GB each way with two forced disconnects, verified
+by SHA-256, then an uncut run each way timed against OpenSSH's own `sftp` client on the same
+file. It prints MB/s for both and fails below 80%. Needs the OpenSSH `sftp` client and about
+25 GB free in `$TMPDIR` (point it at a disk, not a small tmpfs) plus room for Docker. Run it
+on Linux and on Windows (Git Bash with Docker Desktop) before calling a milestone with
+transfers done, and paste its last lines into the PR. `TERMINAX_TRANSFER_MB` and
+`TERMINAX_CUTS` change the size and the number of cuts.
+
+## FTP interop
+
+```sh
+scripts/conformance/ftp-interop.sh
+```
+
+Starts vsftpd (plain on 127.0.0.1:2121, explicit TLS on :2122, implicit TLS on :2990; `LIST`
+only) and ProFTPD (explicit TLS and `MLSD` on :2123) in containers (`scripts/conformance/ftp/`),
+runs `crates/terminax-core/tests/ftp_interop.rs` against them, then removes them. It covers
+listing (dot files, links, names that are not UTF-8), edits, anonymous and wrong-password logins,
+certificate trust (unknown, trusted, changed), Transfer Queue round trips paused part-way in
+each direction on each server, an upload ProFTPD will not let resume (`APPE` refused), and cancel,
+conflicts and hostile names (`..\\`, drive letters, device names, escape codes) on vsftpd. Both servers offer `EPSV`, which names no address; the `PASV` fallback (and that the address a `PASV` reply names is ignored, ADR 0010) is tested against a scripted server in `crates/terminax-core/src/ftp/tests.rs`. Without the script, `cargo test`
+skips these tests.
+
+## Telnet interop
+
+```sh
+scripts/conformance/telnet-interop.sh
+```
+
+Starts busybox `telnetd` in a container (`scripts/conformance/telnet/`, 127.0.0.1:2323), runs
+`crates/terminax-core/tests/telnet_interop.rs` against it, then removes it. It logs in with a
+password, checks that the window size (NAWS) reached the shell before it started and again
+after a resize, that vim and htop see the size and follow a resize while they run (vim reports
+`&lines`/`&columns`; every cursor move of htop's redraw stays inside the new size), that 0xFF
+goes through unharmed in both directions, and that `exit` ends the Session. Without the script, `cargo test` skips it.
+
+## Server Stats
+
+The SSH interop suite also runs Server Stats against its OpenSSH container
+(`server_stats_match_the_server_and_leave_nothing_behind`): memory, load and a 40 MB burst over
+SFTP must match the container's own `/proc` within 5%, the sampling loop must cost under 1% of
+one core, nothing new may appear on the server's disk, and the loop must end with its channel.
+Samples captured from Debian, Alpine (busybox `df`) and Rocky Linux containers are parser
+fixtures in `crates/terminax-core/src/stats/fixtures/`; capture a new one with
+`docker run --rm <image> sh -c '<stats::SCRIPT with "while :" replaced by "for i in 1 2">'`.

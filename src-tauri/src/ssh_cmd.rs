@@ -16,8 +16,9 @@ use terminax_core::keys;
 use terminax_core::profile::{self, Login, Profile};
 use terminax_core::session::{Event, Size};
 use terminax_core::ssh::{
-    self, Answer, Failure, Hop, KeyMaterial, KnownHost, Options, Prompter, Save, Target,
+    self, Answer, Failure, Hop, KeyMaterial, KnownHost, Options, Prompter, Save, TLS_PREFIX, Target,
 };
+use terminax_core::telnet;
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
@@ -30,9 +31,9 @@ use crate::vault_cmd::{
 /// stores exactly the key the server presented with the fingerprint the user saw, never a key
 /// the UI supplies, and a later connection presenting another key cannot take its place.
 #[derive(Default)]
-pub struct PendingKeys(Mutex<HashMap<String, String>>);
+pub struct PendingKeys(pub(crate) Mutex<HashMap<String, String>>);
 
-fn pending_key(host: &str, port: u16, fingerprint: &str) -> String {
+pub(crate) fn pending_key(host: &str, port: u16, fingerprint: &str) -> String {
     format!("{host}:{port} {fingerprint}")
 }
 
@@ -62,13 +63,13 @@ impl Prompts {
     }
 
     /// The current epoch and a receiver that wakes when it changes; take both under the Vault's lock.
-    fn watch(&self) -> (u64, watch::Receiver<u64>) {
+    pub(crate) fn watch(&self) -> (u64, watch::Receiver<u64>) {
         let rx = self.0.epoch.subscribe();
         let epoch = *rx.borrow();
         (epoch, rx)
     }
 
-    fn prompter(&self, ch: Channel<InvokeResponseBody>, epoch: u64) -> Prompter {
+    pub(crate) fn prompter(&self, ch: Channel<InvokeResponseBody>, epoch: u64) -> Prompter {
         let me = self.clone();
         Arc::new(move |p: ssh::Prompt| {
             let me = me.clone();
@@ -115,7 +116,7 @@ pub fn ssh_prompt_answer(prompts: State<'_, Prompts>, id: u64, answer: Option<An
     }
 }
 
-fn other(reason: impl Into<String>) -> Failure {
+pub(crate) fn other(reason: impl Into<String>) -> Failure {
     Failure::Other {
         reason: reason.into(),
     }
@@ -164,6 +165,9 @@ pub async fn ssh_open(
             .as_ref()
             .ok_or_else(|| other("Unlock the Vault to connect"))?;
         let chain = profile::chain(&v.store.profiles, &profile_id).map_err(|e| other(reason(e)))?;
+        if chain[0].protocol != profile::Protocol::Ssh {
+            return Err(other("This Profile does not use SSH"));
+        }
         let secret = |name: String| {
             v.store
                 .secrets
@@ -184,7 +188,7 @@ pub async fn ssh_open(
                         .store
                         .known_hosts
                         .iter()
-                        .find(|k| k.host == p.host && k.port == p.port)
+                        .find(|k| k.host == p.host && k.port == p.port && !k.is_tls())
                         .cloned(),
                     saved: secret(password_key(&p.id)),
                     key_text: key.as_ref().and_then(|e| secret(keys::secret_name(&e.id))),
@@ -294,7 +298,11 @@ pub async fn ssh_open(
             // Only if the Profile still points where this password was just accepted.
             Save::Password(pw) => save_secret(&vault, password_key(&p.id), &pw, |e| {
                 e.profiles.iter().any(|q| {
-                    q.id == p.id && q.host == p.host && q.port == p.port && q.user == p.user
+                    q.id == p.id
+                        && q.protocol == p.protocol
+                        && q.host == p.host
+                        && q.port == p.port
+                        && q.user == p.user
                 })
             }),
             Save::Passphrase { key_id, value } => {
@@ -313,6 +321,16 @@ pub async fn ssh_open(
         if *locked.borrow() != epoch {
             return Err(Failure::Cancelled);
         }
+        // The destination is the last hop, as the Vault had it when this login began.
+        let dest = profiles
+            .last()
+            .map(|p| format!("{}@{}:{}", p.user, p.host, p.port))
+            .unwrap_or_default();
+        sessions
+            .links
+            .lock()
+            .unwrap()
+            .insert(id, (connected.link, dest));
         sessions
             .live
             .lock()
@@ -323,6 +341,91 @@ pub async fn ssh_open(
         id,
         method: connected.method,
     })
+}
+
+/// Whether Profile `id` may be reached over Telnet at `host:port` now. The server the warning
+/// named, and consent given for it: as for plain FTP, enforced here, so a stale or skipped
+/// warning never sends keystrokes in the clear.
+fn telnet_allowed(
+    profiles: &[profile::Profile],
+    id: &str,
+    host: &str,
+    port: u16,
+    accept_plain: bool,
+) -> Result<(), Failure> {
+    let p = profiles
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| other("This Profile no longer exists"))?;
+    if p.protocol != profile::Protocol::Telnet {
+        return Err(other("This Profile does not use Telnet"));
+    }
+    if (p.host.as_str(), p.port) != (host, port) {
+        return Err(other(
+            "This Profile changed: close the Tab and open it again",
+        ));
+    }
+    if !p.plain_ok && !accept_plain {
+        return Err(other(
+            "Telnet is not encrypted: accept the warning to connect",
+        ));
+    }
+    Ok(())
+}
+
+/// Open a Telnet Session for Profile `profile_id` (ADR 0011) at the `host` and `port` the
+/// plaintext warning named, once accepted (`accept_plain`) or turned off for the Profile.
+/// Nothing from the Vault but the address is used.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn telnet_open(
+    sessions: State<'_, Sessions>,
+    vault: State<'_, VaultState>,
+    prompts: State<'_, Prompts>,
+    profile_id: String,
+    host: String,
+    port: u16,
+    accept_plain: bool,
+    cols: u16,
+    rows: u16,
+    on_event: Channel<InvokeResponseBody>,
+) -> Result<u32, Failure> {
+    let (epoch, mut locked) = {
+        let open = vault.open.lock().unwrap();
+        let v = open
+            .as_ref()
+            .ok_or_else(|| other("Unlock the Vault to connect"))?;
+        telnet_allowed(&v.store.profiles, &profile_id, &host, port, accept_plain)?;
+        prompts.watch()
+    };
+    let events = move |e| {
+        let _ = match e {
+            Event::Data(d) => on_event.send(InvokeResponseBody::Raw(d)),
+            Event::Exit(code) => on_event.send(InvokeResponseBody::Json(
+                serde_json::json!({ "exit": code }).to_string(),
+            )),
+        };
+    };
+    let size = Size { cols, rows };
+    let mut task = ssh::runtime().spawn(async move {
+        telnet::connect(&host, port, size, Arc::new(Flow::default()), events).await
+    });
+    let session = tokio::select! {
+        r = &mut task => r.map_err(|e| other(e.to_string()))??,
+        _ = locked.changed() => {
+            task.abort();
+            return Err(Failure::Cancelled);
+        }
+    };
+    let _ = remember_connection(&vault, &profile_id);
+    let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
+    // Under the Vault's lock: a lock that came while connecting still wins (as for SSH).
+    let _open = vault.open.lock().unwrap();
+    if *locked.borrow() != epoch {
+        return Err(Failure::Cancelled);
+    }
+    sessions.live.lock().unwrap().insert(id, Box::new(session));
+    Ok(id)
 }
 
 /// Trust the key the server presented with `fingerprint`. A host that already has a Known
@@ -342,10 +445,7 @@ pub fn known_host_trust(
         .remove(&pending_key(&host, port, &fingerprint))
         .ok_or("The host presented a different key; connect again")?;
     edit_vault(&vault, |e| {
-        if e.known_hosts
-            .iter()
-            .any(|k| k.host == host && k.port == port)
-        {
+        if already_trusted(e.known_hosts, &host, port, &key) {
             return Err("This host already has a different trusted key".into());
         }
         e.known_hosts.push(KnownHost { host, port, key });
@@ -353,9 +453,102 @@ pub fn known_host_trust(
     })
 }
 
+/// Whether `host:port` already has a trusted key of the same kind as `key`. An FTPS
+/// certificate and an SSH host key at one address are separate entries.
+fn already_trusted(known: &[KnownHost], host: &str, port: u16, key: &str) -> bool {
+    let tls = key.starts_with(TLS_PREFIX);
+    known
+        .iter()
+        .any(|k| k.host == host && k.port == port && k.is_tls() == tls)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn telnet_connects_only_where_and_as_the_warning_said() {
+        let t: profile::Profile = serde_json::from_value(serde_json::json!({
+            "id": "t", "name": "T", "protocol": "telnet", "host": "h", "port": 23, "logins": [],
+        }))
+        .unwrap();
+        let ok = |p: &profile::Profile, host, port, accept| {
+            telnet_allowed(std::slice::from_ref(p), "t", host, port, accept)
+                .map_err(|e| e.to_string())
+        };
+        assert!(
+            ok(&t, "h", 23, false)
+                .unwrap_err()
+                .contains("not encrypted"),
+            "no consent, none given"
+        );
+        assert!(ok(&t, "h", 23, true).is_ok(), "accepted just now");
+        assert!(
+            ok(&t, "other", 23, true).unwrap_err().contains("changed"),
+            "the Profile moved"
+        );
+        assert!(ok(&t, "h", 2323, true).unwrap_err().contains("changed"));
+        let kept = profile::Profile {
+            plain_ok: true,
+            ..t.clone()
+        };
+        assert!(
+            ok(&kept, "h", 23, false).is_ok(),
+            "turned off for this Profile"
+        );
+        let ssh = profile::Profile {
+            protocol: profile::Protocol::Ssh,
+            ..t.clone()
+        };
+        assert!(
+            ok(&ssh, "h", 23, true)
+                .unwrap_err()
+                .contains("does not use Telnet")
+        );
+        assert!(telnet_allowed(&[], "t", "h", 23, true).is_err());
+    }
+
+    #[test]
+    fn a_certificate_and_a_host_key_are_trusted_separately() {
+        let ssh_key = KnownHost {
+            host: "h".into(),
+            port: 21,
+            key: "ssh-ed25519 AAAA".into(),
+        };
+        let cert = format!("{TLS_PREFIX}ab12");
+        assert!(!already_trusted(
+            std::slice::from_ref(&ssh_key),
+            "h",
+            21,
+            &cert
+        ));
+        assert!(already_trusted(
+            std::slice::from_ref(&ssh_key),
+            "h",
+            21,
+            "ssh-rsa BBBB"
+        ));
+        let both = [
+            ssh_key,
+            KnownHost {
+                host: "h".into(),
+                port: 21,
+                key: cert,
+            },
+        ];
+        assert!(already_trusted(
+            &both,
+            "h",
+            21,
+            &format!("{TLS_PREFIX}cd34")
+        ));
+        assert!(!already_trusted(
+            &both,
+            "h",
+            22,
+            &format!("{TLS_PREFIX}cd34")
+        ));
+    }
 
     fn prompt() -> ssh::Prompt {
         ssh::Prompt {

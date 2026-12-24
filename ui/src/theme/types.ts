@@ -35,9 +35,11 @@ export type Config = {
     copy_on_select: boolean;
     right_click: RightClick;
     renderer: Renderer;
+    server_stats: boolean;
   };
   shell: ShellSpec;
   vault: { auto_lock_minutes: number };
+  files: { panel_width: number; show_hidden: boolean; download_dir: string | null; transfers_per_session: number };
 };
 
 export const DEFAULT_CONFIG: Config = {
@@ -54,7 +56,9 @@ export const DEFAULT_CONFIG: Config = {
     copy_on_select: false,
     right_click: "menu",
     renderer: "auto",
+    server_stats: true,
   },
   shell: { program: null, args: [], cwd: null },
   vault: { auto_lock_minutes: 15 },
+  files: { panel_width: 380, show_hidden: false, download_dir: null, transfers_per_session: 3 },
 };

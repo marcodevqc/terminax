@@ -13,6 +13,8 @@ X11Forwarding no
 PrintMotd no
 AcceptEnv LANG LC_*
 Subsystem sftp internal-sftp
+# The tests log in many times at once; the default (10:30:100) drops some at random.
+MaxStartups 100
 
 Match User bob
     AuthenticationMethods keyboard-interactive

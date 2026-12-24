@@ -1,0 +1,61 @@
+@@S
+cpu  1000 0 500 8000 500 0 0 0 0 0
+cpu0 500 0 250 4000 250 0 0 0 0 0
+cpu1 500 0 250 4000 250 0 0 0 0 0
+@@M
+MemTotal:       16000000 kB
+MemFree:         2000000 kB
+MemAvailable:    8000000 kB
+Buffers:          500000 kB
+Cached:          4000000 kB
+SwapTotal:       2000000 kB
+SwapFree:        1500000 kB
+@@L
+0.50 0.40 0.30 2/345 6789
+@@U
+12345.67 23456.78
+@@N
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:   99999      10    0    0    0     0          0         0    99999      10    0    0    0     0       0          0
+  eth0: 1000000     100    0    0    0     0          0         0   500000      50    0    0    0     0       0          0
+ wlan0:2000 2 0 0 0 0 0 0 1000 1 0 0 0 0 0 0
+@@D
+Filesystem         1024-blocks       Used  Available Capacity Mounted on
+udev                   8000000          0    8000000       0% /dev
+tmpfs                  1600000       2000    1598000       1% /run
+/dev/nvme0n1p2       488000000  244000000  219000000      53% /
+tmpfs                  8000000          0    8000000       0% /dev/shm
+/dev/nvme0n1p1          523248       6220     517028       2% /boot/efi
+/dev/loop3               65536      65536          0     100% /snap/core20/2318
+nas:/export/media   2000000000 1500000000  500000000      75% /mnt/nas media
+/dev/nvme0n1p2       488000000  244000000  219000000      53% /var/lib/docker
+@@E
+@@S
+cpu  1100 0 550 8800 550 0 0 0 0 0
+cpu0 600 0 300 4350 250 0 0 0 0 0
+cpu1 500 0 250 4450 300 0 0 0 0 0
+@@M
+MemTotal:       16000000 kB
+MemFree:         2000000 kB
+MemAvailable:    8000000 kB
+Buffers:          500000 kB
+Cached:          4000000 kB
+SwapTotal:       2000000 kB
+SwapFree:        1500000 kB
+@@L
+0.60 0.42 0.31 3/346 6790
+@@U
+12347.67 23460.78
+@@N
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:  199999      20    0    0    0     0          0         0   199999      20    0    0    0     0       0          0
+  eth0: 3000000     300    0    0    0     0          0         0   700000      70    0    0    0     0       0          0
+ wlan0:4000 4 0 0 0 0 0 0 2000 2 0 0 0 0 0 0
+@@D
+Filesystem         1024-blocks       Used  Available Capacity Mounted on
+/dev/nvme0n1p2       488000000  244000000  219000000      53% /
+/dev/nvme0n1p1          523248       6220     517028       2% /boot/efi
+nas:/export/media   2000000000 1500000000  500000000      75% /mnt/nas media
+@@E

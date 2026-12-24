@@ -1,0 +1,38 @@
+[package]
+name = "terminax-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# The libFuzzer driver `cargo fuzz` builds against.
+libfuzzer-sys = "0.4"
+terminax-core = { path = ".." }
+
+# Not part of the main workspace: built only by `cargo fuzz`, on nightly.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "putty"
+path = "fuzz_targets/putty.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "moba"
+path = "fuzz_targets/moba.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ssh_config"
+path = "fuzz_targets/ssh_config.rs"
+test = false
+doc = false
+bench = false

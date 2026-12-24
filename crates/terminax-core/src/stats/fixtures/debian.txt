@@ -1,0 +1,200 @@
+@@S
+cpu  2849032 15593101 13794198 647890515 3488865 453950 156335 0 33 95132
+cpu0 144536 33143 51400 33461738 152791 10760 54844 0 1 2195
+cpu1 63374 32745 29206 34023040 139985 4970 6051 0 0 2024
+cpu2 172412 40236 63423 33587168 201748 12517 6286 0 0 3427
+cpu3 61005 35008 27158 34048015 149380 5422 1529 0 0 2370
+cpu4 181011 44168 64225 33534829 207893 13184 3761 0 0 3983
+cpu5 57847 37739 28538 34050476 146804 5548 1324 0 0 3193
+cpu6 187221 43594 71421 33410065 278876 24096 5613 0 1 4187
+cpu7 62046 38587 30505 34010061 155968 18519 11435 0 0 3305
+cpu8 309373 4003930 3464149 26143867 240798 15871 3133 0 4 13427
+cpu9 124961 4901725 4188764 24956323 160815 13364 1399 0 18 16300
+cpu10 345133 2614778 2271756 28675863 234024 14373 3389 0 0 12085
+cpu11 119199 3507440 2978786 27539169 190446 11281 1378 0 3 12825
+cpu12 205637 53785 84466 33313007 297098 13975 4114 0 1 6698
+cpu13 45020 29042 22033 34100299 137937 4834 928 0 0 1641
+cpu14 180876 47061 66667 33490617 262961 11887 3282 0 0 4596
+cpu15 44971 29842 20884 34138332 137943 3695 714 0 0 1750
+cpu16 144396 25273 93350 33596126 98619 240160 38537 0 0 450
+cpu17 140030 26571 90277 33879696 86714 11699 3266 0 0 270
+cpu18 131876 24312 75779 33941135 104766 9657 2817 0 0 188
+cpu19 128096 24111 71400 33990678 103293 8128 2524 0 0 207
+@@M
+MemTotal:       32634204 kB
+MemFree:         6349548 kB
+MemAvailable:   14315660 kB
+Buffers:           30116 kB
+Cached:          7489676 kB
+SwapCached:         9432 kB
+Active:          5099924 kB
+Inactive:        7942468 kB
+Active(anon):    4218568 kB
+Inactive(anon):  1315244 kB
+Active(file):     881356 kB
+Inactive(file):  6627224 kB
+Unevictable:         336 kB
+Mlocked:             332 kB
+SwapTotal:      32633852 kB
+SwapFree:       18629536 kB
+Zswap:                 0 kB
+Zswapped:              0 kB
+Dirty:               828 kB
+Writeback:           140 kB
+AnonPages:       5507324 kB
+Mapped:          1285516 kB
+Shmem:             97752 kB
+KReclaimable:     928560 kB
+Slab:            1569280 kB
+SReclaimable:     928560 kB
+SUnreclaim:       640720 kB
+KernelStack:       46592 kB
+PageTables:       194668 kB
+SecPageTables:      2056 kB
+NFS_Unstable:          0 kB
+Bounce:                0 kB
+WritebackTmp:          0 kB
+CommitLimit:    47312552 kB
+Committed_AS:   53437836 kB
+VmallocTotal:   34359738367 kB
+VmallocUsed:      402152 kB
+VmallocChunk:          0 kB
+Percpu:            30624 kB
+HardwareCorrupted:     0 kB
+AnonHugePages:    919552 kB
+ShmemHugePages:        0 kB
+ShmemPmdMapped:        0 kB
+FileHugePages:     45056 kB
+FilePmdMapped:         0 kB
+CmaTotal:              0 kB
+CmaFree:               0 kB
+Unaccepted:            0 kB
+Balloon:               0 kB
+GPUActive:             0 kB
+GPUReclaim:            0 kB
+HugePages_Total:    1600
+HugePages_Free:     1579
+HugePages_Rsvd:      126
+HugePages_Surp:        0
+Hugepagesize:       2048 kB
+Hugetlb:         3276800 kB
+DirectMap4k:     7205120 kB
+DirectMap2M:    26132480 kB
+DirectMap1G:     1048576 kB
+@@L
+1.26 1.71 2.02 3/2888 12
+@@U
+344530.04 6478905.18
+@@N
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+  eth0:       0       0    0    0    0     0          0         0       42       1    0    0    0     0       0          0
+@@D
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+overlay          976453300 691325544 276695832      72% /
+tmpfs                65536         0     65536       0% /dev
+shm                  65536         0     65536       0% /dev/shm
+/dev/sdc2        976453300 691325544 276695832      72% /etc/hosts
+tmpfs                    4         0         4       0% /proc/acpi
+@@E
+@@S
+cpu  2849058 15593220 13794306 647894175 3488903 453957 156337 0 33 95132
+cpu0 144537 33143 51400 33461932 152793 10760 54845 0 1 2195
+cpu1 63382 32745 29216 34023216 139985 4970 6051 0 0 2024
+cpu2 172415 40236 63424 33587361 201748 12517 6287 0 0 3427
+cpu3 61005 35008 27158 34048212 149380 5422 1529 0 0 2370
+cpu4 181012 44168 64226 33535025 207893 13185 3761 0 0 3983
+cpu5 57847 37739 28538 34050675 146804 5548 1324 0 0 3193
+cpu6 187223 43598 71422 33410251 278876 24098 5613 0 1 4187
+cpu7 62046 38587 30505 34010257 155970 18519 11436 0 0 3305
+cpu8 309374 4003961 3464175 26144007 240798 15872 3133 0 4 13427
+cpu9 124961 4901742 4188777 24956493 160815 13364 1399 0 18 16300
+cpu10 345134 2614845 2271808 28675933 234032 14373 3390 0 0 12085
+cpu11 119200 3507440 2978787 27539367 190446 11281 1378 0 3 12825
+cpu12 205638 53785 84466 33313197 297104 13975 4114 0 1 6698
+cpu13 45023 29042 22034 34100483 137947 4834 928 0 0 1641
+cpu14 180877 47061 66669 33490806 262968 11887 3282 0 0 4596
+cpu15 44973 29842 20884 34138529 137943 3695 714 0 0 1750
+cpu16 144397 25273 93351 33596320 98619 240164 38538 0 0 450
+cpu17 140030 26571 90277 33879892 86714 11699 3266 0 0 270
+cpu18 131877 24312 75780 33941332 104766 9657 2817 0 0 188
+cpu19 128096 24111 71400 33990878 103293 8129 2524 0 0 207
+@@M
+MemTotal:       32634204 kB
+MemFree:         6334476 kB
+MemAvailable:   14320804 kB
+Buffers:           30116 kB
+Cached:          7508260 kB
+SwapCached:         9456 kB
+Active:          5073788 kB
+Inactive:        7961696 kB
+Active(anon):    4192432 kB
+Inactive(anon):  1314256 kB
+Active(file):     881356 kB
+Inactive(file):  6647440 kB
+Unevictable:         336 kB
+Mlocked:             332 kB
+SwapTotal:      32633852 kB
+SwapFree:       18630312 kB
+Zswap:                 0 kB
+Zswapped:              0 kB
+Dirty:              1036 kB
+Writeback:             0 kB
+AnonPages:       5480528 kB
+Mapped:          1293352 kB
+Shmem:             97828 kB
+KReclaimable:     928560 kB
+Slab:            1569288 kB
+SReclaimable:     928560 kB
+SUnreclaim:       640728 kB
+KernelStack:       46480 kB
+PageTables:       194664 kB
+SecPageTables:      2056 kB
+NFS_Unstable:          0 kB
+Bounce:                0 kB
+WritebackTmp:          0 kB
+CommitLimit:    47312552 kB
+Committed_AS:   53354316 kB
+VmallocTotal:   34359738367 kB
+VmallocUsed:      402232 kB
+VmallocChunk:          0 kB
+Percpu:            30624 kB
+HardwareCorrupted:     0 kB
+AnonHugePages:    901120 kB
+ShmemHugePages:        0 kB
+ShmemPmdMapped:        0 kB
+FileHugePages:     45056 kB
+FilePmdMapped:         0 kB
+CmaTotal:              0 kB
+CmaFree:               0 kB
+Unaccepted:            0 kB
+Balloon:               0 kB
+GPUActive:             0 kB
+GPUReclaim:            0 kB
+HugePages_Total:    1600
+HugePages_Free:     1579
+HugePages_Rsvd:      126
+HugePages_Surp:        0
+Hugepagesize:       2048 kB
+Hugetlb:         3276800 kB
+DirectMap4k:     7205120 kB
+DirectMap2M:    26132480 kB
+DirectMap1G:     1048576 kB
+@@L
+1.26 1.71 2.02 2/2886 19
+@@U
+344532.05 6478941.77
+@@N
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+  eth0:       0       0    0    0    0     0          0         0      126       3    0    0    0     0       0          0
+@@D
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+overlay          976453300 691325544 276695832      72% /
+tmpfs                65536         0     65536       0% /dev
+shm                  65536         0     65536       0% /dev/shm
+/dev/sdc2        976453300 691325544 276695832      72% /etc/hosts
+tmpfs                    4         0         4       0% /proc/acpi
+@@E

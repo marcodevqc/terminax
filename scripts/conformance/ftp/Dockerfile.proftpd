@@ -1,0 +1,11 @@
+# ProFTPD for the FTP interop suite (ftp-interop.sh): MLSD, MFMT, SITE CHMOD, explicit TLS.
+# Test-only user and certificate; never expose it beyond 127.0.0.1.
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends proftpd-core proftpd-mod-crypto openssl \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -m -s /bin/bash dave
+COPY scripts/conformance/ftp/setup.sh /
+COPY scripts/conformance/ftp/proftpd.conf /etc/proftpd/proftpd.conf
+RUN sh /setup.sh
+CMD ["proftpd", "--nodaemon"]

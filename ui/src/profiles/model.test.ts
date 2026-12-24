@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { blank, buildTree, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, toggleLogin, validate, type Profile } from "./model";
+import { blank, buildTree, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, toggleLogin, validate, withProtocol, type Profile } from "./model";
 
 const form = (over: Partial<ReturnType<typeof blank>> = {}) => ({ ...blank(), host: "prod.example.com", ...over });
 
 const p = (id: string, name: string, folder = "", tags: string[] = []): Profile => ({
-  id, name, host: `${name}.example.com`, port: 22, user: "deploy", logins: ["password"], key: null, jump: null, folder, tags, color: null,
+  id, name, protocol: "ssh", host: `${name}.example.com`, port: 22, user: "deploy", logins: ["password"], key: null, jump: null, folder, tags, color: null,
 });
 
 describe("Profile validation", () => {
@@ -102,5 +102,36 @@ describe("Jump Host choices", () => {
     ];
     expect(jumpCandidates(all, "a").map((x) => x.id)).toEqual(["d", "e"]);
     expect(jumpCandidates(all, "c").map((x) => x.id)).toEqual(["a", "b", "d", "e"]);
+  });
+});
+
+describe("Protocols", () => {
+  it("moves the port with the protocol only while it was the default", () => {
+    expect(withProtocol(form(), "ftps-implicit").port).toBe("990");
+    expect(withProtocol(form({ port: "2222" }), "telnet").port).toBe("2222");
+    expect(withProtocol(withProtocol(form(), "telnet"), "ssh").port).toBe("22");
+  });
+
+  it("keeps only what the protocol uses", () => {
+    const ssh = form({ logins: ["key", "agent"], key: "k1", jump: "j", follow: "bash" });
+    const telnet = withProtocol(ssh, "telnet");
+    expect(telnet).toMatchObject({ logins: [], key: null, jump: null, follow: null });
+    expect(validate(telnet)).toEqual({});
+    expect(withProtocol(ssh, "ftp").logins).toEqual(["password"]);
+    expect(withProtocol(form({ protocol: "ftp", logins: ["anonymous"] }), "ftps-explicit").logins).toEqual(["anonymous"]);
+    expect(withProtocol(form({ protocol: "ftp", logins: ["anonymous"] }), "ssh").logins).toEqual(["password"]);
+  });
+
+  it("refuses logins the protocol cannot use", () => {
+    expect(validate(form({ protocol: "ftp", logins: ["key"] })).logins).toBeTruthy();
+    expect(validate(form({ logins: ["anonymous"] })).logins).toBeTruthy();
+    expect(validate(form({ protocol: "ftp", logins: ["anonymous"] }))).toEqual({});
+    expect(validate(form({ protocol: "ftp", logins: ["password"] })).user).toBeTruthy();
+    expect(validate(form({ protocol: "ftp", logins: ["password"], user: "media" }))).toEqual({});
+  });
+
+  it("offers only SSH Profiles as Jump Hosts", () => {
+    const all = [p("a", "a"), { ...p("t", "t"), protocol: "telnet" as const }];
+    expect(jumpCandidates(all, "x").map((x) => x.id)).toEqual(["a"]);
   });
 });

@@ -12,6 +12,10 @@ _Avoid_: Bookmark, connection, saved session, host
 One live connection started from a **Profile**, or from the local shell. One **Profile** can have many **Sessions** open at once.
 _Avoid_: Connection, instance
 
+**File Session**:
+A **Session** that moves files rather than showing a terminal: SFTP on an SSH **Session**'s connection, or FTP/FTPS on its own. The **File Panel** and the **Transfer Queue** work with either.
+_Avoid_: Remote, file connection
+
 **Burner Session**:
 A **Session** that leaves no trace on disk: no history, no saved host keys, no logs.
 _Avoid_: Incognito, private mode, anonymous session
@@ -40,6 +44,10 @@ _Avoid_: SFTP browser, explorer
 **Broadcast Input**:
 A mode in which keystrokes typed in one **Pane** are sent to several chosen **Panes** at once.
 _Avoid_: MultiExec, sync input
+
+**Server Stats**:
+Live CPU, memory, load, disk and network figures of the host an SSH **Pane** is connected to, read over that **Session** and kept only in memory.
+_Avoid_: Monitoring, remote monitor, telemetry (telemetry is data about the user sent elsewhere; Terminax has none)
 
 **Transfer Queue**:
 The ordered list of uploads and downloads waiting, running or finished, across all **Sessions**.

@@ -1,8 +1,9 @@
 //! An in-process SSH server for tests: user `alice`, password `s3cret-pw`. It echoes input,
 //! reports PTY sizes, and `exit N` ends the shell with code N.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -54,10 +55,34 @@ pub struct Fixture {
     pub addr: SocketAddr,
     pub key: PublicKey,
     pub seen: Seen,
+    /// The folder the SFTP subsystem serves as `/` (Unix only); `None` means no SFTP.
+    pub root: Option<PathBuf>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Some(r) = &self.root {
+            let _ = std::fs::remove_dir_all(r);
+        }
+    }
 }
 
 /// Start a server whose host key is derived from `seed`, so two seeds make a "changed" key.
 pub fn start(seed: u8) -> Fixture {
+    start_with(seed, cfg!(unix))
+}
+
+/// As [`start`], offering the SFTP subsystem only when `sftp`.
+pub fn start_with(seed: u8, sftp: bool) -> Fixture {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let root = sftp.then(|| {
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let r =
+            std::env::temp_dir().join(format!("terminax-sftp-{}-{seed}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&r);
+        std::fs::create_dir_all(&r).unwrap();
+        r
+    });
     let key = PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]));
     let public = key.public_key().clone();
     let config = Arc::new(server::Config {
@@ -73,6 +98,8 @@ pub fn start(seed: u8) -> Fixture {
         seen: seen.clone(),
         ki_step: 0,
         shells: HashSet::new(),
+        root: root.clone(),
+        opened: Arc::default(),
     };
     RUNTIME.spawn(async move {
         let _ = srv.run_on_socket(config, &listener).await;
@@ -81,6 +108,7 @@ pub fn start(seed: u8) -> Fixture {
         addr,
         key: public,
         seen,
+        root,
     }
 }
 
@@ -89,14 +117,20 @@ struct Srv {
     seen: Seen,
     /// Keyboard-interactive: 0 nothing asked, 1 password asked, 2 code asked.
     ki_step: u8,
-    /// Shell channels; forwarded (Jump Host) channels are not echoed.
+    /// Shell channels; forwarded (Jump Host) and SFTP channels are not echoed.
     shells: HashSet<ChannelId>,
+    root: Option<PathBuf>,
+    /// Session channels not yet started as a shell or subsystem.
+    opened: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
 }
 
 impl server::Server for Srv {
     type Handler = Self;
     fn new_client(&mut self, _: Option<SocketAddr>) -> Self {
-        self.clone()
+        let mut s = self.clone();
+        s.opened = Arc::default();
+        s.shells = HashSet::new();
+        s
     }
 }
 
@@ -198,8 +232,28 @@ impl server::Handler for Srv {
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.shells.insert(channel.id());
+        self.opened.lock().unwrap().insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    /// Serves `root` as SFTP; refused when the fixture was started without it.
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let ch = self.opened.lock().unwrap().remove(&channel);
+        match (name, &self.root, ch) {
+            #[cfg(unix)]
+            ("sftp", Some(root), Some(ch)) => {
+                session.channel_success(channel)?;
+                let fs = crate::sftp::fixture::Fs::new(root.clone());
+                russh_sftp::server::run(ch.into_stream(), fs).await;
+            }
+            _ => session.channel_failure(channel)?,
+        }
         Ok(())
     }
 
@@ -224,6 +278,9 @@ impl server::Handler for Srv {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // Input reaches `data` below; the Channel itself is not needed.
+        self.opened.lock().unwrap().remove(&channel);
+        self.shells.insert(channel);
         session.data(channel, b"ready\r\n".to_vec())?;
         Ok(())
     }

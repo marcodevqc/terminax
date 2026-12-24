@@ -1,14 +1,14 @@
-import { memo, useDeferredValue, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
-import { ChevronRight, Plus, Search, SquareTerminal } from "lucide-react";
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { ChevronRight, Import, Plus, Search, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { pointerDrag } from "@/lib/pointer-drag";
 import { useStore } from "@/store";
 import { UnlockForm } from "@/vault/vault-view";
-import { allTags, blank, buildTree, duplicate, moveToFolder, toForm, type Profile, type ProfileForm } from "./model";
+import { allTags, blank, buildTree, duplicate, moveToFolder, protocolTag, toForm, type Profile, type ProfileForm } from "./model";
 import { DeleteDialog, ProfileDialog } from "./profile-dialog";
 
-const DRAG = "application/x-terminax-profile";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 type Item =
@@ -27,6 +27,7 @@ function ProfileRow({ p }: { p: Profile }) {
       <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: p.color ?? "transparent", boxShadow: p.color ? undefined : "inset 0 0 0 1px var(--color-rule)" }} />
       <span className="min-w-0 shrink-0 truncate text-foreground [max-width:60%]">{p.name}</span>
       <span className="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)]">{p.host}</span>
+      {p.protocol && p.protocol !== "ssh" && <span className="shrink-0 font-mono text-[length:var(--text-xs)] uppercase tracking-wide">{protocolTag(p.protocol)}</span>}
     </>
   );
 }
@@ -36,15 +37,14 @@ type Actions = {
   open: (i: Item, split: boolean) => void;
   toggle: (name: string) => void;
   setFocusKey: (key: string) => void;
-  dragOver: (folder: string) => (e: DragEvent) => void;
-  drop: (folder: string) => (e: DragEvent) => void;
-  clearDrop: () => void;
+  /** Drag a Profile to a folder row, or to the empty list for no folder. */
+  drag: (id: string, e: React.PointerEvent) => void;
   filtering: boolean;
 };
 
-type RowProps = { i: Item; setSize: number; pos: number; selected: boolean; dropOver: boolean; act: RefObject<Actions>; children?: ReactNode };
+type RowProps = { i: Item; setSize: number; pos: number; selected: boolean; act: RefObject<Actions>; children?: ReactNode };
 
-const Row = memo(function Row({ i, setSize, pos, selected, dropOver, act, children }: RowProps) {
+const Row = memo(function Row({ i, setSize, pos, selected, act, children }: RowProps) {
   const a = () => act.current;
   const common = {
     "data-key": i.key,
@@ -71,9 +71,9 @@ const Row = memo(function Row({ i, setSize, pos, selected, dropOver, act, childr
 
   if (i.kind === "folder")
     return (
-      <li {...common} aria-expanded={i.expanded} onDragOver={(e) => a().dragOver(i.name)(e)} onDragLeave={() => a().clearDrop()} onDrop={(e) => a().drop(i.name)(e)}>
+      <li {...common} aria-expanded={i.expanded} data-drop={i.name}>
         <div
-          className={`${rowBase} ${dropOver ? "bg-secondary shadow-[inset_0_0_0_1px_var(--color-accent)]" : ""}`}
+          className={`${rowBase} [[data-drop-over]>&]:bg-secondary [[data-drop-over]>&]:shadow-[inset_0_0_0_1px_var(--color-accent)]`}
           style={indent}
           onClick={() => (a().focus(i.key), !a().filtering && a().toggle(i.name))}
         >
@@ -89,18 +89,13 @@ const Row = memo(function Row({ i, setSize, pos, selected, dropOver, act, childr
   return (
     <li
       {...common}
-      draggable
-      onDragStart={(e) => {
+      onPointerDown={(e) => {
         e.stopPropagation();
-        e.dataTransfer.setData(DRAG, p.id);
-        e.dataTransfer.effectAllowed = "move";
+        a().drag(p.id, e);
       }}
-      onDragEnd={() => a().clearDrop()}
-      onDragOver={(e) => a().dragOver(p.folder)(e)}
-      onDrop={(e) => a().drop(p.folder)(e)}
       onClick={() => a().focus(i.key)}
       onDoubleClick={(e) => a().open(i, e.ctrlKey || e.metaKey)}
-      title={`${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`}
+      title={`${p.protocol && p.protocol !== "ssh" ? `${protocolTag(p.protocol)}://` : ""}${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`}
     >
       <div className={rowBase} style={{ paddingLeft: `calc(var(--space-xs) + ${(i.level - 1) * 16 + (i.level === 2 ? 6 : 0)}px)` }}>
         <ProfileRow p={p} />
@@ -117,10 +112,25 @@ function Tree({ profiles }: { profiles: Profile[] }) {
   const [dialog, setDialog] = useState<{ mode: "new" | "edit"; form: ProfileForm } | null>(null);
   const [deleting, setDeleting] = useState<Profile | null>(null);
   const [menu, setMenu] = useState<Item | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const treeRef = useRef<HTMLUListElement>(null);
   const { openProfile, saveProfile } = useStore.getState();
+
+  // "Show this folder" after an import: open it, clear filters that would hide it, focus it.
+  const reveal = useStore((s) => s.reveal);
+  useEffect(() => {
+    if (reveal === null) return;
+    setQuery("");
+    setTag(null);
+    setCollapsed((c) => {
+      const n = new Set(c);
+      n.delete(reveal);
+      return n;
+    });
+    setFocusKey(`f:${reveal}`);
+    requestAnimationFrame(() => treeRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(`f:${reveal}`)}"]`)?.focus());
+    useStore.getState().revealFolder(null);
+  }, [reveal]);
 
   const deferredQuery = useDeferredValue(query);
   const tree = useMemo(() => buildTree(profiles, deferredQuery, tag), [profiles, deferredQuery, tag]);
@@ -219,27 +229,14 @@ function Tree({ profiles }: { profiles: Profile[] }) {
     return items.find((x) => x.key === key) ?? null;
   };
 
-  const dragOver = (folder: string) => (e: DragEvent) => {
-    if (!e.dataTransfer.types.includes(DRAG)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.dataTransfer.dropEffect = "move";
-    setDropTarget(folder);
-  };
-  const drop = (folder: string) => (e: DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDropTarget(null);
-    const id = e.dataTransfer.getData(DRAG);
-    if (id) move(id, folder);
-  };
+  const drag = (id: string, e: React.PointerEvent) => pointerDrag(e, (folder) => move(id, folder));
 
   // Rows are memoized and reach these through a ref, so a keystroke in the filter re-renders
   // only the rows whose props changed (500 Profiles must filter within a frame).
   const act = useRef<Actions>(null!);
-  act.current = { focus, open, toggle, setFocusKey, dragOver, drop, clearDrop: () => setDropTarget(null), filtering };
+  act.current = { focus, open, toggle, setFocusKey, drag, filtering };
   const row = (i: Item, setSize: number, pos: number, children?: React.ReactNode) => (
-    <Row key={i.key} i={i} setSize={setSize} pos={pos} selected={i.key === current.key} dropOver={i.kind === "folder" && dropTarget === i.name} act={act}>
+    <Row key={i.key} i={i} setSize={setSize} pos={pos} selected={i.key === current.key} act={act}>
       {children}
     </Row>
   );
@@ -292,10 +289,8 @@ function Tree({ profiles }: { profiles: Profile[] }) {
       <ContextMenu onOpenChange={(o) => !o && setMenu(null)}>
         <ContextMenuTrigger asChild>
           <div
-            className={`min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-[var(--space-2xs)] pb-[var(--space-sm)] ${dropTarget === "" ? "bg-secondary/50" : ""}`}
-            onDragOver={dragOver("")}
-            onDragLeave={() => setDropTarget(null)}
-            onDrop={drop("")}
+            className={`min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-[var(--space-2xs)] pb-[var(--space-sm)] data-[drop-over]:bg-secondary/50`}
+            data-drop=""
             onContextMenu={(e) => {
               const i = fromEvent(e);
               setMenu(i);
@@ -322,9 +317,12 @@ function Tree({ profiles }: { profiles: Profile[] }) {
             {empty && (
               <div className="grid gap-[var(--space-xs)] px-[var(--space-xs)] pt-[var(--space-md)]">
                 <p className="text-muted-foreground">No Profiles yet. A Profile remembers a host, a user and how you log in.</p>
-                <div>
+                <div className="flex flex-wrap gap-[var(--space-2xs)]">
                   <Button size="sm" variant="outline" onClick={() => create()}>
                     <Plus aria-hidden /> New Profile
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => useStore.getState().setImporting(true)}>
+                    <Import aria-hidden /> Import…
                   </Button>
                 </div>
               </div>
@@ -348,9 +346,12 @@ function Tree({ profiles }: { profiles: Profile[] }) {
               <ContextMenuItem onSelect={() => open(menu, true)}>Open in split <ContextMenuShortcut>Ctrl+Enter</ContextMenuShortcut></ContextMenuItem>
             </>
           ) : (
-            <ContextMenuItem onSelect={() => create(menu ? folderOf(menu) : "")}>
-              New Profile{menu?.kind === "folder" ? ` in ${menu.name}` : ""}
-            </ContextMenuItem>
+            <>
+              <ContextMenuItem onSelect={() => create(menu ? folderOf(menu) : "")}>
+                New Profile{menu?.kind === "folder" ? ` in ${menu.name}` : ""}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => useStore.getState().setImporting(true)}>Import Profiles…</ContextMenuItem>
+            </>
           )}
         </ContextMenuContent>
       </ContextMenu>
@@ -380,14 +381,24 @@ function Header({ onNew }: { onNew?: () => void }) {
     <div className="flex h-9 shrink-0 items-center justify-between pr-[var(--space-2xs)] pl-[var(--space-sm)]">
       <h2 className="text-[length:var(--text-xs)] font-semibold tracking-[0.06em] text-muted-foreground uppercase">Profiles</h2>
       {onNew && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="New Profile" onClick={onNew}>
-              <Plus aria-hidden />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>New Profile</TooltipContent>
-        </Tooltip>
+        <div className="flex">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="Import Profiles" onClick={() => useStore.getState().setImporting(true)}>
+                <Import aria-hidden />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Import from PuTTY, ssh config or MobaXterm</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="New Profile" onClick={onNew}>
+                <Plus aria-hidden />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>New Profile</TooltipContent>
+          </Tooltip>
+        </div>
       )}
     </div>
   );

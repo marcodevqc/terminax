@@ -76,12 +76,16 @@ export type SshPrompt = {
 
 /** Where an SSH Pane stands before it has a Session. */
 export type SshState =
-  | { phase: "connecting" | "authenticating" }
+  /** `again`: after a dropped connection. */
+  | { phase: "connecting"; again?: boolean }
+  | { phase: "authenticating" }
   | { phase: "prompt"; id: number; prompt: SshPrompt }
   /** `host` and `port` name the hop that answered: a Jump Host or the destination. */
   | { phase: "unknown-host"; host: string; port: number; keyType: string; fingerprint: string }
   | { phase: "changed-host"; host: string; port: number; keyType: string; fingerprint: string; knownFingerprint: string }
-  | { phase: "failed"; reason: string };
+  | { phase: "failed"; reason: string }
+  /** Telnet or plain FTP: asked before every connect unless the Profile says not to. */
+  | { phase: "plain" };
 
 const capital = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
 
@@ -120,6 +124,15 @@ export async function sshOpen(profileId: string, cols: number, rows: number, cb:
     else cb.onAuthenticating();
   };
   return invoke<{ id: number; method: Login }>("ssh_open", { profileId, cols, rows, onEvent: ch });
+}
+
+/** A Telnet Session for the Profile (ADR 0011); its output arrives like an SSH Session's. */
+/** `p` is the Profile the warning was shown for; `acceptPlain` once the user accepted it. */
+export async function telnetOpen(p: { id: string; host: string; port: number }, acceptPlain: boolean, cols: number, rows: number, onEvent: (e: SessionEvent) => void): Promise<number> {
+  if (!inTauri) throw { kind: "other", reason: "Telnet needs the desktop app: the browser preview cannot open a socket." };
+  const ch = new Channel<ArrayBuffer | { exit: number | null }>();
+  ch.onmessage = (m) => onEvent(m instanceof ArrayBuffer ? { kind: "data", bytes: new Uint8Array(m) } : { kind: "exit", code: m.exit });
+  return invoke<number>("telnet_open", { profileId: p.id, host: p.host, port: p.port, acceptPlain, cols, rows, onEvent: ch });
 }
 
 /** `null` cancels the login. */
@@ -196,13 +209,16 @@ const demoSsh = (() => {
 export const profilesList = () => (inTauri ? invoke<Profile[]>("profiles_list") : demoProfiles.list());
 export const profileSave = (profile: Profile) => (inTauri ? invoke<void>("profile_save", { profile }) : demoProfiles.save(profile));
 export const recentProfiles = () => (inTauri ? invoke<string[]>("recent_profiles") : demoProfiles.recent());
+/** "Don't ask again" on the plaintext warning, for the protocol and address it showed. */
+export const profileSetPlainOk = (p: Profile) =>
+  inTauri ? invoke<void>("profile_set_plain_ok", { id: p.id, protocol: p.protocol ?? "ssh", host: p.host, port: p.port }) : demoProfiles.save({ ...p, plain_ok: true });
 export const profileDelete = (id: string) => (inTauri ? invoke<void>("profile_delete", { id }) : demoProfiles.remove(id));
 
 // shortcut: browser-preview Profiles, in memory; `?profiles=500` seeds many for the filter check.
 const demoProfiles = (() => {
   const count = Number(new URLSearchParams(globalThis.location?.search).get("profiles") ?? 0);
   const mk = (i: number, name: string, folder: string, tags: string[], color: string | null = null): Profile => ({
-    id: `demo-${i}`, name, host: `${name}.example.net`, port: 22, user: "deploy", logins: ["password"], key: null, jump: null, folder, tags, color,
+    id: `demo-${i}`, name, protocol: "ssh", host: `${name}.example.net`, port: 22, user: "deploy", logins: ["password"], key: null, jump: null, folder, tags, color,
   });
   let all: Profile[] = count
     ? Array.from({ length: count }, (_, i) => mk(i, `host-${i}`, `folder-${i % 40}`, [`t${i % 7}`]))
@@ -214,6 +230,8 @@ const demoProfiles = (() => {
         mk(5, "nas", "", ["home"], "#56b6c2"),
         mk(6, "mfa-bastion", "Production", ["mfa"]),
         { ...mk(7, "app-internal", "Production", ["web"]), jump: "demo-6" },
+        { ...mk(8, "core-switch", "", ["net"]), protocol: "telnet", port: 23, user: "", logins: [] },
+        { ...mk(9, "media-share", "", ["home"]), protocol: "ftps-explicit", port: 21, user: "media" },
       ];
   const unlocked = async () => {
     if (!(await demoVault.status()).unlocked) throw new Error("Unlock the Vault first");

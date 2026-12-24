@@ -13,6 +13,8 @@ import { createHost, getHost, TermHost } from "./host";
 import { FindBar } from "./find-bar";
 import { PasteGuard } from "./paste-guard";
 import { SshOverlay } from "./ssh-overlay";
+import { StatsStrip } from "./stats-strip";
+import { statsOn } from "./stats";
 
 let audio: AudioContext | null = null;
 function beep() {
@@ -59,6 +61,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
   const exited = useStore((s) => s.panes[paneId]?.exited ?? false);
   const ssh = useStore((s) => s.panes[paneId]?.ssh ?? null);
   const profile = useStore((s) => s.paneProfiles[paneId]);
+  const stats = useStore((s) => statsOn(s.config, s.paneProfiles[paneId]));
 
   useEffect(() => {
     const el = box.current!;
@@ -90,7 +93,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
 
   const surface = (
     <div
-      className="relative h-full w-full overflow-hidden bg-background"
+      className="relative flex h-full w-full flex-col overflow-hidden bg-background"
       onPointerDownCapture={() => focusPane(paneId)}
       onContextMenu={(e) => {
         if (rightClick === "paste") {
@@ -100,7 +103,10 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
         else setHasSelection(host()?.term.hasSelection() ?? false);
       }}
     >
-      <div ref={box} className="absolute inset-0" />
+      <div className="relative min-h-0 flex-1">
+        <div ref={box} className="absolute inset-0" />
+      </div>
+      {stats && !ssh && !exited && <StatsStrip paneId={paneId} visible={visible} />}
       {findOpen && <FindBar paneId={paneId} onClose={() => (setFindOpen(false), host()?.focus())} />}
       {pending !== undefined && <PasteGuard paneId={paneId} text={pending} />}
       {/* Inactive Panes recede so the focused one is obvious; this layer never takes input. */}

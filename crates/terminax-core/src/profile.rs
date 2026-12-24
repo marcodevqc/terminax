@@ -11,12 +11,48 @@ pub enum Login {
     Key,
     Agent,
     KeyboardInteractive,
+    /// FTP's `anonymous` user.
+    Anonymous,
+}
+
+/// How a Profile reaches its host. Profiles saved before there was a choice are SSH.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Protocol {
+    #[default]
+    Ssh,
+    Telnet,
+    Ftp,
+    /// `AUTH TLS` on the FTP port.
+    FtpsExplicit,
+    /// TLS from the first byte, usually on port 990.
+    FtpsImplicit,
+}
+
+impl Protocol {
+    pub fn default_port(self) -> u16 {
+        match self {
+            Protocol::Ssh => 22,
+            Protocol::Telnet => 23,
+            Protocol::Ftp | Protocol::FtpsExplicit => 21,
+            Protocol::FtpsImplicit => 990,
+        }
+    }
+
+    pub fn is_ftp(self) -> bool {
+        matches!(
+            self,
+            Protocol::Ftp | Protocol::FtpsExplicit | Protocol::FtpsImplicit
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub protocol: Protocol,
     pub host: String,
     pub port: u16,
     #[serde(default)]
@@ -38,6 +74,23 @@ pub struct Profile {
     /// `#rrggbb`
     #[serde(default)]
     pub color: Option<String>,
+    /// Type the folder-following hook (ADR 0009) for this shell after each login.
+    #[serde(default)]
+    pub follow: Option<FollowShell>,
+    /// The user asked not to be warned again that this Profile's protocol is not encrypted
+    /// (Telnet, plain FTP). Cleared when the protocol, host or port changes.
+    #[serde(default)]
+    pub plain_ok: bool,
+    /// Server Stats for this Profile; `None` follows the setting.
+    #[serde(default)]
+    pub stats: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FollowShell {
+    Bash,
+    Zsh,
 }
 
 fn one_or_many<'de, D: serde::Deserializer<'de>>(
@@ -118,8 +171,39 @@ impl Profile {
         let mut seen = self.logins.clone();
         seen.sort_by_key(|l| *l as u8);
         seen.dedup();
-        if self.logins.is_empty() || seen.len() != self.logins.len() {
-            return Err(bad("choose at least one login method, each once"));
+        if seen.len() != self.logins.len() {
+            return Err(bad("choose each login method once"));
+        }
+        match self.protocol {
+            Protocol::Ssh => {
+                if self.logins.is_empty() || self.logins.contains(&Login::Anonymous) {
+                    return Err(bad("choose at least one SSH login method"));
+                }
+            }
+            // The server asks in the terminal; nothing is typed for the user.
+            Protocol::Telnet if !self.logins.is_empty() => {
+                return Err(bad("Telnet logs in inside the terminal: no login method"));
+            }
+            Protocol::Telnet => {}
+            _ => {
+                if !matches!(self.logins[..], [Login::Password] | [Login::Anonymous]) {
+                    return Err(bad("FTP logs in with a password or anonymously"));
+                }
+                if self.logins[0] == Login::Password && self.user.is_empty() {
+                    return Err(bad("FTP with a password needs a user name"));
+                }
+            }
+        }
+        if self.protocol != Protocol::Ssh {
+            if self.key.is_some() {
+                return Err(bad("only SSH Profiles use a key"));
+            }
+            if self.jump.is_some() {
+                return Err(bad("only SSH Profiles go through a Jump Host"));
+            }
+            if self.follow.is_some() {
+                return Err(bad("only SSH Profiles follow the shell's folder"));
+            }
         }
         if let Some(k) = &self.key
             && (k.is_empty()
@@ -166,6 +250,9 @@ pub fn chain<'a>(all: &'a [Profile], id: &str) -> Result<Vec<&'a Profile>> {
                 .ok_or_else(|| Error::Profile("the Jump Host Profile no longer exists".into()))?,
         );
     }
+    if out[1..].iter().any(|p| p.protocol != Protocol::Ssh) {
+        return Err(Error::Profile("a Jump Host must be an SSH Profile".into()));
+    }
     Ok(out)
 }
 
@@ -174,6 +261,7 @@ pub(crate) fn sample(id: &str) -> Profile {
     Profile {
         id: id.into(),
         name: "prod".into(),
+        protocol: Protocol::Ssh,
         host: "prod.example.com".into(),
         port: 22,
         user: "deploy".into(),
@@ -183,6 +271,9 @@ pub(crate) fn sample(id: &str) -> Profile {
         folder: "Work".into(),
         tags: vec!["web".into()],
         color: Some("#d9a441".into()),
+        follow: None,
+        plain_ok: false,
+        stats: None,
     }
 }
 
@@ -212,12 +303,77 @@ mod tests {
             |p| p.logins.clear(),
             |p| p.logins = vec![Login::Key, Login::Key],
             |p| p.key = Some("../k".into()),
+            |p| p.logins = vec![Login::Anonymous],
+            |p| {
+                p.protocol = Protocol::Ftp;
+                p.user.clear();
+            },
+            |p| p.protocol = Protocol::Telnet,
+            |p| {
+                p.protocol = Protocol::Ftp;
+                p.logins = vec![Login::Password, Login::Anonymous];
+            },
+            |p| {
+                p.protocol = Protocol::FtpsImplicit;
+                p.logins = vec![Login::Key];
+            },
+            |p| {
+                p.protocol = Protocol::Telnet;
+                p.logins.clear();
+                p.jump = Some("b".into());
+            },
+            |p| {
+                p.protocol = Protocol::Ftp;
+                p.key = Some("k".into());
+            },
+            |p| {
+                p.protocol = Protocol::Telnet;
+                p.logins.clear();
+                p.follow = Some(FollowShell::Bash);
+            },
         ];
         for (i, f) in cases.into_iter().enumerate() {
             let mut p = sample("a1");
             f(&mut p);
             assert!(p.validate().is_err(), "case {i} should fail: {p:?}");
         }
+    }
+
+    #[test]
+    fn each_protocol_has_its_logins_and_port() {
+        let ok = |protocol, logins: Vec<Login>| {
+            Profile {
+                protocol,
+                logins,
+                port: protocol.default_port(),
+                ..sample("a1")
+            }
+            .validate()
+        };
+        ok(Protocol::Telnet, vec![]).unwrap();
+        ok(Protocol::Ftp, vec![Login::Anonymous]).unwrap();
+        ok(Protocol::FtpsExplicit, vec![Login::Password]).unwrap();
+        ok(Protocol::FtpsImplicit, vec![Login::Password]).unwrap();
+        let ports: Vec<u16> = [
+            Protocol::Ssh,
+            Protocol::Telnet,
+            Protocol::Ftp,
+            Protocol::FtpsExplicit,
+            Protocol::FtpsImplicit,
+        ]
+        .map(Protocol::default_port)
+        .into();
+        assert_eq!(ports, [22, 23, 21, 21, 990]);
+        let v = serde_json::to_value(Protocol::FtpsImplicit).unwrap();
+        assert_eq!(v, "ftps-implicit");
+    }
+
+    #[test]
+    fn a_jump_host_must_speak_ssh() {
+        let mut all = linked(&[("a", Some("b")), ("b", None)]);
+        all[1].protocol = Protocol::Telnet;
+        let e = chain(&all, "a").unwrap_err().to_string();
+        assert!(e.contains("SSH"), "{e}");
     }
 
     #[test]
@@ -234,6 +390,11 @@ mod tests {
             "a single legacy `login` still reads"
         );
         assert!(p.folder.is_empty() && p.tags.is_empty() && p.jump.is_none());
+        assert_eq!(
+            p.protocol,
+            Protocol::Ssh,
+            "Profiles saved before protocols are SSH"
+        );
     }
 
     fn linked(links: &[(&str, Option<&str>)]) -> Vec<Profile> {

@@ -17,7 +17,7 @@ use terminax_core::ssh::KnownHost;
 use terminax_core::vault::{Store, Vault};
 use zeroize::Zeroizing;
 
-type CmdResult<T> = Result<T, String>;
+pub(crate) type CmdResult<T> = Result<T, String>;
 
 #[derive(Default)]
 pub struct VaultState {
@@ -170,10 +170,18 @@ pub async fn vault_unlock_keychain(
 }
 
 #[tauri::command]
-pub fn vault_lock(state: State<'_, VaultState>, prompts: State<'_, crate::ssh_cmd::Prompts>) {
+pub fn vault_lock(
+    state: State<'_, VaultState>,
+    prompts: State<'_, crate::ssh_cmd::Prompts>,
+    sftps: State<'_, crate::sftp_cmd::Sftps>,
+) {
     let mut open = state.open.lock().unwrap();
     // Under the same lock that logins read secrets under: none finishes on a pre-lock read.
     prompts.cancel_all();
+    // FTP Sessions keep their password to open more connections; it goes with the Vault.
+    for (_, fs, _) in sftps.live.lock().unwrap().values() {
+        fs.forget_password();
+    }
     state.generation.fetch_add(1, Ordering::SeqCst);
     // Dropping the Vault wipes its keys and contents.
     open.take();
@@ -272,6 +280,7 @@ pub struct Edit<'a> {
     pub keys: &'a mut Vec<KeyEntry>,
     /// Profile ids connected to, most recent first.
     pub history: &'a mut Vec<String>,
+    pub transfers: &'a mut Vec<terminax_core::transfer::Transfer>,
     pub secrets: Secrets<'a>,
 }
 
@@ -293,20 +302,22 @@ pub fn edit_vault<R>(
         v.store.known_hosts.clone(),
         v.store.keys.clone(),
         v.store.history.clone(),
+        v.store.transfers.clone(),
     );
     let Store {
         profiles,
         known_hosts,
         keys,
         history,
+        transfers,
         secrets,
-        ..
     } = &mut v.store;
     let mut e = Edit {
         profiles,
         known_hosts,
         keys,
         history,
+        transfers,
         secrets: Secrets {
             map: secrets,
             undo: Vec::new(),
@@ -321,6 +332,7 @@ pub fn edit_vault<R>(
             v.store.known_hosts,
             v.store.keys,
             v.store.history,
+            v.store.transfers,
         ) = before;
         for (key, previous) in undo.into_iter().rev() {
             // The value being replaced is wiped as it drops.
@@ -352,12 +364,22 @@ pub fn profiles_list(state: State<'_, VaultState>) -> CmdResult<Vec<Profile>> {
 
 /// Insert or replace by id.
 #[tauri::command]
-pub fn profile_save(state: State<'_, VaultState>, profile: Profile) -> CmdResult<()> {
-    save_profile(&state, profile)
+pub fn profile_save(
+    state: State<'_, VaultState>,
+    transfers: State<'_, crate::transfer_cmd::Transfers>,
+    profile: Profile,
+) -> CmdResult<()> {
+    let id = profile.id.clone();
+    if save_profile(&state, profile)? {
+        transfers.cancel_profile(&id);
+    }
+    Ok(())
 }
 
-fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<()> {
+/// True when an existing Profile now points at another server.
+fn save_profile(state: &VaultState, mut profile: Profile) -> CmdResult<bool> {
     profile.validate().map_err(|e| e.to_string())?;
+    let mut moved = false;
     edit_vault(state, |e| {
         if let Some(k) = &profile.key
             && !e.keys.iter().any(|x| &x.id == k)
@@ -366,9 +388,21 @@ fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<()> {
         }
         match e.profiles.iter_mut().find(|p| p.id == profile.id) {
             Some(p) => {
-                // A saved password belongs to one destination: never send it to a new one.
-                if (&p.host, p.port, &p.user) != (&profile.host, profile.port, &profile.user) {
+                // Consent to an unencrypted protocol was given for that protocol and server only.
+                if (p.protocol, &p.host, p.port) != (profile.protocol, &profile.host, profile.port)
+                {
+                    profile.plain_ok = false;
+                }
+                // A saved password belongs to one destination and one protocol: never send it
+                // to a new one, nor in the clear where it was encrypted (FTPS to FTP).
+                if (p.protocol, &p.host, p.port, &p.user)
+                    != (profile.protocol, &profile.host, profile.port, &profile.user)
+                {
+                    moved = true;
                     e.secrets.remove(&password_key(&profile.id));
+                    // Nor resume a kept Transfer against another server.
+                    e.transfers
+                        .retain(|t| t.profile.as_deref() != Some(profile.id.as_str()));
                 }
                 *p = profile;
             }
@@ -386,12 +420,49 @@ fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<()> {
             })?;
         }
         Ok(())
+    })?;
+    Ok(moved)
+}
+
+/// "Don't ask again" on the plaintext warning: sets only that flag, and only while the stored
+/// Profile still has the protocol and address the warning showed.
+#[tauri::command]
+pub fn profile_set_plain_ok(
+    state: State<'_, VaultState>,
+    id: String,
+    protocol: terminax_core::profile::Protocol,
+    host: String,
+    port: u16,
+) -> CmdResult<()> {
+    set_plain_ok(&state, &id, protocol, &host, port)
+}
+
+fn set_plain_ok(
+    state: &VaultState,
+    id: &str,
+    protocol: terminax_core::profile::Protocol,
+    host: &str,
+    port: u16,
+) -> CmdResult<()> {
+    edit_vault(state, |e| {
+        match e.profiles.iter_mut().find(|p| p.id == id) {
+            Some(p) if (p.protocol, p.host.as_str(), p.port) == (protocol, host, port) => {
+                p.plain_ok = true;
+                Ok(())
+            }
+            _ => Err("This Profile changed since the warning was shown".into()),
+        }
     })
 }
 
 /// Profiles that used it as their Jump Host connect directly afterwards.
 #[tauri::command]
-pub fn profile_delete(state: State<'_, VaultState>, id: String) -> CmdResult<()> {
+pub fn profile_delete(
+    state: State<'_, VaultState>,
+    transfers: State<'_, crate::transfer_cmd::Transfers>,
+    id: String,
+) -> CmdResult<()> {
+    transfers.cancel_profile(&id);
     edit_vault(&state, |e| {
         e.profiles.retain(|p| p.id != id);
         for p in e
@@ -403,6 +474,8 @@ pub fn profile_delete(state: State<'_, VaultState>, id: String) -> CmdResult<()>
         }
         e.secrets.remove(&password_key(&id));
         e.history.retain(|h| h != &id);
+        e.transfers
+            .retain(|t| t.profile.as_deref() != Some(id.as_str()));
         Ok(())
     })
 }
@@ -461,7 +534,7 @@ pub fn keys_list(state: State<'_, VaultState>) -> CmdResult<Vec<KeyEntry>> {
         .clone())
 }
 
-fn new_key_id() -> CmdResult<String> {
+pub(crate) fn new_key_id() -> CmdResult<String> {
     let mut b = [0u8; 12];
     getrandom::fill(&mut b).map_err(|e| e.to_string())?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
@@ -551,11 +624,11 @@ fn delete_key(state: &VaultState, id: &str) -> CmdResult<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use terminax_core::vault::KdfParams;
 
-    fn unlocked(name: &str) -> VaultState {
+    pub(crate) fn unlocked(name: &str) -> VaultState {
         let dir = std::env::temp_dir().join(format!("terminax-cmd-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -662,6 +735,63 @@ mod tests {
             "logins": ["password"], "jump": jump,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_saved_password_never_follows_a_profile_to_another_protocol() {
+        let s = unlocked("proto");
+        let mut p = profile("a", None);
+        p.protocol = terminax_core::profile::Protocol::FtpsExplicit;
+        p.port = 21;
+        for next in [
+            terminax_core::profile::Protocol::Ftp,
+            terminax_core::profile::Protocol::Ssh,
+        ] {
+            save_profile(&s, p.clone()).unwrap();
+            edit_vault(&s, |e| {
+                e.secrets.set(password_key("a"), "pw");
+                Ok(())
+            })
+            .unwrap();
+            let moved = Profile {
+                protocol: next,
+                ..p.clone()
+            };
+            assert!(
+                save_profile(&s, moved).unwrap(),
+                "{next:?} counts as a move"
+            );
+            assert!(!secrets(&s).contains_key(&password_key("a")), "{next:?}");
+        }
+    }
+
+    #[test]
+    fn plain_ok_is_set_only_for_what_was_shown() {
+        use terminax_core::profile::Protocol;
+        let s = unlocked("plain");
+        let mut p = profile("t", None);
+        p.protocol = Protocol::Telnet;
+        p.logins.clear();
+        p.port = 23;
+        save_profile(&s, p).unwrap();
+        let ok =
+            |s: &VaultState| s.open.lock().unwrap().as_ref().unwrap().store.profiles[0].plain_ok;
+        assert!(set_plain_ok(&s, "t", Protocol::Telnet, "other", 23).is_err());
+        assert!(set_plain_ok(&s, "t", Protocol::Ftp, "h", 23).is_err());
+        assert!(!ok(&s));
+        set_plain_ok(&s, "t", Protocol::Telnet, "h", 23).unwrap();
+        assert!(ok(&s));
+        // An edit that keeps the server keeps the consent; one that moves it drops it.
+        let mut same = s.open.lock().unwrap().as_ref().unwrap().store.profiles[0].clone();
+        same.name = "renamed".into();
+        save_profile(&s, same.clone()).unwrap();
+        assert!(ok(&s));
+        same.host = "elsewhere".into();
+        save_profile(&s, same).unwrap();
+        assert!(
+            !ok(&s),
+            "consent given for one server followed the Profile to another"
+        );
     }
 
     #[test]

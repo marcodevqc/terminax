@@ -40,8 +40,19 @@ pub fn runtime() -> &'static Runtime {
 pub struct KnownHost {
     pub host: String,
     pub port: u16,
-    /// OpenSSH public key line without a comment, e.g. `ssh-ed25519 AAAA...`.
+    /// OpenSSH public key line without a comment, e.g. `ssh-ed25519 AAAA...`, or for an FTPS
+    /// server's certificate [`TLS_PREFIX`] and its SHA-256 in hex (ADR 0010).
     pub key: String,
+}
+
+/// Starts the `key` of a trusted TLS certificate; no SSH key line does.
+pub const TLS_PREFIX: &str = "tls-sha256 ";
+
+impl KnownHost {
+    /// An FTPS certificate, not an SSH host key: the two never stand in for each other.
+    pub fn is_tls(&self) -> bool {
+        self.key.starts_with(TLS_PREFIX)
+    }
 }
 
 /// Why a connection did not become a Session. Never carries a password.
@@ -111,6 +122,8 @@ pub struct Options {
 /// to save, each with the index of its hop.
 pub struct Connected {
     pub session: SshSession,
+    /// Opens more channels (SFTP) on the destination's connection; they end with the Session.
+    pub link: Link,
     pub method: Login,
     pub saves: Vec<(usize, Save)>,
 }
@@ -137,7 +150,7 @@ enum Verdict {
     },
 }
 
-struct Checker {
+pub(crate) struct Checker {
     known: Option<PublicKey>,
     verdict: Arc<Mutex<Option<Verdict>>>,
 }
@@ -180,7 +193,7 @@ fn local_user() -> String {
 
 type Handle = client::Handle<Checker>;
 
-async fn bye(s: Handle) {
+async fn bye(s: &Handle) {
     let _ = s.disconnect(Disconnect::ByApplication, "", "en").await;
 }
 
@@ -318,7 +331,7 @@ async fn open_hop(
     match auth::login(&mut session, creds).await {
         Ok((method, saves)) => Ok((session, method, saves)),
         Err(f) => {
-            bye(session).await;
+            bye(&session).await;
             Err(f)
         }
     }
@@ -373,14 +386,15 @@ pub async fn connect(
             }
             Err(f) => {
                 for h in chain.into_iter().rev() {
-                    bye(h).await;
+                    bye(&h).await;
                 }
                 return Err(if i + 1 < n { on_jump(f, &label) } else { f });
             }
         }
     }
-    let session = chain.pop().expect("one Handle per hop");
+    let session = Arc::new(chain.pop().expect("one Handle per hop"));
     let jumps = chain;
+    let link = Link(session.clone());
 
     let lost = |e: russh::Error| Failure::Unreachable {
         reason: format!("the server would not start a shell: {e}"),
@@ -430,10 +444,10 @@ pub async fn connect(
             _ = cancelled => {}
         }
         let _ = tokio::time::timeout(Duration::from_secs(2), write.close()).await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), bye(session)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), bye(&session)).await;
         // Innermost first: each Jump Host carries the connection inside it.
         for j in jumps.into_iter().rev() {
-            let _ = tokio::time::timeout(Duration::from_secs(2), bye(j)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), bye(&j)).await;
         }
     });
 
@@ -475,10 +489,16 @@ pub async fn connect(
             flow,
             closed: false,
         },
+        link,
         method,
         saves,
     })
 }
+
+/// The destination's connection, shared with the Session that owns it. Channels opened through
+/// it (the SFTP subsystem) need no second login and close when the Session hangs up.
+#[derive(Clone)]
+pub struct Link(pub(crate) Arc<Handle>);
 
 pub struct SshSession {
     cancel: Option<oneshot::Sender<()>>,

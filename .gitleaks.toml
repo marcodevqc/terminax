@@ -2,5 +2,5 @@
 useDefault = true
 
 [allowlist]
-description = "Test-only SSH keys used by the in-process server tests"
-paths = ['''crates/terminax-core/src/ssh/testkeys/''']
+description = "Test-only SSH keys: the in-process server's, and ssh-key's PuTTY test vectors"
+paths = ['''crates/terminax-core/src/ssh/testkeys/''', '''crates/terminax-core/src/import/fixtures/.*\.ppk''']

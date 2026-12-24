@@ -467,6 +467,7 @@ fn closed_port_is_unreachable() {
         addr: ([127, 0, 0, 1], port).into(),
         key: f.key.clone(),
         seen: f.seen.clone(),
+        root: None,
     };
     assert!(matches!(
         run(&fake, t).result.err(),
@@ -614,6 +615,7 @@ fn jump_host_failures_say_which_hop() {
         addr: ([127, 0, 0, 1], port).into(),
         key: dest.key.clone(),
         seen: dest.seen.clone(),
+        root: None,
     };
     match run(&gone, t).result.err() {
         Some(Failure::Unreachable { reason }) => {

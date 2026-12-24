@@ -16,9 +16,21 @@ argon2 = { version = "0.6", features = ["zeroize"] }
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 zeroize = "1.9"
 russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "fs", "io-util"] }
+# SFTP over the SSH connection a Pane already has (ADR 0008).
+# `raw-string`: file names stay bytes, so names that are not UTF-8 survive.
+russh-sftp = { version = "4", features = ["raw-string"] }
+# Keeps many SFTP reads in flight at once, in order (`buffered`).
+futures = "0.3"
+suppaftp = { version = "13", default-features = false, features = ["deprecated", "tokio", "tokio-rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+ring = "0.17"
 
 [dev-dependencies]
-futures = "0.3"
 ring = "0.17"
 tokio = { version = "1", features = ["io-util"] }
+
+# Already in the tree through portable-pty: to SIGKILL a shell that ignores SIGHUP.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
