@@ -988,8 +988,17 @@ fn server_stats_match_the_server_and_leave_nothing_behind() {
         );
     };
     assert!(start.elapsed() >= stats::DF_STALL - Duration::from_secs(10));
-    assert_eq!(stale.disks, disks.disks, "the last figures, kept");
-    assert!(stale.mem.total > 0, "the other figures still come");
+    // The disks df gave last are kept unchanged (the runner's own disk use moves, so they
+    // need not equal the first figures), while the other figures keep coming.
+    let mounts = |d: &[stats::Disk]| d.iter().map(|d| d.mount.clone()).collect::<Vec<_>>();
+    assert_eq!(mounts(&stale.disks), mounts(&disks.disks));
+    let (again, _) = next_stats(&rx);
+    assert!(again.disks_stale);
+    assert_eq!(again.disks, stale.disks, "the last figures, kept");
+    assert!(
+        again.mem.total > 0 && again.uptime >= stale.uptime,
+        "the other figures still come"
+    );
     in_target("rm -f /tmp/df-hang");
     let start = Instant::now();
     while next_stats(&rx).0.disks_stale {
