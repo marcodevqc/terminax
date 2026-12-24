@@ -1,0 +1,457 @@
+//! Server Stats (ADR 0012): CPU, memory, load, network and disk figures of the host an SSH
+//! Session is connected to, from one `exec` channel on the same connection that runs a fixed,
+//! read-only `sh` loop. Everything the server sends is untrusted: lines and samples are capped,
+//! every number is checked, and anything unexpected is skipped.
+
+#[cfg(test)]
+mod tests;
+
+use std::time::{Duration, Instant};
+
+use russh::ChannelMsg;
+use serde::Serialize;
+use tokio::sync::oneshot;
+
+use crate::ssh::Link;
+
+/// The loop, run by `sh` whatever the user's login shell is. A constant: nothing in it comes
+/// from the user or the server. One line, no single quotes inside, so every shell passes it
+/// through unchanged.
+// shortcut: a hung network mount blocks `df` and so the whole sample (reported as stalled);
+// time-box `df` if that shows up in practice.
+pub const SCRIPT: &str = "sh -c 'case $(uname -s) in Linux) ;; *) echo @@NOTLINUX; exit 0;; esac; \
+while :; do echo @@S; grep ^cpu /proc/stat; echo @@M; cat /proc/meminfo; echo @@L; \
+cat /proc/loadavg; echo @@U; cat /proc/uptime; echo @@N; cat /proc/net/dev; echo @@D; \
+df -P -k 2>/dev/null; echo @@E; sleep 2; done'";
+
+/// A sample larger than this is dropped.
+pub const MAX_SAMPLE: usize = 256 << 10;
+/// Longer lines are skipped.
+const MAX_LINE: usize = 4096;
+/// Most cores, interfaces and filesystems kept.
+pub const MAX_ITEMS: usize = 512;
+/// Silence longer than this is reported as [`Event::Stalled`].
+pub const STALL: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Event {
+    Stats(Stats),
+    /// The server is not Linux: there is no `/proc` to read.
+    NotLinux,
+    /// Nothing arrived for [`STALL`]; figures resume with the next sample.
+    Stalled,
+    /// The channel closed (the Session ended, or the server stopped the loop).
+    Ended,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    /// Percent of all cores busy since the previous sample.
+    pub cpu: f32,
+    pub cores: Vec<f32>,
+    pub mem: Mem,
+    pub swap: Swap,
+    /// 1, 5 and 15 minutes.
+    pub load: [f32; 3],
+    /// Seconds.
+    pub uptime: u64,
+    /// Bytes per second, all interfaces but loopback.
+    pub net_rx: f64,
+    pub net_tx: f64,
+    pub ifaces: Vec<Iface>,
+    pub disks: Vec<Disk>,
+}
+
+/// Bytes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Mem {
+    pub used: u64,
+    pub available: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Swap {
+    pub used: u64,
+    pub total: u64,
+}
+
+/// Bytes per second.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Iface {
+    pub name: String,
+    pub rx: f64,
+    pub tx: f64,
+}
+
+/// Bytes.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Disk {
+    pub mount: String,
+    pub used: u64,
+    pub size: u64,
+}
+
+/// One sample as read, before differences are taken.
+#[derive(Debug, Clone, Default)]
+struct Sample {
+    /// (busy, total) jiffies: the `cpu` line first, then each core.
+    cpu: Vec<(u64, u64)>,
+    mem: Mem,
+    swap: Swap,
+    load: [f32; 3],
+    uptime: f64,
+    /// (name, received bytes, sent bytes)
+    net: Vec<(String, u64, u64)>,
+    disks: Vec<(String, Disk)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Cpu,
+    Mem,
+    Load,
+    Uptime,
+    Net,
+    Disk,
+}
+
+/// Turns the loop's output into [`Event`]s: bytes in, with the time they arrived.
+#[derive(Default)]
+pub struct Reader {
+    line: Vec<u8>,
+    /// Inside a line past [`MAX_LINE`]: drop it up to its end.
+    long: bool,
+    section: Option<Section>,
+    /// The sample being read and its size so far; `None` while skipping an oversized one.
+    cur: Option<(Sample, usize)>,
+    meminfo: MemInfo,
+    prev: Option<(Sample, Instant)>,
+    pub not_linux: bool,
+}
+
+/// The `/proc/meminfo` fields used, in kB.
+#[derive(Default)]
+struct MemInfo {
+    total: Option<u64>,
+    free: Option<u64>,
+    available: Option<u64>,
+    buffers: Option<u64>,
+    cached: Option<u64>,
+    swap_total: Option<u64>,
+    swap_free: Option<u64>,
+}
+
+impl Reader {
+    pub fn feed(&mut self, data: &[u8], now: Instant) -> Vec<Event> {
+        let mut out = Vec::new();
+        for &b in data {
+            if b != b'\n' {
+                if self.line.len() < MAX_LINE {
+                    self.line.push(b);
+                } else {
+                    self.long = true;
+                }
+                continue;
+            }
+            let line = std::mem::take(&mut self.line);
+            if std::mem::take(&mut self.long) {
+                continue;
+            }
+            let line = String::from_utf8_lossy(&line);
+            if let Some(e) = self.line_in(line.trim_end_matches('\r'), now) {
+                out.push(e);
+            }
+        }
+        out
+    }
+
+    fn line_in(&mut self, line: &str, now: Instant) -> Option<Event> {
+        let marker = match line {
+            "@@NOTLINUX" => {
+                self.not_linux = true;
+                return Some(Event::NotLinux);
+            }
+            "@@S" => {
+                self.cur = Some((Sample::default(), 0));
+                self.meminfo = MemInfo::default();
+                Some(Section::Cpu)
+            }
+            "@@M" => Some(Section::Mem),
+            "@@L" => Some(Section::Load),
+            "@@U" => Some(Section::Uptime),
+            "@@N" => Some(Section::Net),
+            "@@D" => Some(Section::Disk),
+            "@@E" => {
+                self.section = None;
+                let (mut s, _) = self.cur.take()?;
+                s.apply(&self.meminfo);
+                return self.finish(s, now);
+            }
+            _ => None,
+        };
+        if marker.is_some() {
+            self.section = marker;
+            return None;
+        }
+        let (Some(section), Some((s, size))) = (self.section, self.cur.as_mut()) else {
+            return None;
+        };
+        *size += line.len() + 1;
+        if *size > MAX_SAMPLE {
+            self.cur = None;
+            return None;
+        }
+        match section {
+            Section::Cpu => cpu_line(s, line),
+            Section::Mem => self.meminfo.line(line),
+            Section::Load => s.load = load(line).unwrap_or(s.load),
+            Section::Uptime => s.uptime = first_f64(line).unwrap_or(s.uptime),
+            Section::Net => net_line(s, line),
+            Section::Disk => disk_line(s, line),
+        }
+        None
+    }
+
+    /// Figures from the change since the previous sample; the first one only sets the base.
+    fn finish(&mut self, cur: Sample, now: Instant) -> Option<Event> {
+        let (prev, then) = self.prev.replace((cur.clone(), now))?;
+        // Our own clock, unless samples arrived bunched up (after a stall): then the server's.
+        let mut secs = now.saturating_duration_since(then).as_secs_f64();
+        if secs < 0.25 {
+            secs = (cur.uptime - prev.uptime).clamp(0.25, 60.0);
+        }
+        let busy = |i: usize| match (prev.cpu.get(i), cur.cpu.get(i)) {
+            (Some(&(b0, t0)), Some(&(b1, t1))) if t1 > t0 => {
+                (b1.saturating_sub(b0) as f64 / (t1 - t0) as f64 * 100.0).clamp(0.0, 100.0) as f32
+            }
+            _ => 0.0,
+        };
+        let mut ifaces = Vec::new();
+        let (mut net_rx, mut net_tx) = (0.0, 0.0);
+        for (name, rx, tx) in &cur.net {
+            let Some((_, rx0, tx0)) = prev.net.iter().find(|(n, ..)| n == name) else {
+                continue;
+            };
+            // A counter that went back (reset, wrapped) counts as nothing this time.
+            let rate = |a: u64, b: u64| b.saturating_sub(a) as f64 / secs;
+            let (r, t) = (rate(*rx0, *rx), rate(*tx0, *tx));
+            net_rx += r;
+            net_tx += t;
+            ifaces.push(Iface {
+                name: name.clone(),
+                rx: r,
+                tx: t,
+            });
+        }
+        Some(Event::Stats(Stats {
+            cpu: busy(0),
+            cores: (1..cur.cpu.len()).map(busy).collect(),
+            mem: cur.mem.clone(),
+            swap: cur.swap.clone(),
+            load: cur.load,
+            uptime: cur.uptime as u64,
+            net_rx,
+            net_tx,
+            ifaces,
+            disks: cur.disks.into_iter().map(|(_, d)| d).collect(),
+        }))
+    }
+}
+
+impl Sample {
+    fn apply(&mut self, m: &MemInfo) {
+        let kib = |v: u64| v.saturating_mul(1024);
+        if let Some(total) = m.total {
+            // Kernels before 3.14 have no MemAvailable.
+            let available = m.available.unwrap_or_else(|| {
+                m.free
+                    .unwrap_or(0)
+                    .saturating_add(m.buffers.unwrap_or(0))
+                    .saturating_add(m.cached.unwrap_or(0))
+            });
+            let available = available.min(total);
+            self.mem = Mem {
+                used: kib(total - available),
+                available: kib(available),
+                total: kib(total),
+            };
+        }
+        if let Some(total) = m.swap_total {
+            let free = m.swap_free.unwrap_or(total).min(total);
+            self.swap = Swap {
+                used: kib(total - free),
+                total: kib(total),
+            };
+        }
+    }
+}
+
+impl MemInfo {
+    fn line(&mut self, line: &str) {
+        let Some((key, rest)) = line.split_once(':') else {
+            return;
+        };
+        let Some(v) = rest.split_whitespace().next().and_then(|v| v.parse().ok()) else {
+            return;
+        };
+        let slot = match key {
+            "MemTotal" => &mut self.total,
+            "MemFree" => &mut self.free,
+            "MemAvailable" => &mut self.available,
+            "Buffers" => &mut self.buffers,
+            "Cached" => &mut self.cached,
+            "SwapTotal" => &mut self.swap_total,
+            "SwapFree" => &mut self.swap_free,
+            _ => return,
+        };
+        *slot = Some(v);
+    }
+}
+
+/// `cpu  user nice system idle iowait irq softirq steal guest guest_nice`; guest time is
+/// already in user, idle and iowait are not busy.
+fn cpu_line(s: &mut Sample, line: &str) {
+    let mut f = line.split_whitespace();
+    let Some(name) = f.next().filter(|n| n.starts_with("cpu")) else {
+        return;
+    };
+    let is_total = name == "cpu";
+    if is_total != s.cpu.is_empty() || s.cpu.len() > MAX_ITEMS {
+        return; // the total line first, once; then at most MAX_ITEMS cores
+    }
+    let v: Vec<u64> = f.take(8).map_while(|x| x.parse().ok()).collect();
+    if v.len() < 4 {
+        return;
+    }
+    let total = v.iter().fold(0u64, |a, &x| a.saturating_add(x));
+    let idle = v[3].saturating_add(v.get(4).copied().unwrap_or(0));
+    s.cpu.push((total.saturating_sub(idle), total));
+}
+
+fn load(line: &str) -> Option<[f32; 3]> {
+    let mut f = line
+        .split_whitespace()
+        .map(|x| x.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0));
+    Some([f.next()??, f.next()??, f.next()??])
+}
+
+fn first_f64(line: &str) -> Option<f64> {
+    line.split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+}
+
+/// `  eth0: rx_bytes packets ... (8 fields) tx_bytes ...`; old kernels glue the first number
+/// to the colon.
+fn net_line(s: &mut Sample, line: &str) {
+    let Some((name, rest)) = line.split_once(':') else {
+        return;
+    };
+    let name = name.trim();
+    if name.is_empty() || name == "lo" || name.contains('|') || s.net.len() >= MAX_ITEMS {
+        return;
+    }
+    let v: Vec<u64> = rest
+        .split_whitespace()
+        .take(9)
+        .map_while(|x| x.parse().ok())
+        .collect();
+    if v.len() == 9 && !s.net.iter().any(|(n, ..)| n == name) {
+        s.net.push((name.chars().take(64).collect(), v[0], v[8]));
+    }
+}
+
+/// `Filesystem 1024-blocks Used Available Capacity Mounted on`; the mount point may hold
+/// spaces. Memory-backed and image filesystems are left out, and each filesystem is listed
+/// once, at its shortest mount point.
+fn disk_line(s: &mut Sample, line: &str) {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    if f.len() < 6 || s.disks.len() >= MAX_ITEMS {
+        return;
+    }
+    let (source, size, used) = (f[0], f[1].parse::<u64>(), f[2].parse::<u64>());
+    let (Ok(size), Ok(used)) = (size, used) else {
+        return; // the header, or a number that does not parse
+    };
+    let virtual_fs = matches!(
+        source,
+        "tmpfs"
+            | "devtmpfs"
+            | "udev"
+            | "overlay"
+            | "shm"
+            | "none"
+            | "squashfs"
+            | "efivarfs"
+            | "run"
+    ) || source.starts_with("/dev/loop");
+    if virtual_fs || size == 0 {
+        return;
+    }
+    // The mount point starts after the capacity column, which ends with `%`.
+    let Some(cap) = f.iter().position(|x| x.ends_with('%')).filter(|&i| i >= 4) else {
+        return;
+    };
+    let mount = f[cap + 1..].join(" ");
+    if mount.is_empty() {
+        return;
+    }
+    let disk = Disk {
+        mount: mount.chars().take(256).collect(),
+        used: used.saturating_mul(1024),
+        size: size.saturating_mul(1024),
+    };
+    match s.disks.iter_mut().find(|(src, _)| src == source) {
+        Some((_, d)) if disk.mount.len() < d.mount.len() => *d = disk,
+        Some(_) => {}
+        None => s.disks.push((source.to_owned(), disk)),
+    }
+}
+
+/// Run the loop on `link` until `stop` fires or the channel ends, sending events to `emit`.
+pub async fn run(link: Link, mut stop: oneshot::Receiver<()>, mut emit: impl FnMut(Event)) {
+    let Ok(ch) = link.0.channel_open_session().await else {
+        return emit(Event::Ended);
+    };
+    let mut ch = ch;
+    if ch.exec(true, SCRIPT).await.is_err() {
+        return emit(Event::Ended);
+    }
+    let mut reader = Reader::default();
+    let mut stalled = false;
+    loop {
+        let msg = tokio::select! {
+            _ = &mut stop => {
+                let _ = ch.close().await;
+                return;
+            }
+            m = tokio::time::timeout(STALL, ch.wait()) => m,
+        };
+        match msg {
+            Err(_) => {
+                if !stalled {
+                    stalled = true;
+                    emit(Event::Stalled);
+                }
+            }
+            Ok(Some(ChannelMsg::Data { data })) => {
+                stalled = false;
+                for e in reader.feed(&data, Instant::now()) {
+                    emit(e);
+                }
+            }
+            Ok(None) | Ok(Some(ChannelMsg::Close)) => {
+                if !reader.not_linux {
+                    emit(Event::Ended);
+                }
+                return;
+            }
+            Ok(Some(_)) => {}
+        }
+    }
+}

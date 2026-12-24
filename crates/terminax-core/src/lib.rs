@@ -12,6 +12,7 @@ pub mod remote;
 pub mod session;
 pub mod sftp;
 pub mod ssh;
+pub mod stats;
 pub mod telnet;
 pub mod theme;
 pub mod transfer;

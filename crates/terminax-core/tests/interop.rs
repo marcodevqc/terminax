@@ -18,6 +18,7 @@ use terminax_core::ssh::{
     self, Answer, Connected, Failure, Hop, KeyMaterial, KnownHost, Options, Prompt, Prompter,
     Target,
 };
+use terminax_core::stats;
 use terminax_core::transfer::{Direction, Queue, Request, State as TransferState};
 use zeroize::Zeroizing;
 
@@ -823,4 +824,141 @@ fn compare_with_openssh(
         std::fs::create_dir_all(&ours_dir).unwrap();
     }
     in_target("rm -rf /home/carol/up2");
+}
+
+// Server Stats (M4-07): the sampling loop on the same connection, read against the container.
+
+/// The next figures, with the time they arrived.
+fn next_stats(rx: &Receiver<stats::Event>) -> (stats::Stats, Instant) {
+    match rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(stats::Event::Stats(s)) => (s, Instant::now()),
+        Ok(other) => panic!("expected figures, got {other:?}"),
+        Err(e) => panic!("no figures: {e}"),
+    }
+}
+
+/// The container's own count of bytes received on eth0.
+fn eth0_rx() -> u64 {
+    let dev = in_target("cat /proc/net/dev");
+    let line = dev
+        .lines()
+        .find(|l| l.trim_start().starts_with("eth0:"))
+        .expect("eth0");
+    line.split_once(':')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn within(what: &str, ours: f64, theirs: f64, tolerance: f64) {
+    let off = (ours - theirs).abs() / theirs.max(1.0);
+    assert!(
+        off <= tolerance,
+        "{what}: ours {ours}, the server's {theirs} ({:.1}% off)",
+        off * 100.0
+    );
+}
+
+#[test]
+fn server_stats_match_the_server_and_leave_nothing_behind() {
+    if !enabled() {
+        return;
+    }
+    let mut h = alice(&[Login::Password]);
+    h.password = Some(Zeroizing::new(PASSWORD.into()));
+    let (c, _events) = up(connect(vec![h], None, no_prompts()));
+    let s = sftp_on(&c);
+    in_target("touch /tmp/.stats-mark && sleep 1.1");
+
+    let (tx, rx) = mpsc::channel();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    ssh::runtime().spawn(stats::run(c.link.clone(), stopped, move |e| {
+        drop(tx.send(e))
+    }));
+    let (first, _) = next_stats(&rx);
+
+    // Memory and load, against what the server says itself.
+    let meminfo = in_target("cat /proc/meminfo");
+    let kib = |key: &str| -> f64 {
+        let l = meminfo.lines().find(|l| l.starts_with(key)).unwrap();
+        l.split_whitespace().nth(1).unwrap().parse::<f64>().unwrap() * 1024.0
+    };
+    assert_eq!(first.mem.total as f64, kib("MemTotal:"));
+    within(
+        "available memory",
+        first.mem.available as f64,
+        kib("MemAvailable:"),
+        0.05,
+    );
+    let load: f64 = in_target("cat /proc/loadavg")
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        (first.load[0] as f64 - load).abs() <= (load * 0.05).max(0.3),
+        "load {} vs {load}",
+        first.load[0]
+    );
+    assert!(!first.cores.is_empty() && (0.0..=100.0).contains(&first.cpu));
+
+    // A 40 MB burst over SFTP into /dev/null: what we add up from the rates matches the
+    // container's own counter over the same samples.
+    let (_, mut t) = next_stats(&rx);
+    let before = eth0_rx();
+    let f = block(s.open_write(b"/dev/null", false)).unwrap();
+    let chunk = vec![0u8; 32 * 1024];
+    for i in 0..1280u64 {
+        block(s.write(&f, i * chunk.len() as u64, chunk.clone())).unwrap();
+    }
+    block(s.close(f)).unwrap();
+    let mut summed = 0.0;
+    for _ in 0..2 {
+        let (st, at) = next_stats(&rx);
+        summed += st.net_rx * at.duration_since(t).as_secs_f64();
+        t = at;
+    }
+    let counted = (eth0_rx() - before) as f64;
+    assert!(counted > 40e6, "the burst went elsewhere: {counted}");
+    within("received bytes", summed, counted, 0.05);
+
+    // The loop's cost on the server: its own and its children's CPU time over 20 s.
+    let pid = in_target("pgrep -o -f '[@]@NOTLINUX'").trim().to_owned();
+    let cpu = |pid: &str| -> f64 {
+        let stat = in_target(&format!("cat /proc/{pid}/stat"));
+        let after_name = &stat[stat.rfind(')').unwrap() + 2..];
+        let f: Vec<f64> = after_name
+            .split_whitespace()
+            .map(|x| x.parse().unwrap_or(0.0))
+            .collect();
+        // utime, stime, cutime, cstime are fields 14-17, here 11-14 (from the state field on).
+        f[11] + f[12] + f[13] + f[14]
+    };
+    let (c0, w0) = (cpu(&pid), Instant::now());
+    std::thread::sleep(Duration::from_secs(20));
+    let ticks: f64 = in_target("getconf CLK_TCK").trim().parse().unwrap();
+    let share = (cpu(&pid) - c0) / ticks / w0.elapsed().as_secs_f64();
+    eprintln!("Server Stats loop: {:.3}% of one core", share * 100.0);
+    assert!(share < 0.01, "{:.2}% of a core", share * 100.0);
+
+    // Nothing written on the server: no file newer than the mark outside /proc, /sys, /run, /dev
+    // and the logs (sshd records the login there). Other tests running alongside write alice's
+    // shell history and carol's transfers.
+    let _ = stop.send(());
+    let newer = in_target(
+        "find / -xdev \\( -path /proc -o -path /sys -o -path /run -o -path /dev -o -path /var/log \\) \
+         -prune -o -path /home/carol -prune -o -newer /tmp/.stats-mark ! -name .bash_history -print 2>/dev/null; rm -f /tmp/.stats-mark",
+    );
+    assert_eq!(newer.trim(), "", "files appeared on the server");
+    // The loop stops with the channel. (`[@]` keeps pgrep from matching its own `sh -c`.)
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        in_target("pgrep -f '[@]@NOTLINUX' || true").trim().is_empty(),
+        "the loop outlived its channel"
+    );
 }

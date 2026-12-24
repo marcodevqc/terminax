@@ -4,6 +4,7 @@ mod ftp_cmd;
 mod import_cmd;
 mod sftp_cmd;
 mod ssh_cmd;
+mod stats_cmd;
 mod transfer_cmd;
 mod vault_cmd;
 
@@ -107,7 +108,13 @@ fn session_ack(sessions: State<'_, Sessions>, id: u32, bytes: usize) -> CmdResul
 }
 
 #[tauri::command]
-fn session_close(sessions: State<'_, Sessions>, sftps: State<'_, sftp_cmd::Sftps>, id: u32) {
+fn session_close(
+    sessions: State<'_, Sessions>,
+    sftps: State<'_, sftp_cmd::Sftps>,
+    stats: State<'_, stats_cmd::StatsRuns>,
+    id: u32,
+) {
+    stats.stop(id);
     sessions.links.lock().unwrap().remove(&id);
     sftps.drop_session(id);
     if let Some(mut s) = sessions.live.lock().unwrap().remove(&id) {
@@ -189,6 +196,7 @@ pub fn run() {
         .manage(sftp_cmd::Sftps::default())
         .manage(transfer_cmd::Transfers::default())
         .manage(import_cmd::Imports::default())
+        .manage(stats_cmd::StatsRuns::default())
         .invoke_handler(tauri::generate_handler![
             session_open,
             session_write,
@@ -219,6 +227,10 @@ pub fn run() {
             ftp_cmd::ftp_open,
             import_cmd::import_preview,
             import_cmd::import_apply,
+            stats_cmd::stats_start,
+            stats_cmd::stats_pause,
+            stats_cmd::stats_resume,
+            stats_cmd::stats_stop,
             sftp_cmd::sftp_close,
             sftp_cmd::sftp_list,
             sftp_cmd::sftp_stat,
