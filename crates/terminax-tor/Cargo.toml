@@ -11,6 +11,7 @@ arti-client = { version = "0.49", default-features = false, features = ["tokio",
 # The runtime type arti-client does not re-export.
 tor-rtcompat = { version = "0.49", default-features = false, features = ["tokio", "rustls"] }
 tokio = { version = "1", features = ["sync", "time"] }
+# Reads arti's bootstrap progress stream (`StreamExt::next`); already in the tree via core.
 futures = "0.3"
 
 [dev-dependencies]

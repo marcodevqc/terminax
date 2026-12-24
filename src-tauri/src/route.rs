@@ -58,6 +58,9 @@ pub struct TorState(pub terminax_tor::Tor);
 /// What opening a Session needs to know about its route, read under the Vault's lock.
 pub(crate) struct Plan {
     profile: String,
+    /// The Tor isolation token: the destination Profile's id, even when the route is a Jump
+    /// Host's, so destinations behind one Jump Host never share a circuit (ADR 0014).
+    pub(crate) isolation: String,
     pub(crate) route: Route,
     saved: Option<Zeroizing<String>>,
 }
@@ -71,6 +74,7 @@ pub(crate) fn plan(store: &Store, p: &Profile, tor_once: bool) -> Plan {
     };
     Plan {
         profile: p.id.clone(),
+        isolation: p.id.clone(),
         saved: route
             .password_key(&p.id)
             .and_then(|k| store.secrets.get(&k))
@@ -140,7 +144,7 @@ pub(crate) async fn via(
             (
                 Via::Tor {
                     client: Arc::new(tor.0.clone()),
-                    isolation: plan.profile.clone(),
+                    isolation: plan.isolation.clone(),
                     progress: Arc::new(move |percent, phase| {
                         let _ = ch.send(InvokeResponseBody::Json(
                             serde_json::json!({ "tor": { "percent": percent, "phase": phase } })

@@ -355,8 +355,11 @@ export const useStore = create<State>((set, get) => {
       const tab = currentTerminal();
       if (!tab) return;
       const chosen = get().broadcast[tab.id] ?? [];
-      const ids = paneIds(tab.layout).filter((id) => !isFtp(get().paneProfiles[id]?.protocol ?? "ssh"));
-      const next = all ? toggleAll(chosen, ids) : toggle(chosen, paneId ?? tab.activePane);
+      // File Panels and ended Sessions are never chosen (M5-06).
+      const ids = paneIds(tab.layout).filter((id) => !isFtp(get().paneProfiles[id]?.protocol ?? "ssh") && !get().panes[id]?.exited);
+      const id = paneId ?? tab.activePane;
+      if (!all && !ids.includes(id) && !chosen.includes(id)) return;
+      const next = all ? toggleAll(chosen, ids) : toggle(chosen, id);
       set((s) => ({ broadcast: { ...s.broadcast, [tab.id]: next } }));
     },
 

@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useStore } from "@/store";
 import { parseQuick } from "./model";
 
-export const BURNER_NOTE = "Nothing is saved: no history, no Known Host, no password, no kept Transfer, no restore. Not covered: the shell history on the server, the server's own logs, and your clipboard.";
+export const BURNER_NOTE = "Nothing is saved: no history, no Known Host, no password, no kept Transfer, no restore. Not covered: files you download on purpose, the server's logs and shell history, your clipboard, and the system's swap.";
 
 function Form({ onClose }: { onClose: () => void }) {
   const id = useId();

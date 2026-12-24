@@ -314,6 +314,12 @@ pub(crate) async fn connect_socks5<S: AsyncRead + AsyncWrite + Unpin>(
             s.write_all(&msg).await.map_err(short)?;
             let mut ok = [0u8; 2];
             s.read_exact(&mut ok).await.map_err(short)?;
+            if ok[0] != 1 {
+                return Err(format!(
+                    "sent a login reply of an unknown version ({})",
+                    ok[0]
+                ));
+            }
             if ok[1] != 0 {
                 return Err("refused the user name or password".into());
             }

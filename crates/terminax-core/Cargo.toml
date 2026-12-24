@@ -29,6 +29,7 @@ ring = "0.17"
 
 [dev-dependencies]
 ring = "0.17"
+# `test-util`: paused time, so the dial timeout test runs instantly (net/tests.rs).
 tokio = { version = "1", features = ["io-util", "test-util"] }
 
 # Already in the tree through portable-pty: to SIGKILL a shell that ignores SIGHUP.

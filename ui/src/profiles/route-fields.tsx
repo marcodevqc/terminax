@@ -85,7 +85,7 @@ function Small({ id, label, error, hint, wide, children }: { id: string; label: 
   );
 }
 
-const blankForward = (): Forward => ({ kind: "local", listenPort: NaN, allInterfaces: false, targetHost: "localhost", targetPort: NaN });
+export const blankForward = (): Forward => ({ kind: "local", listenPort: NaN, allInterfaces: false, targetHost: "localhost", targetPort: NaN });
 
 /** One forward's inputs. Also used by the status-bar popover to add one for a Session. */
 export function ForwardRow({ f, shown, onChange, onRemove, label }: { f: Forward; shown: boolean; onChange: (f: Forward) => void; onRemove?: () => void; label: string }) {

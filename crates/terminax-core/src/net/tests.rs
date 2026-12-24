@@ -139,6 +139,13 @@ async fn a_password_login() {
     assert!(e.contains("accepts none of the login methods"), "{e}");
 }
 
+/// RFC 1929's reply starts with its own version, 1: anything else is not a SOCKS5 proxy.
+#[tokio::test]
+async fn a_login_reply_of_another_version_is_refused() {
+    let e = fails(Mode::Hold(vec![5, 2, 5, 0]), Some(("alice", "s3cret"))).await;
+    assert!(e.contains("unknown version (5)"), "{e}");
+}
+
 #[tokio::test]
 async fn a_refused_connect_names_the_proxy() {
     let e = fails(Mode::Refuse(5), None).await;

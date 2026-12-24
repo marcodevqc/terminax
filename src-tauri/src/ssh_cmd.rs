@@ -243,7 +243,8 @@ pub async fn ssh_open(
             profile::Route::Direct => *chain.last().expect("a chain has its destination"),
             _ => chain[0],
         };
-        let plan = route::plan(secrets, first, opts.tor_once);
+        let mut plan = route::plan(secrets, first, opts.tor_once);
+        plan.isolation = chain[0].id.clone();
         let secret = |name: String| {
             secrets
                 .secrets
@@ -525,7 +526,7 @@ pub async fn telnet_open(
     let profile_id = adhoc.as_ref().map_or(profile_id, |p| p.id.clone());
     let (plan, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
-        // A quick connect too: its host key is checked against the saved Known Hosts.
+        // Every Session needs the Vault unlocked, a quick connect too (ADR 0015).
         let store = &open
             .as_ref()
             .ok_or_else(|| other("Unlock the Vault to connect"))?

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { forwardAdd, forwardRemove, forwardSet, type ForwardStatus } from "@/lib/ipc";
 import { forwardError, forwardText, type Forward } from "@/profiles/model";
-import { ForwardRow } from "@/profiles/route-fields";
+import { blankForward, ForwardRow } from "@/profiles/route-fields";
 import { useStore } from "@/store";
 
 const STATE: Record<ForwardStatus["state"], string> = { starting: "starting", listening: "listening", stopped: "stopped", failed: "failed" };
@@ -68,7 +68,7 @@ export function ForwardsPopover({ paneId, className }: { paneId: string; classNa
   useEffect(() => {
     const add = () => {
       setOpen(true);
-      setDraft({ kind: "local", listenPort: NaN, allInterfaces: false, targetHost: "localhost", targetPort: NaN });
+      setDraft(blankForward());
     };
     window.addEventListener(ADD_FORWARD, add);
     return () => window.removeEventListener(ADD_FORWARD, add);
@@ -135,7 +135,7 @@ export function ForwardsPopover({ paneId, className }: { paneId: string; classNa
             <p className="text-[length:var(--text-xs)] text-muted-foreground">For this Session only; add it to the Profile to keep it.</p>
           </form>
         ) : (
-          <Button size="sm" variant="outline" className="justify-self-start" onClick={() => setDraft({ kind: "local", listenPort: NaN, allInterfaces: false, targetHost: "localhost", targetPort: NaN })}>
+          <Button size="sm" variant="outline" className="justify-self-start" onClick={() => setDraft(blankForward())}>
             <Plus aria-hidden /> Add for this Session
           </Button>
         )}

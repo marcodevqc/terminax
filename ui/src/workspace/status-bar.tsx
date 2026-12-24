@@ -3,6 +3,7 @@ import { homeDir } from "@tauri-apps/api/path";
 import { inTauri } from "@/lib/ipc";
 import { LOGINS, protocolTag, routeLabel, sessionRoute } from "@/profiles/model";
 import { ForwardsPopover } from "./forwards-popover";
+import { BURNER_NOTE } from "@/profiles/quick-connect";
 import { shown } from "./broadcast";
 import { paneIds } from "./layout";
 import { activeTheme, useStore } from "@/store";
@@ -79,7 +80,7 @@ export function StatusBar() {
         )}
         {via && <span className="text-foreground" title="How this Session reaches its host">{via}</span>}
         {opts?.burner && (
-          <span className="rounded-[var(--radius-sm)] border border-[var(--color-accent)] px-1 text-[var(--color-accent)]" title="Burner Session: no history, no Known Host, no password, no kept Transfer, no restore. Your shell history on the server, the server's own logs and your clipboard are not covered.">
+          <span className="rounded-[var(--radius-sm)] border border-[var(--color-accent)] px-1 text-[var(--color-accent)]" title={`Burner Session. ${BURNER_NOTE}`}>
             Burner
           </span>
         )}

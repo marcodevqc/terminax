@@ -1088,7 +1088,7 @@ mod forwards {
                 .await
                 .unwrap();
             if let Some((host, p)) = socks {
-                // Through our own client half, the same one Proxy Routes use.
+                // A SOCKS5 client written out by hand, independent of ours (net.rs).
                 s.write_all(&[5, 1, 0]).await.unwrap();
                 let mut r = [0u8; 2];
                 s.read_exact(&mut r).await.unwrap();
@@ -1145,7 +1145,7 @@ mod forwards {
         let (mut c, rx) = up(connect(vec![h], None, no_prompts()));
         let remote = 7000 + (std::process::id() % 1000) as u16;
         let _fw = listening(&c, fwd(ForwardKind::Remote, remote, "127.0.0.1", echo));
-        // The arithmetic only happens on the far side of the tunnel, so an echoed command line
+        // The arithmetic only happens on the far side of the forward, so an echoed command line
         // cannot match.
         let cmd = format!(
             "exec 3<>/dev/tcp/127.0.0.1/{remote}; echo REMOTE-$((6*7)) >&3; head -1 <&3; exec 3>&-\n"
