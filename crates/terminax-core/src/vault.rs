@@ -373,6 +373,61 @@ mod tests {
         dir.join("vault.bin")
     }
 
+    /// A Vault written by the M3 code (commit 337a951), before Profiles had a protocol, plain
+    /// consent or Server Stats: it must open as it was, with the new fields at their defaults,
+    /// and still open after this code saves it.
+    #[test]
+    fn a_vault_from_before_m4_opens_unchanged() {
+        use crate::profile::{Login, Protocol};
+        let path = temp("m3");
+        fs::write(&path, include_bytes!("vault/m3.bin")).unwrap();
+        assert!(matches!(
+            Vault::unlock(&path, "wrong"),
+            Err(Error::WrongPassword)
+        ));
+        for round in 0..2 {
+            let v = Vault::unlock(&path, "m3-fixture-password").unwrap();
+            let s = &v.store;
+            let names: Vec<_> = s.profiles.iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(names, ["Bastion", "Web 1", "Pi"], "round {round}");
+            let [bastion, web, pi] = &s.profiles[..] else {
+                unreachable!()
+            };
+            assert!(
+                s.profiles
+                    .iter()
+                    .all(|p| p.protocol == Protocol::Ssh && !p.plain_ok && p.stats.is_none())
+            );
+            assert_eq!(bastion.logins, [Login::Key, Login::Password]);
+            assert_eq!(bastion.key.as_deref(), Some("k1"));
+            assert_eq!(
+                (bastion.folder.as_str(), bastion.color.as_deref()),
+                ("Prod", Some("#c0392b"))
+            );
+            assert_eq!(bastion.tags, ["prod"]);
+            assert!(bastion.follow.is_some());
+            assert_eq!(
+                web.logins,
+                [Login::Agent],
+                "the single `login` of older Profiles"
+            );
+            assert_eq!((web.port, web.jump.as_deref()), (2222, Some("bastion")));
+            assert_eq!(pi.logins, [Login::KeyboardInteractive]);
+            assert_eq!(s.known_hosts.len(), 1);
+            assert_eq!(s.known_hosts[0].host, "bastion.example.net");
+            assert_eq!(s.keys[0].id, "k1");
+            assert_eq!(
+                s.secrets.get("password:bastion").map(String::as_str),
+                Some("hunter2-fixture")
+            );
+            assert_eq!(s.history, ["bastion", "web"]);
+            let t = &s.transfers[0];
+            assert_eq!((t.id, t.dest.as_str()), (7, "deploy@10.0.0.5:2222"));
+            assert_eq!((t.items[0].size, t.items[0].done), (1000, 400));
+            v.save().unwrap();
+        }
+    }
+
     fn sample(path: &Path) -> Vault {
         let mut v = Vault::create_with(path, "correct horse", FAST).unwrap();
         v.store.secrets.insert("prod-db".into(), "hunter2".into());
