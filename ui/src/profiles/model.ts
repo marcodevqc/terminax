@@ -44,7 +44,11 @@ export type Profile = {
   route?: Route;
   /** SSH forwards started after each login (ADR 0017). */
   forwards?: Forward[];
+  /** Log each Session made from it (ADR 0018); never a Burner one. */
+  log?: LogSpec | null;
 };
+
+export type LogSpec = { folder: string; raw: boolean; stamps: boolean };
 
 /** profile.rs `Route`. `ownTor` marks the "My own Tor service" preset of SOCKS5. */
 export type Route = { kind: "direct" } | { kind: "tor" } | { kind: "socks5"; host: string; port: number; user: string; ownTor: boolean };
@@ -139,13 +143,13 @@ export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
   if (protocol === "ssh") return { ...f, protocol, port, logins: f.logins.filter((l) => l !== "anonymous").length ? f.logins.filter((l) => l !== "anonymous") : ["password"] };
   const logins: Login[] = protocol === "telnet" ? [] : f.logins.includes("anonymous") ? ["anonymous"] : ["password"];
   const route = protocol.startsWith("ftp") && f.route?.kind === "tor" ? { kind: "direct" as const } : f.route;
-  return { ...f, protocol, port, logins, key: null, jump: null, follow: null, plain_ok: false, route, forwards: [] };
+  return { ...f, protocol, port, logins, key: null, jump: null, follow: null, plain_ok: false, route, forwards: [], log: protocol.startsWith("ftp") ? null : f.log };
 }
 
 /** What the dialog edits: the port and tags as typed. */
 export type ProfileForm = Omit<Profile, "port" | "tags"> & { port: string; tags: string };
 
-export type FormErrors = Partial<Record<"name" | "host" | "port" | "user" | "folder" | "tags" | "logins" | "key" | "route" | "proxyHost" | "proxyPort" | "proxyUser" | "forwards", string>>;
+export type FormErrors = Partial<Record<"name" | "host" | "port" | "user" | "folder" | "tags" | "logins" | "key" | "route" | "proxyHost" | "proxyPort" | "proxyUser" | "forwards" | "log", string>>;
 
 const control = /\p{Cc}/u;
 
@@ -180,6 +184,7 @@ export function validate(f: ProfileForm): FormErrors {
     if (!portOk(r.port)) e.proxyPort = "1 to 65535.";
     if (/\s/.test(r.user) || control.test(r.user) || r.user.length > 64) e.proxyUser = "A user name cannot contain spaces.";
   }
+  if (f.log && !/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(f.log.folder.trim())) e.log = "Choose the folder logs go in.";
   const fw = f.forwards ?? [];
   if (fw.length && f.protocol !== "ssh") e.forwards = "Only SSH Profiles can forward ports.";
   else if (fw.length > MAX_FORWARDS) e.forwards = `Up to ${MAX_FORWARDS} forwards.`;

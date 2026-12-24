@@ -19,6 +19,7 @@ import { PasteGuard } from "./paste-guard";
 import { SshOverlay } from "./ssh-overlay";
 import { StatsStrip } from "./stats-strip";
 import { statsOn } from "./stats";
+import { stopLog, useLogs } from "./logs";
 
 let audio: AudioContext | null = null;
 function beep() {
@@ -81,6 +82,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
   const rightClick = useStore((s) => s.config.terminal.right_click);
   const pending = useStore((s) => s.pasteRequests[paneId]);
   const exited = useStore((s) => s.panes[paneId]?.exited ?? false);
+  const logging = useLogs((s) => !!s.on[paneId]);
   const ssh = useStore((s) => s.panes[paneId]?.ssh ?? null);
   const profile = useStore((s) => s.paneProfiles[paneId]);
   const stats = useStore((s) => statsOn(s.config, s.paneProfiles[paneId]));
@@ -199,6 +201,9 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
             Broadcast to all Panes in this Tab <ContextMenuShortcut>Ctrl+Shift+A</ContextMenuShortcut>
           </ContextMenuItem>
         )}
+        <ContextMenuItem disabled={!logging && (exited || !!useStore.getState().paneOpts[paneId]?.burner)} onSelect={() => (logging ? void stopLog(paneId) : useLogs.setState({ asking: paneId }))}>
+          {logging ? "Stop logging this Session" : "Log this Session…"}
+        </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => closePane(paneId)}>
           Close pane <ContextMenuShortcut>Ctrl+Shift+W</ContextMenuShortcut>

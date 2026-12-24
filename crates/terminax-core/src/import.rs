@@ -122,6 +122,7 @@ impl Planned {
             stats: None,
             route: self.route.clone(),
             forwards: Vec::new(),
+            log: None,
         }
     }
 

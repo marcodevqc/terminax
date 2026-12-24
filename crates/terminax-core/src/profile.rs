@@ -90,6 +90,19 @@ pub struct Profile {
     /// SSH port forwards started after each login (ADR 0017).
     #[serde(default)]
     pub forwards: Vec<Forward>,
+    /// Log each Session made from it (ADR 0018); never for a Burner Session.
+    #[serde(default)]
+    pub log: Option<LogSpec>,
+}
+
+/// Where and how a Profile's Sessions are logged (M6-06).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogSpec {
+    pub folder: String,
+    #[serde(default)]
+    pub raw: bool,
+    #[serde(default)]
+    pub stamps: bool,
 }
 
 /// An SSH Port Forward: where it listens and where its connections go.
@@ -406,6 +419,7 @@ pub(crate) fn sample(id: &str) -> Profile {
         stats: None,
         route: Route::Direct,
         forwards: Vec::new(),
+        log: None,
     }
 }
 

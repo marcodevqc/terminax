@@ -12,6 +12,14 @@ describe("Profile validation", () => {
     expect(validate(form())).toEqual({});
   });
 
+  it("a Session log needs a full folder path, and FTP Profiles have none", () => {
+    expect(validate(form({ log: { folder: "", raw: false, stamps: false } })).log).toBeDefined();
+    expect(validate(form({ log: { folder: "logs", raw: false, stamps: false } })).log).toBeDefined();
+    expect(validate(form({ log: { folder: "/var/log/me", raw: false, stamps: false } })).log).toBeUndefined();
+    expect(validate(form({ log: { folder: "C:\\Logs", raw: true, stamps: false } })).log).toBeUndefined();
+    expect(withProtocol(form({ log: { folder: "/l", raw: false, stamps: false } }), "ftp").log).toBeNull();
+  });
+
   it("requires a host without spaces or a leading dash", () => {
     expect(validate(form({ host: "  " })).host).toBeDefined();
     expect(validate(form({ host: "a b" })).host).toBeDefined();

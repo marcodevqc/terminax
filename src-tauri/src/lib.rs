@@ -36,6 +36,87 @@ pub(crate) struct Sessions {
     pub(crate) forwards: Mutex<HashMap<u32, Arc<terminax_core::ssh::forward::Forwards>>>,
     /// Burner Sessions (ADR 0015) and Burner FTP File Sessions: nothing about them is kept.
     pub(crate) burner: Mutex<std::collections::HashSet<u32>>,
+    /// Where each Session's output is logged when the user turned it on (M6-06). A Burner
+    /// Session has no slot, so it cannot be logged.
+    pub(crate) logs: Mutex<HashMap<u32, LogSlot>>,
+}
+
+pub(crate) type LogSlot = Arc<Mutex<Option<terminax_core::sessionlog::Log>>>;
+
+/// A Session's output: to its Pane, and to its log when one is open.
+pub(crate) fn output(
+    on_event: Channel<InvokeResponseBody>,
+    log: Option<LogSlot>,
+) -> impl Fn(Event) + Send + Sync + 'static {
+    move |e| {
+        let _ = match e {
+            Event::Data(d) => {
+                if let Some(slot) = &log {
+                    let mut l = slot.lock().unwrap();
+                    // A failing disk ends the log, never the Session.
+                    if l.as_mut().is_some_and(|l| l.write(&d).is_err()) {
+                        *l = None;
+                    }
+                }
+                on_event.send(InvokeResponseBody::Raw(d))
+            }
+            Event::Exit(code) => on_event.send(InvokeResponseBody::Json(
+                serde_json::json!({ "exit": code }).to_string(),
+            )),
+        };
+    }
+}
+
+/// Start logging Session `id` into `folder`; returns the file's path.
+#[tauri::command]
+fn log_start(
+    sessions: State<'_, Sessions>,
+    id: u32,
+    folder: String,
+    name: String,
+    mode: terminax_core::sessionlog::Mode,
+    stamps: bool,
+) -> CmdResult<String> {
+    start_log(&sessions, id, folder, &name, mode, stamps)
+}
+
+fn start_log(
+    sessions: &Sessions,
+    id: u32,
+    folder: String,
+    name: &str,
+    mode: terminax_core::sessionlog::Mode,
+    stamps: bool,
+) -> CmdResult<String> {
+    if sessions.burner.lock().unwrap().contains(&id) {
+        return Err("A Burner Session is never logged".into());
+    }
+    let slot = sessions
+        .logs
+        .lock()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or("That Session has ended")?;
+    let folder = PathBuf::from(folder);
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err(format!("{} is not a folder", folder.display()));
+    }
+    let log = terminax_core::sessionlog::Log::create(&folder, name, mode, stamps).map_err(err)?;
+    let path = log.path().display().to_string();
+    if let Some(old) = slot.lock().unwrap().replace(log) {
+        let _ = old.close();
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+fn log_stop(sessions: State<'_, Sessions>, id: u32) -> CmdResult<()> {
+    let slot = sessions.logs.lock().unwrap().get(&id).cloned();
+    if let Some(log) = slot.and_then(|s| s.lock().unwrap().take()) {
+        log.close().map_err(err)?;
+    }
+    Ok(())
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -51,21 +132,15 @@ fn session_open(
     on_event: Channel<InvokeResponseBody>,
 ) -> CmdResult<u32> {
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
+    let log = LogSlot::default();
     let sh = LocalShell::spawn(
         &shell,
         Size { cols, rows },
         Arc::new(Flow::default()),
-        move |e| {
-            // Data goes out as raw bytes (an ArrayBuffer in JS); Exit as a small JSON object.
-            let _ = match e {
-                Event::Data(d) => on_event.send(InvokeResponseBody::Raw(d)),
-                Event::Exit(code) => on_event.send(InvokeResponseBody::Json(
-                    serde_json::json!({ "exit": code }).to_string(),
-                )),
-            };
-        },
+        output(on_event, Some(log.clone())),
     )
     .map_err(err)?;
+    sessions.logs.lock().unwrap().insert(id, log);
     sessions.live.lock().unwrap().insert(id, Box::new(sh));
     Ok(id)
 }
@@ -125,6 +200,15 @@ fn session_close(
     sessions.links.lock().unwrap().remove(&id);
     sessions.forwards.lock().unwrap().remove(&id);
     sessions.burner.lock().unwrap().remove(&id);
+    if let Some(log) = sessions
+        .logs
+        .lock()
+        .unwrap()
+        .remove(&id)
+        .and_then(|s| s.lock().unwrap().take())
+    {
+        let _ = log.close();
+    }
     for sftp in sftps.drop_session(id) {
         edits.close_sftp(sftp);
     }
@@ -293,6 +377,8 @@ pub fn run() {
             vault_cmd::key_generate,
             vault_cmd::key_delete,
             edit_cmd::edit_subscribe,
+            log_start,
+            log_stop,
             edit_cmd::edit_open,
             edit_cmd::edit_answer,
             edit_cmd::edit_stop,
@@ -305,4 +391,42 @@ pub fn run() {
                 app.state::<edit_cmd::Edits>().wipe();
             }
         });
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    use terminax_core::sessionlog::Mode;
+
+    #[test]
+    fn a_burner_session_is_never_logged() {
+        let dir = std::env::temp_dir().join(format!("terminax-logcmd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.display().to_string();
+        let s = Sessions::default();
+        // A Burner Session: marked, and given no slot (ssh_open, telnet_open).
+        s.burner.lock().unwrap().insert(5);
+        assert!(start_log(&s, 5, folder.clone(), "prod", Mode::Plain, false).is_err());
+        s.logs.lock().unwrap().insert(5, LogSlot::default());
+        assert!(
+            start_log(&s, 5, folder.clone(), "prod", Mode::Plain, false).is_err(),
+            "even with a slot"
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "nothing written"
+        );
+
+        // An ordinary one logs what it shows.
+        let slot = LogSlot::default();
+        s.logs.lock().unwrap().insert(6, slot.clone());
+        let path = start_log(&s, 6, folder, "prod", Mode::Plain, false).unwrap();
+        let mut log = slot.lock().unwrap().take().unwrap();
+        log.write(b"\x1b[1mhello\x1b[0m\r\n").unwrap();
+        log.close().unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "hello\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

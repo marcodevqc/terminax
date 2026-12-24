@@ -14,7 +14,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use terminax_core::flow::Flow;
 use terminax_core::keys;
 use terminax_core::profile::{self, Forward, Login, Profile};
-use terminax_core::session::{Event, Size};
+use terminax_core::session::Size;
 use terminax_core::ssh::forward::{self, Forwards};
 use terminax_core::ssh::{
     self, Answer, Failure, Hop, KeyMaterial, KnownHost, Options, Prompter, Save, TLS_PREFIX, Target,
@@ -349,14 +349,9 @@ pub async fn ssh_open(
             serde_json::json!({ "status": s }).to_string(),
         ));
     };
-    let events = move |e| {
-        let _ = match e {
-            Event::Data(d) => on_event.send(InvokeResponseBody::Raw(d)),
-            Event::Exit(code) => on_event.send(InvokeResponseBody::Json(
-                serde_json::json!({ "exit": code }).to_string(),
-            )),
-        };
-    };
+    // A Burner Session gets no log slot: nothing can ever log it.
+    let log = (!burner).then(crate::LogSlot::default);
+    let events = crate::output(on_event, log.clone());
     let mut task = ssh::runtime().spawn(ssh::connect(opts, status, events));
     // Locking the Vault drops the login and the secrets it holds, whatever step it is at.
     let result = tokio::select! {
@@ -464,6 +459,9 @@ pub async fn ssh_open(
         if burner {
             sessions.burner.lock().unwrap().insert(id);
         }
+        if let Some(log) = log {
+            sessions.logs.lock().unwrap().insert(id, log);
+        }
     }
     Ok(Opened {
         id,
@@ -541,14 +539,9 @@ pub async fn telnet_open(
     };
     let prompter = prompts.prompter(on_event.clone(), epoch, !burner);
     let (via, keep) = route::via(&plan, &tor, &prompter, !burner, &on_event).await?;
-    let events = move |e| {
-        let _ = match e {
-            Event::Data(d) => on_event.send(InvokeResponseBody::Raw(d)),
-            Event::Exit(code) => on_event.send(InvokeResponseBody::Json(
-                serde_json::json!({ "exit": code }).to_string(),
-            )),
-        };
-    };
+    // A Burner Session gets no log slot: nothing can ever log it.
+    let log = (!burner).then(crate::LogSlot::default);
+    let events = crate::output(on_event, log.clone());
     let size = Size { cols, rows };
     let mut task = ssh::runtime().spawn(async move {
         telnet::connect(&via, &host, port, size, Arc::new(Flow::default()), events).await
@@ -573,6 +566,9 @@ pub async fn telnet_open(
     sessions.live.lock().unwrap().insert(id, Box::new(session));
     if burner {
         sessions.burner.lock().unwrap().insert(id);
+    }
+    if let Some(log) = log {
+        sessions.logs.lock().unwrap().insert(id, log);
     }
     Ok(id)
 }

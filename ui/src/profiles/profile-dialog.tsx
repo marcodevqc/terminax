@@ -6,6 +6,8 @@ import { Input } from "@/components/ui/input";
 import type { FollowShell } from "@/files/model";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { keysList, type KeyEntry } from "@/lib/ipc";
+import { pickDownloadFolder } from "@/files/ipc";
+import { LOG_NOTE } from "@/terminal/log-dialog";
 import { useStore } from "@/store";
 import { ForwardsField, RouteField } from "./route-fields";
 import { allFolders, fromForm, isFtp, jumpCandidates, loginRows, LOGINS, moveLogin, PROTOCOLS, toggleLogin, validate, withProtocol, type FormErrors, type Profile, type ProfileForm, type Protocol } from "./model";
@@ -84,7 +86,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
   };
 
   const jumps = jumpCandidates(profiles, f.id);
-  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow`, protocol: `${id}-protocol`, stats: `${id}-stats` };
+  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow`, protocol: `${id}-protocol`, stats: `${id}-stats`, log: `${id}-log`, logFolder: `${id}-logfolder` };
   const ssh = f.protocol === "ssh";
   const serverStats = useStore((s) => s.config.terminal.server_stats);
   const plain = f.protocol === "telnet" || f.protocol === "ftp";
@@ -272,6 +274,29 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
               </SelectContent>
             </Select>
           </Field>
+          <Field id={ids.log} label="Session log" hint={`Saves what each Session from this Profile shows, never a Burner one. ${LOG_NOTE}`}>
+            <Select value={!f.log ? "off" : f.log.raw ? "raw" : f.log.stamps ? "stamps" : "plain"} onValueChange={(v) => set("log", v === "off" ? null : { folder: f.log?.folder ?? "", raw: v === "raw", stamps: v === "stamps" })}>
+              <SelectTrigger id={ids.log} className="w-full" aria-describedby={`${ids.log}-hint`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">Off</SelectItem>
+                <SelectItem value="plain">Plain text</SelectItem>
+                <SelectItem value="stamps">Plain text, each line timed</SelectItem>
+                <SelectItem value="raw">Raw, for replay</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          {f.log && (
+            <Field id={ids.logFolder} label="Log folder" error={errors.log}>
+              <div className="flex gap-[var(--space-2xs)]">
+                <Input id={ids.logFolder} className="font-mono" value={f.log.folder} onChange={(e) => set("log", { ...f.log!, folder: e.target.value })} spellCheck={false} autoComplete="off" {...described(ids.logFolder, errors.log, false)} />
+                <Button type="button" variant="outline" onClick={() => void pickDownloadFolder(f.log!.folder || null).then((d) => d && set("log", { ...f.log!, folder: d }))}>
+                  Choose…
+                </Button>
+              </div>
+            </Field>
+          )}
           </>
           )}
 

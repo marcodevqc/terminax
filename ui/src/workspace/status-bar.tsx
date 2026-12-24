@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { fileName, useLogs } from "@/terminal/logs";
 import { useShallow } from "zustand/react/shallow";
 import { describe, useEdits } from "@/files/edits";
 import { homeDir } from "@tauri-apps/api/path";
@@ -55,6 +56,8 @@ export function StatusBar() {
   const opts = useStore((s) => (paneId ? s.paneOpts[paneId] : undefined));
   const editing = useEdits(useShallow((s) => Object.values(s.list).filter((e) => e.pane === paneId)));
   const editNote = describe(editing);
+  const log = useLogs((s) => (paneId ? s.on[paneId] : undefined));
+  const logError = useLogs((s) => (paneId && s.error?.pane === paneId ? s.error.text : null));
   const profiles = useStore((s) => s.profiles);
   const via = profile ? routeLabel(sessionRoute(profile, profiles, opts?.torOnce)) : null;
   const broadcasting = useStore((s) => {
@@ -91,6 +94,16 @@ export function StatusBar() {
         {info?.login && !info.exited && <span title="How this Session logged in">{LOGINS.find(([l]) => l === info.login)?.[1].toLowerCase()}</span>}
         {info?.exited && <span className="text-foreground">ended{info.exitCode !== null && info.exitCode !== undefined ? `, code ${info.exitCode}` : ""}</span>}
       </div>
+      {log && (
+        <div className={`${seg} text-[var(--color-accent)]`} title={`Logging to ${log.path}`}>
+          Logging to {fileName(log.path)}
+        </div>
+      )}
+      {logError && (
+        <div role="alert" className={`${seg} text-[var(--color-error)]`}>
+          Not logging: {logError}
+        </div>
+      )}
       {editNote && (
         <div className={`${seg} text-foreground`} title="Each save in your editor goes back to the server">
           {editNote}

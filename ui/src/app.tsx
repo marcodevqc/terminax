@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { LogDialog } from "@/terminal/log-dialog";
 import { startEdits } from "@/files/edits";
 import { EditChanged } from "@/files/edit-strip";
 import { startRules } from "@/highlights/store";
@@ -94,6 +95,7 @@ export function App() {
       <SnippetEditor />
       <TriggerAsk />
       <EditChanged />
+      <LogDialog />
       <CloseGuard />
     </TooltipProvider>
   );

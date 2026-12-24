@@ -102,6 +102,10 @@ export class TermHost {
   private ligatures: LigaturesAddon | null = null;
   private opened = false;
   private sessionId: number | null = null;
+  /** The open Session's id, for commands about it (a session log). */
+  get session(): number | null {
+    return this.sessionId;
+  }
   private pendingAck = 0;
   private ackTimer: number | null = null;
   private resizeFrame = 0;

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { autoLog, forget, startLog } from "@/terminal/logs";
 import { configLoad, configSave, profileDelete, profileSave, profilesList, recentProfiles, themeDelete, themeImport, themesList, vaultLock, vaultStatus, vaultUnlockKeychain, type ForwardStatus, type OpenOpts, type VaultStatus } from "@/lib/ipc";
 import { isFtp, type Profile } from "@/profiles/model";
 import { toggle, toggleAll } from "@/workspace/broadcast";
@@ -293,7 +294,13 @@ export const useStore = create<State>((set, get) => {
     setPaneInfo(paneId, info) {
       const before = get().panes[paneId]?.session;
       set((s) => ({ panes: { ...s.panes, [paneId]: { ...s.panes[paneId], ...info } } }));
-      if (info.session !== undefined && info.session !== before) useFiles.getState().sessionChanged(paneId, info.session);
+      if (info.session !== undefined && info.session !== before) {
+        useFiles.getState().sessionChanged(paneId, info.session);
+        forget(paneId);
+        const p = get().paneProfiles[paneId];
+        const log = autoLog(p?.log, !!get().paneOpts[paneId]?.burner);
+        if (p && log && info.session !== null) void startLog(paneId, info.session, p.name, log);
+      }
     },
 
     markActivity(paneId) {

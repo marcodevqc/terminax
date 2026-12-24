@@ -62,6 +62,10 @@ _Avoid_: Syntax highlighting, colouriser
 A pattern with an action (notify, bell, or type text) that fires once for each finished line of output that matches it.
 _Avoid_: Expect script, auto-response
 
+**Session log**:
+A file, in a folder the user picked, of what one **Session** showed: plain text as it read on screen (optionally timed per line) or raw bytes for replay. On only when asked for, per **Profile** or per open **Pane**; never for a **Burner Session** (ADR 0018).
+_Avoid_: Transcript, recording, audit log
+
 **Server Stats**:
 Live CPU, memory, load, disk and network figures of the host an SSH **Pane** is connected to, read over that **Session** and kept only in memory.
 _Avoid_: Monitoring, remote monitor, telemetry (telemetry is data about the user sent elsewhere; Terminax has none)

@@ -6,7 +6,8 @@
 #
 # It waits while you, in Terminax: open a Burner SSH Session (sidebar menu > Open as Burner, or
 # the palette's Burner quick connect), trust the host, log in, run a command, open the File
-# Panel, download and upload a file, then close the Tab. Close Terminax too, so it writes
+# Panel, download and upload a file, then close the Tab. Use a Profile with a Session log on
+# (M6-06, ADR 0018): the Burner Session must still write no log. Close Terminax too, so it writes
 # what it would write on exit, then press Enter here.
 #
 # Linux, macOS and Windows 11 (Git Bash). Set BURNER_IGNORE to an extended regex of paths that
