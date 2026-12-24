@@ -91,6 +91,30 @@ fn vsftpd_lists_and_edits_over_list() {
     );
     edits(&s, b"/home/dave/edits-plain");
     removing_a_link_keeps_its_target(&s);
+    a_write_only_folder_never_hides_a_file(&s);
+}
+
+/// A folder dave may write into but not list (vsftpd shows it as empty): an existing file is
+/// still found, so an upload over it asks first instead of overwriting.
+fn a_write_only_folder_never_hides_a_file(s: &FtpSession) {
+    in_vsftpd(
+        "rm -rf /home/dave/dropbox && mkdir -m 0733 /home/dave/dropbox && echo x > /home/dave/dropbox/there \
+         && chown -R dave:dave /home/dave/dropbox && chmod 0333 /home/dave/dropbox",
+    );
+    assert!(list(s, b"/home/dave/dropbox").map_or(true, |v| v.is_empty()));
+    assert_eq!(
+        block(s.stat(b"/home/dave/dropbox/there", false))
+            .unwrap()
+            .kind,
+        Kind::File
+    );
+    assert_eq!(
+        block(s.open_write(b"/home/dave/dropbox/there", true))
+            .err()
+            .map(|e| e.reason),
+        Some(Reason::Exists)
+    );
+    in_vsftpd("rm -rf /home/dave/dropbox");
 }
 
 /// A shell command in the vsftpd container (FTP cannot make links).

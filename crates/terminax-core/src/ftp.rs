@@ -631,17 +631,28 @@ impl FtpSession {
                     target: None,
                 })
             }
-            Err(FtpError::UnexpectedResponse(_)) => {
-                f.cwd(&p).await?;
-                Ok(Entry {
+            Err(FtpError::UnexpectedResponse(size)) => match f.cwd(&p).await {
+                Ok(()) => Ok(Entry {
                     name: name.clone(),
                     kind: Kind::Dir,
                     size: 0,
                     modified: None,
                     mode: None,
                     target: None,
-                })
-            }
+                }),
+                // CWD's bare 550 only says "not a folder"; if SIZE said more (denied,
+                // unsupported), that is the answer, never "not found".
+                Err(FtpError::UnexpectedResponse(cwd)) => {
+                    let missing = fail(b"", FtpError::UnexpectedResponse(size.clone())).reason
+                        == Reason::NotFound;
+                    Err(FtpError::UnexpectedResponse(if missing {
+                        cwd
+                    } else {
+                        size
+                    }))
+                }
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         })
         .await
@@ -782,13 +793,14 @@ impl FileSession for FtpSession {
                     }
                 })
                 .await;
-            match listed {
+            // A parent we may not list (write-only upload folders) says nothing about the name:
+            // ask about it directly, and never call it missing on that probe alone.
+            let unlisted = match listed {
                 Ok(()) if found.is_some() => return Ok(found.unwrap()),
                 Err(e) if e.reason == Reason::ConnectionLost => return Err(e),
-                // A parent we may not list (write-only upload folders) says nothing about
-                // the name: ask about it directly rather than call it missing.
-                _ => {}
-            }
+                Err(e) => Some(e),
+                Ok(()) => None,
+            };
             // Not listed (a server hiding dot files): a file if it has a size; anything else
             // is reported as Other, which is neither followed nor recursed into.
             return match self.stat_followed(path, name).await {
@@ -797,6 +809,7 @@ impl FileSession for FtpSession {
                     kind: Kind::Other,
                     ..e
                 }),
+                Err(e) if e.reason == Reason::NotFound => Err(unlisted.unwrap_or(e)),
                 Err(e) => Err(e),
             };
         }
