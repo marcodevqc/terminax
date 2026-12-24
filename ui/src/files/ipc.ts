@@ -6,6 +6,9 @@ import { open as pickNative } from "@tauri-apps/plugin-dialog";
 import { inTauri, type SshPrompt } from "@/lib/ipc";
 import { joinPath, parentPath, type Entry } from "./model";
 
+/** An open File Session. `noChmod`: why Permissions… cannot work, when the server said so. */
+export type Opened = { id: number; home: string; noChmod?: string | null };
+
 export type FsError = { kind: "permission-denied" | "not-found" | "exists" | "connection-lost" | "no-sftp" | "other"; path: string; message: string };
 export const fsError = (e: unknown): FsError =>
   typeof e === "object" && e && "message" in e ? (e as FsError) : { kind: "other", path: "", message: String(e) };
@@ -54,14 +57,15 @@ export async function ftpOpen(
   p: { id: string; protocol: string; host: string; port: number },
   acceptPlain: boolean,
   onPrompt: (id: number, prompt: SshPrompt) => void,
-): Promise<{ id: number; home: string }> {
-  if (!inTauri) return demoFs.open();
+): Promise<Opened> {
+  // The preview's FTP server says it has no SITE CHMOD, to show that state.
+  if (!inTauri) return demoFs.open().then((o) => ({ ...o, noChmod: "This server does not let Terminax change permissions" }));
   const ch = new Channel<{ prompt: { id: number; prompt: SshPrompt } }>();
   ch.onmessage = (m) => "prompt" in m && onPrompt(m.prompt.id, m.prompt.prompt);
-  return invoke<{ id: number; home: string }>("ftp_open", { profileId: p.id, protocol: p.protocol, host: p.host, port: p.port, acceptPlain, onEvent: ch });
+  return invoke<Opened>("ftp_open", { profileId: p.id, protocol: p.protocol, host: p.host, port: p.port, acceptPlain, onEvent: ch });
 }
 
-export const sftpOpen = (sessionId: number) => (inTauri ? invoke<{ id: number; home: string }>("sftp_open", { sessionId }) : demoFs.open());
+export const sftpOpen = (sessionId: number) => (inTauri ? invoke<Opened>("sftp_open", { sessionId }) : demoFs.open());
 export const sftpClose = (id: number) => (inTauri ? invoke<void>("sftp_close", { id }) : Promise.resolve());
 
 /** Entries arrive in batches through `onBatch`, the first at once; resolves when all are in. */

@@ -198,9 +198,11 @@ pub async fn ftp_open(
     if *locked.borrow() != epoch {
         return Err(Failure::Cancelled);
     }
+    let no_chmod = (s.can_chmod() == Some(false)).then_some(ftp::NO_CHMOD);
     let id = sftps.add(&sessions, (0, Arc::new(Remote::Ftp(s)), dest));
     Ok(Opened {
         id,
         home: path_to_ui(&home),
+        no_chmod,
     })
 }

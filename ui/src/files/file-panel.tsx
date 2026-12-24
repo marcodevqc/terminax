@@ -8,7 +8,7 @@ import { writeClipboard } from "@/lib/clipboard";
 import { useStore } from "@/store";
 import { getHost, remote } from "@/terminal/host";
 import { DeleteDialog, PermissionsDialog } from "./file-dialogs";
-import { fsError, pickLocal, sftpChmod, sftpList, sftpMkdir, sftpRemove, sftpRemoveTree, sftpRename, sftpStat, type FsError } from "./ipc";
+import { fsError, pickLocal, sftpChmod, sftpList, sftpMkdir, sftpRemove, sftpRemoveTree, sftpRename, sftpStat, type FsError, type Opened } from "./ipc";
 import { breadcrumbs, folderHint, FOLLOW_LINES, formatDate, formatMode, formatSize, joinPath, parentPath, sortEntries, typeahead, visible, type Entry, type FollowShell, type SortKey } from "./model";
 import { sftpFor, useFiles } from "./store";
 
@@ -153,7 +153,7 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
   const files = useFiles.getState();
 
   const [width, setWidthState] = useState(savedWidth);
-  const [sftp, setSftp] = useState<{ id: number; home: string } | null>(null);
+  const [sftp, setSftp] = useState<Opened | null>(null);
   const [openError, setOpenError] = useState<FsError | null>(null);
   const [path, setPath] = useState<string | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -192,7 +192,11 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
     if (session === null) return;
     let live = true;
     sftpFor(paneId, session).then(
-      (s) => live && setSftp(s),
+      (s) => {
+        if (!live) return;
+        setSftp(s);
+        if (s.noChmod) setNoChmod(s.noChmod); // the server said so at login: no need to try first
+      },
       (e) => live && setOpenError(fsError(e)),
     );
     return () => void (live = false);

@@ -64,10 +64,13 @@ async fn on_ssh<T: Send + 'static>(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Opened {
     pub(crate) id: u32,
     /// Where the server puts us: the home folder.
     pub(crate) home: String,
+    /// Why Permissions… cannot work here, when the server said so up front (FTP).
+    pub(crate) no_chmod: Option<&'static str>,
 }
 
 #[tauri::command]
@@ -97,6 +100,7 @@ pub async fn sftp_open(
     Ok(Opened {
         id,
         home: path_to_ui(&home),
+        no_chmod: None,
     })
 }
 

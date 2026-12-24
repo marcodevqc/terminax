@@ -75,6 +75,7 @@ fn vsftpd_lists_and_edits_over_list() {
         return;
     }
     let s = dave(PLAIN, Security::None);
+    assert_eq!(s.can_chmod(), Some(true), "SITE HELP lists CHMOD");
     assert_eq!(block(s.realpath(b".")).unwrap(), b"/home/dave");
     let v = list(&s, b"/home/dave").unwrap();
     assert_eq!(find(&v, b"sub").kind, Kind::Dir);
@@ -221,6 +222,7 @@ fn proftpd_lists_and_edits_over_mlsd() {
         return;
     }
     let s = dave(PROFTPD, Security::Explicit);
+    assert_eq!(s.can_chmod(), Some(true), "SITE HELP lists CHMOD");
     let v = list(&s, b"/home/dave").unwrap();
     assert_eq!(find(&v, b"sub").kind, Kind::Dir);
     assert_eq!(find(&v, b".dotfile").size, 7);
@@ -246,6 +248,11 @@ fn anonymous_login() {
         return;
     }
     let s = block(ftp::connect(target(PLAIN, Security::None, None, None))).unwrap();
+    assert_eq!(
+        s.can_chmod(),
+        Some(false),
+        "vsftpd refuses SITE to anonymous users"
+    );
     let v = list(&s, b"/").unwrap();
     assert_eq!(find(&v, b"readme.txt").size, 16);
 }

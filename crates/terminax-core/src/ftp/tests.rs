@@ -159,3 +159,32 @@ fn a_name_with_a_line_break_never_reaches_the_server() {
     }
     assert_eq!(arg(b"caf\xe9 & more").unwrap(), "café & more");
 }
+
+#[test]
+fn site_help_says_whether_chmod_works() {
+    assert_eq!(chmod_listed(b"214 CHMOD UMASK HELP"), Some(true), "vsftpd");
+    assert_eq!(
+        chmod_listed(b"214 UMASK HELP"),
+        Some(false),
+        "vsftpd, chmod_enable=NO"
+    );
+    let proftpd = b"214-The following SITE commands are recognized (* =>'s unimplemented)\n CPFR <sp> pathname\n HELP\n CHGRP\n CHMOD\n214 Direct comments to root";
+    assert_eq!(chmod_listed(proftpd), Some(true), "ProFTPD");
+    assert_eq!(
+        chmod_listed(b"214-x\n CHMOD*\n214 end"),
+        Some(false),
+        "marked unimplemented"
+    );
+    let refused = |code: u32| {
+        site_refused(&FtpError::UnexpectedResponse(suppaftp::types::Response {
+            status: Status::from(code),
+            body: Vec::new(),
+        }))
+    };
+    assert_eq!(
+        refused(550),
+        Some(false),
+        "vsftpd refuses SITE to anonymous users"
+    );
+    assert_eq!(refused(502), None, "not implemented: unknown");
+}

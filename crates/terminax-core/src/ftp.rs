@@ -167,12 +167,26 @@ struct Cfg {
     password: Mutex<Option<Zeroizing<String>>>,
     /// What the server answered to `EPSV` once: 0 not asked yet, 1 yes, 2 no (use `PASV`).
     epsv: AtomicU8,
+    /// Whether `SITE CHMOD` works, from `SITE HELP` once: 0 unknown, 1 yes, 2 no.
+    chmod: AtomicU8,
 }
 
 pub struct FtpSession {
     cfg: Arc<Cfg>,
     feats: Feats,
     idle: Mutex<Vec<(Instant, Ftp)>>,
+}
+
+impl FtpSession {
+    /// `Some(false)` when the server said it does not let us change permissions: the File
+    /// Panel shows the reason before anyone tries. `None` when it did not say.
+    pub fn can_chmod(&self) -> Option<bool> {
+        match self.cfg.chmod.load(Ordering::Relaxed) {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        }
+    }
 }
 
 /// A file opened for reading or writing; holds its own control connection.
@@ -525,6 +539,16 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
             Err(e) => return Err(other(e)),
         },
     };
+    if cfg.chmod.load(Ordering::Relaxed) == 0 {
+        let answer = match ftp.custom_command("SITE HELP", &[Status::Help]).await {
+            Ok(r) => chmod_listed(&r.body),
+            Err(e) => site_refused(&e),
+        };
+        cfg.chmod.store(
+            answer.map_or(0, |ok| if ok { 1 } else { 2 }),
+            Ordering::Relaxed,
+        );
+    }
     if epsv {
         ftp.set_mode(Mode::ExtendedPassive);
     } else {
@@ -547,6 +571,29 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
     ))
 }
 
+/// Shown on the File Panel's Permissions item for a server without `SITE CHMOD`.
+pub const NO_CHMOD: &str = "This server does not let Terminax change permissions";
+
+/// Whether a `SITE HELP` reply lists `CHMOD` as working. vsftpd answers `214 CHMOD UMASK HELP`
+/// (no `CHMOD` once `chmod_enable=NO`); ProFTPD lists one command per line and marks the
+/// unimplemented ones with `*`.
+fn chmod_listed(body: &[u8]) -> Option<bool> {
+    let text = String::from_utf8_lossy(body).to_ascii_uppercase();
+    Some(
+        text.split(|c: char| c.is_whitespace() || c == '-')
+            .any(|w| w == "CHMOD"),
+    )
+}
+
+/// A refused `SITE HELP`: permission denied (vsftpd refuses all `SITE` commands to anonymous
+/// users) means no `SITE CHMOD` either; anything else (not implemented) tells us nothing.
+fn site_refused(e: &FtpError) -> Option<bool> {
+    match e {
+        FtpError::UnexpectedResponse(r) if matches!(r.status.code(), 530 | 550) => Some(false),
+        _ => None,
+    }
+}
+
 /// Log in; trust problems come back as [`Failure::UnknownHost`] or [`Failure::ChangedHost`]
 /// with the certificate's fingerprint, as for SSH.
 pub async fn connect(mut target: Target) -> Result<FtpSession, Failure> {
@@ -566,6 +613,7 @@ pub async fn connect(mut target: Target) -> Result<FtpSession, Failure> {
         tls,
         password: Mutex::new(Some(password)),
         epsv: AtomicU8::new(0),
+        chmod: AtomicU8::new(0),
     });
     let (ftp, feats) = tokio::time::timeout(TIMEOUT * 2, dial(&cfg))
         .await
@@ -1049,10 +1097,7 @@ impl FileSession for FtpSession {
         self.run_as(path, false, async |f| f.site(&cmd).await.map(|_| ()))
             .await
             .map_err(|e| match e.reason {
-                Reason::Other(_) => FsError::new(
-                    path,
-                    Reason::Other("This server does not let Terminax change permissions".into()),
-                ),
+                Reason::Other(_) => FsError::new(path, Reason::Other(NO_CHMOD.into())),
                 _ => e,
             })
     }

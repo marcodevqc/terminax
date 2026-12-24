@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { inTauri } from "@/lib/ipc";
 import { useStore } from "@/store";
-import { pickDownloadFolder, sftpClose, sftpOpen, transferAdd, transferAttach, transferSetLimit, transfersKept, transfersRestore, transferSubscribe, type Kept, type TransferView } from "./ipc";
+import { pickDownloadFolder, sftpClose, sftpOpen, transferAdd, transferAttach, transferSetLimit, transfersKept, transfersRestore, transferSubscribe, type Kept, type Opened, type TransferView } from "./ipc";
 
 export const unfinished = (v: TransferView) => !["done", "cancelled"].includes(v.state.kind);
 
@@ -31,10 +31,10 @@ type Files = {
 };
 
 // One SFTP Session per Pane Session, shared by its File Panel and its Transfers.
-const sftps = new Map<string, { session: number; opened: Promise<{ id: number; home: string }> }>();
+const sftps = new Map<string, { session: number; opened: Promise<Opened> }>();
 
 /** The SFTP Session on `pane`'s current Session; opened once, and Transfers attached to it. */
-export function sftpFor(pane: string, session: number): Promise<{ id: number; home: string }> {
+export function sftpFor(pane: string, session: number): Promise<Opened> {
   const have = sftps.get(pane);
   if (have?.session === session) return have.opened;
   if (have) void have.opened.then((s) => sftpClose(s.id), () => {});
@@ -49,7 +49,7 @@ export function sftpFor(pane: string, session: number): Promise<{ id: number; ho
 
 /** An FTP Pane's File Session, opened by its own login (files/ftp-pane.tsx): the File Panel
  * finds it through `sftpFor` under the same key, and its Transfers attach to it. */
-export function adoptFs(pane: string, s: { id: number; home: string }) {
+export function adoptFs(pane: string, s: Opened) {
   const have = sftps.get(pane);
   if (have && have.session !== s.id) void have.opened.then((o) => sftpClose(o.id), () => {});
   const opened = transferAttach(pane, s.id).then(() => s);
