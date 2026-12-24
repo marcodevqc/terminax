@@ -1,0 +1,38 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [putty, moba, ssh_config]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/terminax-core/fuzz
+      - run: cargo install cargo-fuzz --locked
+      - name: Seed the corpus with the fixtures
+        working-directory: crates/terminax-core/fuzz
+        run: |
+          mkdir -p corpus/${{ matrix.target }}
+          cp ../src/import/fixtures/* corpus/${{ matrix.target }}/
+      # Ten minutes per importer (M4-05); a crash fails the job and its input is kept.
+      - name: Fuzz ${{ matrix.target }}
+        working-directory: crates/terminax-core/fuzz
+        run: cargo fuzz run -O ${{ matrix.target }} corpus/${{ matrix.target }} -- -max_total_time=600 -max_len=65536 -timeout=10
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: crates/terminax-core/fuzz/artifacts

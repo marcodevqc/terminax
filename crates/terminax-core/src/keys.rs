@@ -99,9 +99,63 @@ pub fn unlock(
     Ok(key.decrypt(p).map_err(|_| Unlock::WrongPassphrase))
 }
 
+/// A PuTTY `.ppk` key (version 2 or 3) in OpenSSH form, unencrypted: the Vault encrypts it.
+/// An encrypted one needs its passphrase.
+pub fn from_ppk(
+    text: &str,
+    passphrase: Option<&str>,
+) -> Result<std::result::Result<Zeroizing<String>, Unlock>> {
+    let text = Zeroizing::new(text.trim().replace("\r\n", "\n"));
+    if !text.starts_with("PuTTY-User-Key-File-") {
+        return Err(bad("not a PuTTY key (.ppk)"));
+    }
+    let encrypted = text.lines().any(|l| {
+        l.strip_prefix("Encryption:")
+            .is_some_and(|v| v.trim() != "none")
+    });
+    if encrypted && passphrase.is_none() {
+        return Ok(Err(Unlock::NeedPassphrase));
+    }
+    let key = match PrivateKey::from_ppk(text.as_str(), passphrase.map(str::to_owned)) {
+        Ok(k) => k,
+        Err(_) if encrypted => return Ok(Err(Unlock::WrongPassphrase)),
+        Err(e) => return Err(bad(format!("unreadable key: {e}"))),
+    };
+    key.to_openssh(LineEnding::LF)
+        .map(|s| Ok(Zeroizing::new(s.to_string())))
+        .map_err(|e| bad(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ssh-key's PuTTY test vectors; the encrypted one's passphrase is "123".
+    const PPK: &str = include_str!("import/fixtures/id_ed25519.ppk");
+    const PPK_ENC: &str = include_str!("import/fixtures/id_ed25519_enc.ppk");
+
+    #[test]
+    fn putty_keys_become_openssh_keys() {
+        let plain = from_ppk(PPK, None).unwrap().unwrap();
+        let crlf = from_ppk(&PPK.replace('\n', "\r\n"), None).unwrap().unwrap();
+        assert_eq!(plain, crlf);
+        assert_eq!(
+            from_ppk(PPK_ENC, None).unwrap().unwrap_err(),
+            Unlock::NeedPassphrase
+        );
+        assert_eq!(
+            from_ppk(PPK_ENC, Some("nope")).unwrap().unwrap_err(),
+            Unlock::WrongPassphrase
+        );
+        let dec = from_ppk(PPK_ENC, Some("123")).unwrap().unwrap();
+        let (a, b) = (
+            unlock(&plain, None).unwrap().unwrap(),
+            unlock(&dec, None).unwrap().unwrap(),
+        );
+        assert_eq!(a.public_key(), b.public_key());
+        assert!(describe("k", "putty", &dec, None).is_ok());
+        assert!(from_ppk("-----BEGIN OPENSSH PRIVATE KEY-----", None).is_err());
+    }
 
     const ENCRYPTED: &str = include_str!("ssh/testkeys/encrypted");
 
