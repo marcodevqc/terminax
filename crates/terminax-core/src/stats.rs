@@ -191,9 +191,9 @@ impl Reader {
 
     fn line_in(&mut self, line: &str, now: Instant) -> Option<Event> {
         let marker = match line {
+            // Once: a server repeating it gets no more events for it.
             "@@NOTLINUX" => {
-                self.not_linux = true;
-                return Some(Event::NotLinux);
+                return (!std::mem::replace(&mut self.not_linux, true)).then_some(Event::NotLinux);
             }
             "@@S" => {
                 self.cur = Some((Sample::default(), 0));

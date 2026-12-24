@@ -188,6 +188,14 @@ fn the_scripts_are_one_line_without_single_quotes_inside() {
     );
 }
 
+#[test]
+fn not_linux_is_reported_once_however_often_it_is_sent() {
+    let mut r = Reader::default();
+    let got = r.feed("@@NOTLINUX\n".repeat(10_000).as_bytes(), Instant::now());
+    assert_eq!(got, [Event::NotLinux]);
+    assert!(r.feed(b"@@NOTLINUX\n", Instant::now()).is_empty());
+}
+
 /// The disk loop's output gives its disks at once: there is no difference to wait for.
 #[test]
 fn disks_come_from_their_own_loop_on_the_first_sample() {
