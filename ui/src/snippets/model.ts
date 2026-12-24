@@ -28,6 +28,17 @@ const FILLED = new Set(["profile.host", "profile.user", "profile.port", "profile
 
 const NAME = /^[A-Za-z_][\w.-]*$/;
 
+// The cwd comes from the server's output (OSC 7), so a hostile server could plant shell syntax
+// in it, and Broadcast Input would carry it to other Panes. A Pane value outside this set is
+// asked for instead, pre-filled, so the user sees it before it is typed.
+const PLAIN = /^[\w@%+=:,./~-]+$/;
+
+/** The Pane's value for `name` when it is safe to type unseen. */
+function trusted(name: string, ctx: Context): string | undefined {
+  const v = FILLED.has(name) ? ctx[name as keyof Context] : undefined;
+  return v !== undefined && PLAIN.test(v) ? v : undefined;
+}
+
 export function parse(body: string): Part[] {
   const out: Part[] = [];
   const text = (t: string) => {
@@ -65,17 +76,22 @@ export function parse(body: string): Part[] {
   return out;
 }
 
-/** The variables to ask for, once each, in the order they first appear. */
-export function asks(body: string): Ask[] {
+/** The variables to ask for, once each, in the order they first appear: the user's own, and
+ * Pane values too odd to type unseen (pre-filled with that value). */
+export function asks(body: string, ctx: Context = {}): Ask[] {
   const seen = new Map<string, Ask>();
-  for (const p of parse(body)) if ("name" in p && !FILLED.has(p.name) && !seen.has(p.name)) seen.set(p.name, { name: p.name, default: p.default });
+  for (const p of parse(body)) {
+    if (!("name" in p) || seen.has(p.name)) continue;
+    if (!FILLED.has(p.name)) seen.set(p.name, { name: p.name, default: p.default });
+    else if (trusted(p.name, ctx) === undefined && ctx[p.name as keyof Context] !== undefined) seen.set(p.name, { name: p.name, default: ctx[p.name as keyof Context]! });
+  }
   return [...seen.values()];
 }
 
 /** The text to type: answers first, then the Pane's own values, then each default. */
 export function fill(body: string, answers: Record<string, string>, ctx: Context): string {
   return parse(body)
-    .map((p) => ("text" in p ? p.text : (answers[p.name] ?? (FILLED.has(p.name) ? ctx[p.name as keyof Context] : undefined) ?? p.default ?? "")))
+    .map((p) => ("text" in p ? p.text : (answers[p.name] ?? trusted(p.name, ctx) ?? p.default ?? "")))
     .join("");
 }
 

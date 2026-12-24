@@ -52,3 +52,18 @@ describe("offered", () => {
     expect(offered(all, null).map((s) => s.id)).toEqual(["g"]);
   });
 });
+
+describe("Pane values are not trusted blindly", () => {
+  it("a cwd or host holding shell syntax is asked for, shown pre-filled, never typed by itself", () => {
+    for (const bad of ["/tmp; rm -rf ~", "/x$(id)", "/x`id`", "/a\nb", "/a b"]) {
+      const c = { ...ctx, cwd: bad };
+      expect(asks("cd {{cwd}}", c)).toEqual([{ name: "cwd", default: bad }]);
+      expect(fill("cd {{cwd}}", {}, c)).toBe("cd ");
+      expect(fill("cd {{cwd}}", { cwd: "/srv" }, c)).toBe("cd /srv");
+    }
+    expect(asks("ssh {{profile.host}}", { ...ctx, "profile.host": "h;reboot" })).toEqual([{ name: "profile.host", default: "h;reboot" }]);
+  });
+  it("plain values fill silently", () => {
+    expect(asks("cd {{cwd}} && ls ~/x-1_2.txt", ctx)).toEqual([]);
+  });
+});
