@@ -12,6 +12,7 @@ pub mod profile;
 pub mod remote;
 pub mod session;
 pub mod sftp;
+pub mod snippet;
 pub mod ssh;
 pub mod stats;
 pub mod telnet;

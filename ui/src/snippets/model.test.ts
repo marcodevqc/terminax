@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { asks, fill, offered, parse, type Snippet } from "./model";
+
+const ctx = { "profile.host": "web-1.example.net", "profile.user": "deploy", "profile.port": "22", "profile.name": "web-1", cwd: "/srv/app" };
+
+describe("Snippet variables", () => {
+  it("splits text and variables, with defaults", () => {
+    expect(parse("tail -n {{lines:50}} {{file}}")).toEqual([
+      { text: "tail -n " },
+      { name: "lines", default: "50" },
+      { text: " " },
+      { name: "file", default: null },
+    ]);
+  });
+
+  it("asks only for what the Pane cannot fill, once each, in order", () => {
+    expect(asks("scp {{file}} {{profile.user}}@{{profile.host}}:{{dest:/tmp}} && ls {{file}}")).toEqual([
+      { name: "file", default: null },
+      { name: "dest", default: "/tmp" },
+    ]);
+  });
+
+  it("fills from the Pane and from answers", () => {
+    expect(fill("cd {{cwd}} && ssh {{profile.user}}@{{profile.host}} -p {{profile.port}} {{cmd:uptime}}", {}, ctx)).toBe(
+      "cd /srv/app && ssh deploy@web-1.example.net -p 22 uptime",
+    );
+    expect(fill("echo {{x}}", { x: "hi" }, ctx)).toBe("echo hi");
+  });
+
+  it("writes a literal {{ as {{{{, and leaves malformed braces as text", () => {
+    expect(fill("echo {{{{x}}", {}, ctx)).toBe("echo {{x}}");
+    expect(fill("awk '{print $1}' {{ broken", {}, ctx)).toBe("awk '{print $1}' {{ broken");
+    expect(fill("a {{bad name}} b", {}, ctx)).toBe("a {{bad name}} b");
+    expect(parse("{{}}")).toEqual([{ text: "{{}}" }]);
+  });
+
+  it("never fills a secret: unknown profile fields are asked like any other name", () => {
+    expect(asks("{{profile.password}}")).toEqual([{ name: "profile.password", default: null }]);
+    expect(fill("{{profile.password}}", {}, ctx)).toBe("");
+  });
+
+  it("a default can hold colons", () => {
+    expect(parse("{{url:http://x:8080}}")).toEqual([{ name: "url", default: "http://x:8080" }]);
+  });
+});
+
+describe("offered", () => {
+  const sn = (id: string, profiles: string[]): Snippet => ({ id, name: id, body: "x", tags: [], profiles, run: false, pinned: false });
+  it("global ones everywhere, scoped ones only for their Profiles", () => {
+    const all = [sn("g", []), sn("p1", ["web"]), sn("p2", ["db"])];
+    expect(offered(all, "web").map((s) => s.id)).toEqual(["g", "p1"]);
+    expect(offered(all, null).map((s) => s.id)).toEqual(["g"]);
+  });
+});

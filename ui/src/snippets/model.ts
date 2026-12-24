@@ -1,0 +1,85 @@
+// Snippets (M6-01): saved commands with variables. `{{name}}` is asked for when it runs,
+// `{{name:default}}` pre-fills the answer, and the Pane fills `{{profile.host}}`,
+// `{{profile.user}}`, `{{profile.port}}`, `{{profile.name}}` and `{{cwd}}`. `{{{{` is a literal
+// `{{`. Nothing here reads a secret: no variable reaches passwords or keys.
+
+export type Snippet = {
+  id: string;
+  name: string;
+  body: string;
+  tags: string[];
+  /** The Profiles it is offered for; empty means every Pane. */
+  profiles: string[];
+  /** Send a newline after the body; otherwise it is left on the prompt to check. */
+  run: boolean;
+  /** Shown on the button bar. */
+  pinned: boolean;
+};
+
+export const MAX_SNIPPETS = 1000;
+export const MAX_BODY = 64 * 1024;
+
+export type Part = { text: string } | { name: string; default: string | null };
+export type Ask = { name: string; default: string | null };
+
+/** What the Pane fills by itself. */
+export type Context = Partial<Record<"profile.host" | "profile.user" | "profile.port" | "profile.name" | "cwd", string>>;
+const FILLED = new Set(["profile.host", "profile.user", "profile.port", "profile.name", "cwd"]);
+
+const NAME = /^[A-Za-z_][\w.-]*$/;
+
+export function parse(body: string): Part[] {
+  const out: Part[] = [];
+  const text = (t: string) => {
+    if (!t) return;
+    const last = out[out.length - 1];
+    if (last && "text" in last) last.text += t;
+    else out.push({ text: t });
+  };
+  let i = 0;
+  while (i < body.length) {
+    const open = body.indexOf("{{", i);
+    if (open < 0) {
+      text(body.slice(i));
+      break;
+    }
+    text(body.slice(i, open));
+    if (body.startsWith("{{{{", open)) {
+      text("{{");
+      i = open + 4;
+      continue;
+    }
+    const close = body.indexOf("}}", open + 2);
+    const inner = close < 0 ? null : body.slice(open + 2, close);
+    const colon = inner?.indexOf(":") ?? -1;
+    const name = inner === null ? "" : colon < 0 ? inner : inner.slice(0, colon);
+    if (inner === null || !NAME.test(name)) {
+      // Not a variable: keep the braces as typed (awk, jq and shells use them).
+      text("{{");
+      i = open + 2;
+      continue;
+    }
+    out.push({ name, default: colon < 0 ? null : inner.slice(colon + 1) });
+    i = close + 2;
+  }
+  return out;
+}
+
+/** The variables to ask for, once each, in the order they first appear. */
+export function asks(body: string): Ask[] {
+  const seen = new Map<string, Ask>();
+  for (const p of parse(body)) if ("name" in p && !FILLED.has(p.name) && !seen.has(p.name)) seen.set(p.name, { name: p.name, default: p.default });
+  return [...seen.values()];
+}
+
+/** The text to type: answers first, then the Pane's own values, then each default. */
+export function fill(body: string, answers: Record<string, string>, ctx: Context): string {
+  return parse(body)
+    .map((p) => ("text" in p ? p.text : (answers[p.name] ?? (FILLED.has(p.name) ? ctx[p.name as keyof Context] : undefined) ?? p.default ?? "")))
+    .join("");
+}
+
+/** The Snippets offered in a Pane: global ones and those for its Profile. */
+export function offered(all: Snippet[], profile: string | null): Snippet[] {
+  return all.filter((s) => s.profiles.length === 0 || (profile !== null && s.profiles.includes(profile)));
+}

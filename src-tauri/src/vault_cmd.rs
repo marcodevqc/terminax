@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use tauri::{AppHandle, Manager, State};
 use terminax_core::Error;
 use terminax_core::profile::Profile;
+use terminax_core::snippet::Snippet;
 use terminax_core::workspace::Workspace;
 
 use terminax_core::keys::{self, KeyEntry};
@@ -315,6 +316,7 @@ pub fn edit_vault<R>(
         transfers,
         secrets,
         workspace: _,
+        snippets: _,
     } = &mut v.store;
     let mut e = Edit {
         profiles,
@@ -536,6 +538,40 @@ fn save_workspace(state: &VaultState, w: Option<Workspace>) -> CmdResult<()> {
     })
 }
 
+#[tauri::command]
+pub fn snippets_list(state: State<'_, VaultState>) -> CmdResult<Vec<Snippet>> {
+    let open = state.open.lock().unwrap();
+    Ok(open
+        .as_ref()
+        .ok_or("Unlock the Vault first")?
+        .store
+        .snippets
+        .clone())
+}
+
+/// Replace every Snippet at once (the list is small, and the UI edits it as a whole).
+#[tauri::command]
+pub fn snippets_save(state: State<'_, VaultState>, snippets: Vec<Snippet>) -> CmdResult<()> {
+    save_snippets(&state, snippets)
+}
+
+fn save_snippets(state: &VaultState, all: Vec<Snippet>) -> CmdResult<()> {
+    terminax_core::snippet::validate(&all).map_err(|e| e.to_string())?;
+    let mut open = state.open.lock().unwrap();
+    if state.changing.load(Ordering::SeqCst) {
+        return Err("The master password is being changed; try again in a moment".into());
+    }
+    let v = open.as_mut().ok_or("Unlock the Vault first")?;
+    if v.store.snippets == all {
+        return Ok(());
+    }
+    let before = std::mem::replace(&mut v.store.snippets, all);
+    v.save().map_err(|e| {
+        v.store.snippets = before;
+        e.to_string()
+    })
+}
+
 /// How many Profiles the history remembers.
 const HISTORY: usize = 50;
 
@@ -697,6 +733,27 @@ pub(crate) mod tests {
         *state.open.lock().unwrap() =
             Some(Vault::create_with(&dir.join("vault.bin"), "pw", fast).unwrap());
         state
+    }
+
+    #[test]
+    fn snippets_save_validate_and_skip_unchanged_lists() {
+        let state = unlocked("snippets");
+        let file = std::env::temp_dir()
+            .join(format!("terminax-cmd-{}-snippets", std::process::id()))
+            .join("vault.bin");
+        let one: Vec<Snippet> = serde_json::from_value(serde_json::json!([
+            {"id": "a", "name": "Disk", "body": "df -h {{path:/}}", "run": true}
+        ]))
+        .unwrap();
+        save_snippets(&state, one.clone()).unwrap();
+        let saved = std::fs::read(&file).unwrap();
+        save_snippets(&state, one.clone()).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), saved, "not rewritten");
+        let mut bad = one.clone();
+        bad.push(one[0].clone());
+        assert!(save_snippets(&state, bad).is_err(), "repeated ids");
+        let open = state.open.lock().unwrap();
+        assert_eq!(open.as_ref().unwrap().store.snippets, one);
     }
 
     #[test]

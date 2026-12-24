@@ -6,6 +6,7 @@ import type { Config, ShellSpec, Theme } from "@/theme/types";
 import { DEFAULT_CONFIG } from "@/theme/types";
 import type { Forward, Profile, Route } from "@/profiles/model";
 import builtinThemes from "../../../crates/terminax-core/src/themes.json";
+import type { Snippet } from "@/snippets/model";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -168,6 +169,13 @@ export const forwardList = (session: number) => (inTauri ? invoke<ForwardStatus[
 export type SavedPane = { type: "pane"; id: string; profile?: string | null; cwd?: string | null; files?: string | null };
 export type SavedNode = SavedPane | { type: "split"; dir: "row" | "column"; children: SavedNode[]; sizes: number[] };
 export type SavedWorkspace = { tabs: { title: string | null; layout: SavedNode; activePane: string; zoomed: boolean }[]; activeTab: number };
+let demoSnippets: Snippet[] = [
+  { id: "disk", name: "Disk use", body: "df -h {{path:/}}", tags: ["ops"], profiles: [], run: true, pinned: true },
+  { id: "logs", name: "Follow a log", body: "sudo tail -f {{file:/var/log/syslog}}", tags: ["logs"], profiles: [], run: true, pinned: true },
+];
+export const snippetsList = () => (inTauri ? invoke<Snippet[]>("snippets_list") : Promise.resolve(structuredClone(demoSnippets)));
+export const snippetsSave = (snippets: Snippet[]) => (inTauri ? invoke<void>("snippets_save", { snippets }) : Promise.resolve(void (demoSnippets = structuredClone(snippets))));
+
 let demoWorkspace: SavedWorkspace | null = null;
 export const workspaceLoad = () => (inTauri ? invoke<SavedWorkspace | null>("workspace_load") : Promise.resolve(structuredClone(demoWorkspace)));
 export const workspaceSave = (workspace: SavedWorkspace | null) => (inTauri ? invoke<void>("workspace_save", { workspace }) : Promise.resolve(void (demoWorkspace = structuredClone(workspace))));

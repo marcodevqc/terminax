@@ -232,6 +232,8 @@ pub fn run() {
             vault_cmd::profiles_list,
             vault_cmd::workspace_load,
             vault_cmd::workspace_save,
+            vault_cmd::snippets_list,
+            vault_cmd::snippets_save,
             ssh_cmd::telnet_open,
             vault_cmd::profile_save,
             vault_cmd::profile_set_plain_ok,
