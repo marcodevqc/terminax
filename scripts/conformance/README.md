@@ -73,8 +73,9 @@ scripts/conformance/telnet-interop.sh
 Starts busybox `telnetd` in a container (`scripts/conformance/telnet/`, 127.0.0.1:2323), runs
 `crates/terminax-core/tests/telnet_interop.rs` against it, then removes it. It logs in with a
 password, checks that the window size (NAWS) reached the shell before it started and again
-after a resize, that 0xFF goes through unharmed in both directions, and that `exit` ends the
-Session. Without the script, `cargo test` skips it.
+after a resize, that vim and htop see the size and follow a resize while they run (vim reports
+`&lines`/`&columns`; every cursor move of htop's redraw stays inside the new size), that 0xFF
+goes through unharmed in both directions, and that `exit` ends the Session. Without the script, `cargo test` skips it.
 
 ## Server Stats
 

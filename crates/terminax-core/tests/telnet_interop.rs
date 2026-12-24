@@ -82,6 +82,78 @@ fn login_window_size_resize_and_exit() {
         raw.windows(3).any(|w| w == b"a\xffb"),
         "the server's 0xFF was mangled: {raw:?}"
     );
+
+    // Full-screen programs see the size, and a resize while they run. TERM only for them.
+    // Back at the prompt after one, busybox asks where the cursor is (ESC[6n) and takes the next
+    // input as the answer: reply as a terminal would.
+    let back_at_prompt = |s: &mut telnet::TelnetSession, out: &mut String| {
+        until(&rx, out, "$ \x1b[6n");
+        s.write(b"\x1b[1;1R").unwrap();
+        out.clear();
+    };
+    out.clear();
+    s.write(b"rm -f /tmp/v1 /tmp/v2; echo Q$((6*7))\r").unwrap();
+    until(&rx, &mut out, "Q42");
+    s.write(
+        b"TERM=xterm vim -u NONE -N -c 'call writefile([&lines.\" \".&columns], \"/tmp/v1\")'\r",
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    s.resize(Size { cols: 90, rows: 25 }).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    s.write(b"\x1b:call writefile([&lines.\" \".&columns], \"/tmp/v2\")\r:q!\r")
+        .unwrap();
+    out.clear();
+    back_at_prompt(&mut s, &mut out);
+    s.write(b"cat /tmp/v1 /tmp/v2; echo R$((6*7))\r").unwrap();
+    until(&rx, &mut out, "R42");
+    assert!(
+        out.contains("30 100\r\n25 90"),
+        "vim saw the wrong size: {out}"
+    );
+
+    let mut raw = Vec::new();
+    s.write(b"TERM=xterm htop\r").unwrap();
+    let end = Instant::now() + Duration::from_secs(15);
+    while !String::from_utf8_lossy(&raw).contains("Quit") {
+        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(Event::Data(d)) => raw.extend(d),
+            other => panic!("{other:?}; output: {}", String::from_utf8_lossy(&raw)),
+        }
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    while rx.try_recv().is_ok() {}
+    s.resize(Size { cols: 70, rows: 20 }).unwrap();
+    raw.clear();
+    let end = Instant::now() + Duration::from_millis(2500);
+    while let Ok(e) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        if let Event::Data(d) = e {
+            raw.extend(d);
+        }
+    }
+    let redraw = String::from_utf8_lossy(&raw).into_owned();
+    // Every cursor move of its redraw (ESC[row;colH) stays inside 20 rows by 70 columns, and it
+    // reaches the last row and the last column.
+    let moves: Vec<(u16, u16)> = redraw
+        .split("\x1b[")
+        .skip(1)
+        .filter_map(|m| {
+            let (rc, _) = m.split_once('H')?;
+            let (r, c) = rc.split_once(';')?;
+            Some((r.parse().ok()?, c.parse().ok()?))
+        })
+        .collect();
+    assert!(!moves.is_empty(), "htop did not redraw: {redraw:?}");
+    assert_eq!(moves.iter().map(|m| m.0).max(), Some(20), "rows: {moves:?}");
+    assert_eq!(
+        moves.iter().map(|m| m.1).max(),
+        Some(70),
+        "columns: {moves:?}"
+    );
+    s.write(b"q").unwrap();
+    out.clear();
+    back_at_prompt(&mut s, &mut out);
+
     s.write(b"exit\r").unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     loop {
