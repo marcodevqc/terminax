@@ -4,7 +4,7 @@
 // The main screen only: full-screen programs (an editor, a pager) draw their own colours.
 
 import type { IBufferCellPosition, IMarker, Terminal } from "@xterm/xterm";
-import { compile, completeLines, segments, type Compiled, type Highlight, type Hit, type Row, type Trigger } from "./model";
+import { compile, completeLines, MAX_LINE, MAX_WRAP, segments, type Compiled, type Highlight, type Hit, type Row, type Trigger } from "./model";
 import { matcher } from "./shared";
 
 /** Lines waiting for the trigger worker; past this, the oldest are dropped. */
@@ -75,15 +75,15 @@ export class PaneRules {
     }
     const top = this.buf.viewportY;
     let start = top;
-    while (start > 0 && this.buf.getLine(start)?.isWrapped) start--;
+    while (start > 0 && top - start < MAX_WRAP && this.buf.getLine(start)?.isWrapped) start--;
     // Every line on screen, the one being written too.
     const lines: string[] = [];
     const firsts: number[] = [];
     for (let i = start; i < top + this.term.rows; i++) {
       const r = this.row(i);
       if (!r) break;
-      if (r.wrapped && lines.length) lines[lines.length - 1] += r.text;
-      else lines.push(r.text), firsts.push(i);
+      if (r.wrapped && lines.length) lines[lines.length - 1] = (lines[lines.length - 1]! + r.text).slice(0, MAX_LINE);
+      else lines.push(r.text.slice(0, MAX_LINE)), firsts.push(i);
     }
     const sig = `${top}\n${lines.join("\n")}`;
     if (sig === this.shown || this.painting) return;
@@ -151,7 +151,7 @@ export class PaneRules {
         for (let k = 0; k < n; k++) out.push({ x, y, w: c.getWidth() });
       }
       y++;
-    } while (this.buf.getLine(y)?.isWrapped);
+    } while (out.length < MAX_LINE && this.buf.getLine(y)?.isWrapped);
     return out;
   }
 
@@ -168,7 +168,7 @@ export class PaneRules {
     }
     if (!this.mark || this.mark.isDisposed || this.mark.line < 0) {
       let start = cursor;
-      while (start > 0 && this.buf.getLine(start)?.isWrapped) start--;
+      while (start > 0 && cursor - start < MAX_WRAP && this.buf.getLine(start)?.isWrapped) start--;
       this.mark = this.markAt(start);
       return;
     }

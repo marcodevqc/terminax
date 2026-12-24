@@ -88,7 +88,8 @@ export function xtermTheme(t: Theme, rule: string): ITheme {
 const ACK_BATCH = 64 * 1024;
 const enc = new TextEncoder();
 
-export type PasteOpts = { enter?: boolean; solo?: boolean };
+/** `auto`: typed by a trigger, not the user: it never takes focus from where they are working. */
+export type PasteOpts = { enter?: boolean; solo?: boolean; auto?: boolean };
 /** A multi-line paste waiting for the paste guard, with the options it was made with. */
 export type PasteRequest = { text: string } & PasteOpts;
 
@@ -263,7 +264,7 @@ export class TermHost {
       this.pasting = false;
       this.solo = false;
     }
-    this.term.focus();
+    if (!opts.auto) this.term.focus();
   }
 
 

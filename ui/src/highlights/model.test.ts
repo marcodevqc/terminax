@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { BUILTIN, check, compile, completeLines, runBatch, segments, type Row } from "./model";
+import { BUILTIN, check, compile, completeLines, MAX_LINE, runBatch, segments, type Row } from "./model";
 import { Matcher, type WorkerLike } from "./matcher";
 
 const rows = (list: Row[]) => (i: number) => list[i];
@@ -15,6 +15,11 @@ describe("complete lines", () => {
     r = completeLines(rows(buf), r.next, 2);
     expect(r).toEqual({ lines: ["BUILD SUCCESSFUL"], next: 2 });
     expect(completeLines(rows(buf), r.next, 2).lines).toEqual([]);
+  });
+
+  it("a line wrapped over many rows is cut at MAX_LINE characters", () => {
+    const buf: Row[] = [{ text: "x".repeat(80), wrapped: false }, ...Array.from({ length: 200 }, () => ({ text: "x".repeat(80), wrapped: true })), { text: "", wrapped: false }];
+    expect(completeLines(rows(buf), 0, 201).lines[0]!.length).toBe(MAX_LINE);
   });
 
   it("joins wrapped rows, and waits while the cursor is on one of them", () => {

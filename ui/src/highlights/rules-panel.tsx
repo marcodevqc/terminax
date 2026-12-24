@@ -143,7 +143,10 @@ function RuleEditor({ editing, rules, close }: { editing: Editing; rules: Rules;
     const why = check(v);
     if (why) return setError(`The pattern does not work: ${why}`);
     if (isTrigger && t.action.kind === "send" && !t.action.text) return setError("Write the text to type.");
-    const clean = isTrigger ? { ...t, name: t.name.trim() } : v;
+    // A yes was given to this pattern and this text: change either and it is asked again.
+    const old = rules.triggers.find((x) => x.id === v.id);
+    const same = old && old.pattern === t.pattern && old.regex === t.regex && old.ignoreCase === t.ignoreCase && JSON.stringify(old.action) === JSON.stringify(t.action);
+    const clean = isTrigger ? { ...t, name: t.name.trim(), allowed: same ? t.allowed : [] } : v;
     void write(exists ? list.map((x) => (x.id === v.id ? clean : x)) : [...list, clean]);
   };
 

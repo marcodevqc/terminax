@@ -140,6 +140,23 @@ pub fn validate(r: &Rules) -> Result<()> {
     Ok(())
 }
 
+/// A trigger's "yes" was given to its pattern and its action: when either changes, the Profiles
+/// that said yes are asked again.
+pub fn revoke_changed(next: &mut Rules, before: &Rules) {
+    for t in &mut next.triggers {
+        let same = before.triggers.iter().any(|b| {
+            b.id == t.id
+                && b.pattern == t.pattern
+                && b.regex == t.regex
+                && b.ignore_case == t.ignore_case
+                && b.action == t.action
+        });
+        if !same {
+            t.allowed.clear();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +186,26 @@ mod tests {
         r.triggers[0].action = Action::Notify;
         r.triggers[0].pattern = "x".repeat(MAX_PATTERN + 1);
         assert!(validate(&r).is_err(), "pattern too long");
+    }
+
+    #[test]
+    fn a_changed_trigger_is_asked_again() {
+        let before: Rules = serde_json::from_value(serde_json::json!({
+            "triggers": [{"id": "t", "name": "T", "pattern": "done", "allowed": ["web-1"],
+                          "action": {"kind": "send", "text": "ls"}}]
+        }))
+        .unwrap();
+        let mut same = before.clone();
+        same.triggers[0].name = "Renamed".into();
+        revoke_changed(&mut same, &before);
+        assert_eq!(same.triggers[0].allowed, ["web-1"], "a new name keeps the yes");
+        let mut changed = before.clone();
+        changed.triggers[0].action = Action::Send { text: "rm -rf ~".into(), enter: true };
+        revoke_changed(&mut changed, &before);
+        assert!(changed.triggers[0].allowed.is_empty(), "new text: asked again");
+        let mut pattern = before.clone();
+        pattern.triggers[0].pattern = ".*".into();
+        revoke_changed(&mut pattern, &before);
+        assert!(pattern.triggers[0].allowed.is_empty(), "new pattern: asked again");
     }
 }

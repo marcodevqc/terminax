@@ -591,13 +591,14 @@ pub fn rules_save(state: State<'_, VaultState>, rules: Rules) -> CmdResult<()> {
     save_rules(&state, rules)
 }
 
-fn save_rules(state: &VaultState, all: Rules) -> CmdResult<()> {
+fn save_rules(state: &VaultState, mut all: Rules) -> CmdResult<()> {
     terminax_core::highlight::validate(&all).map_err(|e| e.to_string())?;
     let mut open = state.open.lock().unwrap();
     if state.changing.load(Ordering::SeqCst) {
         return Err("The master password is being changed; try again in a moment".into());
     }
     let v = open.as_mut().ok_or("Unlock the Vault first")?;
+    terminax_core::highlight::revoke_changed(&mut all, &v.store.rules);
     if v.store.rules == all {
         return Ok(());
     }

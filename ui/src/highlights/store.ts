@@ -71,9 +71,11 @@ export function fireTrigger(paneId: string, t: Trigger, line: string, bell: () =
   last.set(k, now);
   const a = t.action;
   if (a.kind === "bell") return bell();
-  if (a.kind === "notify") return void (document.hasFocus() ? undefined : notify(t.name, line));
   const s = useStore.getState();
-  if (s.paneOpts[paneId]?.burner) return; // never types into a Burner Session
+  const burner = !!s.paneOpts[paneId]?.burner;
+  // A Burner Pane's output never goes to the system's notification history.
+  if (a.kind === "notify") return void (document.hasFocus() ? undefined : notify(t.name, burner ? "" : line));
+  if (burner) return; // never types into a Burner Session
   const profile = s.paneProfiles[paneId]?.id ?? "";
   if (refused.has(`${t.id}\0${profile}`)) return;
   if (t.allowed.includes(profile)) return send(paneId, a);
@@ -82,7 +84,7 @@ export function fireTrigger(paneId: string, t: Trigger, line: string, bell: () =
 
 function send(paneId: string, a: Extract<Action, { kind: "send" }>) {
   // This Pane only, even while Broadcast Input is on: the output that fired it was this Pane's.
-  getHost(paneId)?.paste(a.text, false, { enter: a.enter, solo: true });
+  getHost(paneId)?.paste(a.text, false, { enter: a.enter, solo: true, auto: true });
 }
 
 /** The answer to `asking`: yes is remembered in the Vault for that Profile. */
@@ -100,8 +102,17 @@ async function notify(title: string, body: string) {
   if (!inTauri) return;
   let ok = await isPermissionGranted();
   if (!ok) ok = (await requestPermission()) === "granted";
-  if (ok) sendNotification({ title, body: body.slice(0, 200) });
+  if (ok) sendNotification({ title: plain(title), body: plain(body.slice(0, 200)) });
 }
+
+/** Text a notification server shows as text: no controls or bidi overrides, and no markup
+ * (some Linux servers read a little HTML in the body). */
+export const plain = (s: string) =>
+  s
+    .replace(/[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 
 /** Load on unlock, forget on lock. */
 export function startRules() {

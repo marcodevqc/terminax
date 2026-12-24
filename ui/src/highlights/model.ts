@@ -15,6 +15,8 @@ export type Hit = { rule: string; line: number; start: number; end: number };
 
 /** Long lines are matched on their first part only, so one huge line costs a bounded time. */
 export const MAX_LINE = 4096;
+/** Rows walked back to find where a wrapped line starts. */
+export const MAX_WRAP = 256;
 const MAX_HITS = 64;
 
 const builtin = (id: string, pattern: string, color: string, ignoreCase = false): Highlight => ({ id, pattern, regex: true, ignoreCase, color, style: "text", profiles: [], enabled: true });
@@ -78,12 +80,14 @@ export type Row = { text: string; wrapped: boolean };
 export function completeLines(row: (i: number) => Row | undefined, from: number, cursor: number): { lines: string[]; next: number } {
   let next = cursor;
   while (next > from && row(next)?.wrapped) next--;
+  // shortcut: a line wrapped over more rows than this is read in pieces of MAX_WRAP rows.
+  if (next - from > MAX_WRAP && row(next)?.wrapped) next = cursor;
   const lines: string[] = [];
   for (let i = from; i < next; i++) {
     const r = row(i);
     if (!r) continue;
-    if (r.wrapped && lines.length) lines[lines.length - 1] += r.text;
-    else lines.push(r.text);
+    if (r.wrapped && lines.length) lines[lines.length - 1] = (lines[lines.length - 1]! + r.text).slice(0, MAX_LINE);
+    else lines.push(r.text.slice(0, MAX_LINE));
   }
   return { lines, next };
 }
