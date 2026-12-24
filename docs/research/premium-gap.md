@@ -22,14 +22,14 @@ Things none of them have: Tor built in, Burner Sessions, workspace restore in an
 
 | # | Feature | Who sells it | Size | Notes |
 |---|---|---|---|---|
-| 1 | Snippets: saved commands with variables, run from palette or a button bar, per Profile or global | SecureCRT button bar, Xshell Quick Commands, Termius snippets (Pro) | S | Stored in the Vault. Can target Broadcast Panes. |
-| 2 | Compose pane: draft multi-line input, send to this Pane or to Broadcast Panes | Xshell Compose Pane, SecureCRT command window | S | Reuses the paste guard and Broadcast. |
-| 3 | Highlight rules and triggers: colour matching output; on a pattern, send text or notify | Xshell triggers and highlight sets, MobaXterm syntax highlighting | M | xterm decorations; triggers never send secrets. |
-| 4 | Edit a remote file in place: open over SFTP in a local editor, upload on save | MobaTextEditor | M | Temp file deleted on close; never for Burner. |
-| 5 | Session logging to a file, opt-in per Profile, plain or with timestamps | all four | S | ADR 0004 says Terminax writes no logs: needs an ADR amendment (opt-in, off for Burner). |
-| 6 | Macro recording and replay (keystrokes, with waits for prompts) | MobaXterm macros, Xshell script recording | M | Keystrokes only; no scripting engine. |
-| 7 | Shared login profiles: one user and key used by many Profiles; edit many Profiles at once | Xshell authentication profiles, SecureCRT multiple session editing | M | Vault model change. |
-| 8 | Custom key bindings | SecureCRT keyboard mapping | S | Settings page over the existing shortcut table. |
+| 1 | **Done (M6-01, M6-02).** Snippets: saved commands with variables, run from palette or a button bar, per Profile or global | SecureCRT button bar, Xshell Quick Commands, Termius snippets (Pro) | S | Stored in the Vault. Can target Broadcast Panes. |
+| 2 | **Done (M6-03).** Compose pane: draft multi-line input, send to this Pane or to Broadcast Panes | Xshell Compose Pane, SecureCRT command window | S | Reuses the paste guard and Broadcast. |
+| 3 | **Done (M6-04).** Highlight rules and triggers: colour matching output; on a pattern, send text or notify | Xshell triggers and highlight sets, MobaXterm syntax highlighting | M | xterm decorations; triggers never send secrets. |
+| 4 | **Done (M6-05).** Edit a remote file in place: open over SFTP in a local editor, upload on save | MobaTextEditor | M | Temp file deleted on close; never for Burner. |
+| 5 | **Done (M6-06, ADR 0018).** Session logging to a file, opt-in per Profile, plain or with timestamps | all four | S | ADR 0004 says Terminax writes no logs: needs an ADR amendment (opt-in, off for Burner). |
+| 6 | **Done (M6-07).** Macro recording and replay (keystrokes, with waits for prompts) | MobaXterm macros, Xshell script recording | M | Keystrokes only; no scripting engine. |
+| 7 | **Done (M6-08).** Shared login profiles: one user and key used by many Profiles; edit many Profiles at once | Xshell authentication profiles, SecureCRT multiple session editing | M | Vault model change. |
+| 8 | **Done (M6-09).** Custom key bindings | SecureCRT keyboard mapping | S | Settings page over the existing shortcut table. |
 | 9 | Serial consoles | MobaXterm, Xshell, SecureCRT | M | Already planned for v1.1 (`serialport` crate). |
 | 10 | X11 forwarding | MobaXterm (its core), Xshell | M on Linux, L on Windows | Linux forwards to the local display; Windows needs an X server (VcXsrv or WSLg), not ours to ship. |
 | 11 | RDP in a Tab | MobaXterm, Xshell 8 | L | IronRDP (Rust, MIT/Apache) rendering to a canvas. Out of scope in the v1 spec. |

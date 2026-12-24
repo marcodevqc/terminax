@@ -86,6 +86,45 @@ Systems: Windows 11, Linux Wayland, Linux X11. Renderers: WebGL and DOM.
 - [ ] "Reconnect all" in a Tab with several remote Panes; a deleted Profile's Pane says so and offers Close
 - [ ] Turning "Restore my workspace on restart" off clears the saved layout
 
+## Snippets and compose pane (Linux and Windows 11)
+- [ ] A Snippet with `{{host:default}}` asks once, pre-filled; `{{profile.host}}` fills itself; a pinned one shows on the button bar
+- [ ] "New Snippet from selection" in the terminal menu opens the editor with the selected text
+- [ ] Ctrl+Shift+K opens the compose pane; Ctrl+Enter sends to this Pane or to every Broadcast Pane; Ctrl+↑/↓ steps through history
+- [ ] Compose history is not kept when any receiving Pane is a Burner one
+
+## Highlight rules and triggers (Linux and Windows 11)
+- [ ] The built-in set colours `error`, `warning` and IPs in `journalctl` output, in WebGL and DOM renderers
+- [ ] A pattern that takes too long is switched off and marked slow; the Pane stays responsive
+- [ ] A Notify trigger shows a desktop notification (none with the line for a Burner Pane); a Send trigger asks once per Profile before typing
+
+## Remote editing (Linux and Windows 11)
+- [ ] "Edit in your editor" opens a file in the system editor and in a configured one (e.g. `code --wait`); each save uploads and the strip says "saved"
+- [ ] A change made on the server meanwhile asks Overwrite or Keep the server's
+- [ ] Closing the File Panel, the Session or the app deletes the local copy (check `%LOCALAPPDATA%` on Windows)
+
+## Session logs (Linux and Windows 11)
+- [ ] A Profile with a plain, timed log writes `name-<start>.log` with escape codes out; raw keeps them; the status bar says "Logging to"
+- [ ] "Log this Session…" and "Stop logging" from the Pane menu; the file is 0600 on Linux
+- [ ] `burner-diff.sh` stays clean for a Burner Session from a Profile with logging on
+
+## Macros (Linux and Windows 11)
+- [ ] Record a login and a command; the password typed at the prompt is saved as `{{password}}`; "Wait for this" adds a wait
+- [ ] Replay asks for the password (masked), waits for each text and stops with a reason after 15 s
+
+## Shared logins and bulk edit (Linux and Windows 11)
+- [ ] A Login used by two Profiles: changing its user changes both and forgets their saved passwords
+- [ ] Deleting a Login in use asks; the Profiles keep its fields
+- [ ] Ctrl+click three Profiles, "Edit…", change the folder: only the folder changes
+- [ ] Import with "Share one Login" groups Profiles with the same user
+
+## Key bindings (Linux and Windows 11)
+- [ ] Rebind "New tab", save: the new keys work, the old ones do not, the palette shows the new keys
+- [ ] Binding Ctrl+C warns; a chord used twice blocks saving until settled
+- [ ] A Snippet put on keys types its text from any Pane
+
+## Burner exit check, M6
+- [ ] `burner-diff.sh` clean after a Burner Session that ran a Snippet, used the compose pane and edited a remote file
+
 ## Gates
 - [ ] CI green on Linux and Windows
 - [ ] `cargo audit`, `pnpm audit --prod`, `cargo deny check`, `gitleaks detect` clean
