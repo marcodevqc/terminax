@@ -27,8 +27,12 @@ One free, GPLv3 desktop app for Linux and Windows that does local shell, SSH, SF
 **Sessions**
 - Local shell through a PTY (ConPTY on Windows).
 - SSH: password, keys, keyboard-interactive and agent logins (ssh-agent, Pageant); jump hosts; local, remote and dynamic port forwarding.
-- SFTP through the File Panel and Transfer Queue.
+- SFTP through the File Panel and Transfer Queue; open a remote file in a local editor and upload it on save.
 - FTP and FTPS (explicit and implicit) in the File Panel.
+- Serial consoles.
+- X11 forwarding over SSH.
+- RDP and VNC in a Tab, through the same Proxy Routes.
+- Opt-in session logs per Profile (ADR 0018).
 - Telnet, with a plaintext warning on connect until the user turns it off for that Profile (it comes back when the Profile changes); plain FTP the same.
 
 **Workspace**
@@ -37,6 +41,11 @@ One free, GPLv3 desktop app for Linux and Windows that does local shell, SSH, SF
 - Broadcast Input across chosen Panes.
 - Server Stats under each SSH Pane: CPU, memory, load, disk use and network traffic of a Linux host, read over the same connection (on by default, can be turned off globally and per Profile).
 - Workspace restore on restart (on by default; never restores Burner Sessions).
+- Snippets: saved commands with variables, run from the palette or a button bar, globally or per Profile.
+- A compose pane for drafting multi-line input, sent to one Pane or to the Broadcast Panes.
+- Highlight rules and triggers on terminal output.
+- Macro recording and replay.
+- Custom key bindings.
 
 **Terminal**
 - xterm.js 6 with WebGL and a DOM fallback, ligatures, Unicode graphemes, clickable links, inline images (Sixel/iTerm2), in-buffer search.
@@ -63,7 +72,7 @@ One free, GPLv3 desktop app for Linux and Windows that does local shell, SSH, SF
 
 ## Out of scope (v1)
 
-Android and macOS, RDP, VNC, serial (planned for v1.1), Mosh, X11 forwarding, cloud sync (later, end-to-end encrypted only), AI features, a plugin system.
+Android and macOS, Mosh, Rlogin, XDMCP, an embedded X server (Windows users run VcXsrv or WSLg), cloud sync (later, end-to-end encrypted only), AI features, a plugin system.
 
 ## Architecture
 
@@ -99,6 +108,8 @@ ui/                    React, Tailwind v4, shadcn/ui, Motion, xterm.js
 | M3 | File Panel, SFTP, Transfer Queue | Move 10 GB with resume, the panel follows `cd` |
 | M4 | FTP/FTPS, Telnet, the three importers, Server Stats | Import real PuTTY and MobaXterm exports |
 | M5 | Proxy Routes (SOCKS5 and Tor), port forwarding, Broadcast Input, Burner Sessions, workspace restore | A Tor Profile connects; Burner leaves no files (checked by diffing the disk) |
-| M6 | Packaging, signing, updater, docs site | Signed installers on GitHub Releases |
+| M6 | Snippets and button bar, compose pane, highlight rules and triggers, remote file editing, session logs, macros, shared logins and bulk edit, key bindings | Every gap in `docs/research/premium-gap.md` rows 1–8 is closed |
+| M7 | Serial, X11 forwarding, RDP and VNC in a Tab | Each connects to a real device or server, through a Proxy Route where the protocol allows |
+| M8 | Packaging, signing, updater, docs site | Signed installers on GitHub Releases |
 
-M1 to M5 are ticketed in `docs/tickets/`. Later milestones get ticketed when the one before lands.
+M1 to M6 are ticketed in `docs/tickets/`. Later milestones get ticketed when the one before lands.
