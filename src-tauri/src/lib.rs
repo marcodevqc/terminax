@@ -196,6 +196,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(Sessions::default())
         .manage(vault_cmd::VaultState::default())
         .manage(ssh_cmd::PendingKeys::default())
@@ -234,6 +235,8 @@ pub fn run() {
             vault_cmd::workspace_save,
             vault_cmd::snippets_list,
             vault_cmd::snippets_save,
+            vault_cmd::rules_list,
+            vault_cmd::rules_save,
             ssh_cmd::telnet_open,
             vault_cmd::profile_save,
             vault_cmd::profile_set_plain_ok,

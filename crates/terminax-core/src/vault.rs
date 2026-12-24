@@ -90,6 +90,7 @@ pub struct Store {
     /// The layout to restore after unlock (ADR 0016); `None` when nothing was saved.
     pub workspace: Option<crate::workspace::Workspace>,
     pub snippets: Vec<crate::snippet::Snippet>,
+    pub rules: crate::highlight::Rules,
 }
 
 impl Store {
@@ -431,6 +432,7 @@ mod tests {
                 "a Vault from before M5 has no workspace"
             );
             assert!(s.snippets.is_empty(), "nor Snippets");
+            assert_eq!(s.rules, Default::default(), "nor highlight rules");
             v.save().unwrap();
         }
     }

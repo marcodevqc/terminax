@@ -94,6 +94,8 @@ pub struct Terminal {
     pub renderer: Renderer,
     /// Server Stats under SSH Panes (ADR 0012); a Profile can override it.
     pub server_stats: bool,
+    /// The built-in highlight rules (errors, warnings, addresses, UUIDs) (M6-04).
+    pub builtin_highlights: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -154,6 +156,7 @@ impl Default for Terminal {
             right_click: RightClick::Menu,
             renderer: Renderer::Auto,
             server_stats: true,
+            builtin_highlights: false,
         }
     }
 }

@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import { startRules } from "@/highlights/store";
+import { TriggerAsk } from "@/highlights/rules-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useStore } from "@/store";
 import { TitleBar } from "@/workspace/title-bar";
@@ -34,6 +36,7 @@ export function App() {
   useEffect(() => {
     startWorkspace();
     startSnippets();
+    startRules();
     void useStore
       .getState()
       .init()
@@ -86,6 +89,7 @@ export function App() {
       <QuickConnect />
       <SnippetRun />
       <SnippetEditor />
+      <TriggerAsk />
       <CloseGuard />
     </TooltipProvider>
   );

@@ -207,6 +207,9 @@ function Terminal() {
         <Row label="Show Server Stats for SSH Panes" htmlFor={`${id}-stats`} hint="CPU, memory, network and disk of the server, from a read-only command on it. Each Profile can override this.">
           <Switch id={`${id}-stats`} checked={t.server_stats} onCheckedChange={(v) => set((c) => void (c.terminal.server_stats = v))} />
         </Row>
+        <Row label="Built-in highlights" htmlFor={`${id}-hl`} hint="Colours errors, warnings, IP addresses and UUIDs in what Panes print. Your own highlights and triggers are in the Vault.">
+          <Switch id={`${id}-hl`} checked={t.builtin_highlights} onCheckedChange={(v) => set((c) => void (c.terminal.builtin_highlights = v))} />
+        </Row>
         <Row label="Renderer" hint="Auto uses the GPU and falls back to the DOM if WebGL fails.">
           <Choice label="Renderer" value={t.renderer} options={[["auto", "Auto"], ["webgl", "WebGL"], ["dom", "DOM"]]} onChange={(v) => set((c) => void (c.terminal.renderer = v))} />
         </Row>

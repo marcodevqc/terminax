@@ -50,6 +50,18 @@ A mode in which keystrokes typed in one **Pane** are sent to several chosen **Pa
 Only what the user types or pastes is sent on; mouse input and the terminal's own replies stay in their **Pane**.
 _Avoid_: MultiExec, sync input
 
+**Snippet**:
+A saved command, with optional variables, typed into a **Pane** from the palette or the button bar; it runs only if it says to.
+_Avoid_: Macro (that is a recording), alias
+
+**Highlight rule**:
+A pattern whose matches in a **Pane**'s output are coloured as they are drawn.
+_Avoid_: Syntax highlighting, colouriser
+
+**Trigger**:
+A pattern with an action (notify, bell, or type text) that fires once for each finished line of output that matches it.
+_Avoid_: Expect script, auto-response
+
 **Server Stats**:
 Live CPU, memory, load, disk and network figures of the host an SSH **Pane** is connected to, read over that **Session** and kept only in memory.
 _Avoid_: Monitoring, remote monitor, telemetry (telemetry is data about the user sent elsewhere; Terminax has none)

@@ -1,6 +1,8 @@
 // One TermHost per Pane: the xterm instance, its addons and its Session. It lives outside React,
 // so a Pane that moves in the split tree keeps its terminal and scrollback.
 
+import { PaneRules, type PaneSet } from "@/highlights/pane";
+import type { Trigger } from "@/highlights/model";
 import { Terminal, type IDisposable, type IMarker, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -54,6 +56,9 @@ export type HostEvents = {
   /** The other Panes typed input also goes to (Broadcast Input). */
   fanout: () => TermHost[];
   forward: (f: ForwardStatus) => void;
+  /** The highlight rules and triggers this Pane uses now (M6-04). */
+  rules: () => PaneSet;
+  trigger: (t: Trigger, line: string) => void;
 };
 
 export const FONT_STACKS: Record<string, string> = {
@@ -163,6 +168,7 @@ export class TermHost {
     const core = (term as unknown as { _core?: { coreService?: { onUserInput?: (f: () => void) => IDisposable } } })._core;
     const userInput = core?.coreService?.onUserInput?.(() => (this.byUser = true));
     if (userInput) this.disposables.push(userInput);
+    this.disposables.push(new PaneRules(term, () => this.events.rules(), (t, line) => this.events.trigger(t, line), () => term.options.theme?.background ?? "#000000"));
     this.disposables.push(
       term.onData((s) => {
         this.keyAt = performance.now();

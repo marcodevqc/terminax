@@ -36,6 +36,7 @@ export type Config = {
     right_click: RightClick;
     renderer: Renderer;
     server_stats: boolean;
+    builtin_highlights: boolean;
   };
   shell: ShellSpec;
   vault: { auto_lock_minutes: number; restore_workspace: boolean };
@@ -57,6 +58,7 @@ export const DEFAULT_CONFIG: Config = {
     right_click: "menu",
     renderer: "auto",
     server_stats: true,
+    builtin_highlights: false,
   },
   shell: { program: null, args: [], cwd: null },
   vault: { auto_lock_minutes: 15, restore_workspace: true },

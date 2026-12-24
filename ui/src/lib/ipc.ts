@@ -7,6 +7,7 @@ import { DEFAULT_CONFIG } from "@/theme/types";
 import type { Forward, Profile, Route } from "@/profiles/model";
 import builtinThemes from "../../../crates/terminax-core/src/themes.json";
 import type { Snippet } from "@/snippets/model";
+import type { Rules } from "@/highlights/model";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -175,6 +176,13 @@ let demoSnippets: Snippet[] = [
 ];
 export const snippetsList = () => (inTauri ? invoke<Snippet[]>("snippets_list") : Promise.resolve(structuredClone(demoSnippets)));
 export const snippetsSave = (snippets: Snippet[]) => (inTauri ? invoke<void>("snippets_save", { snippets }) : Promise.resolve(void (demoSnippets = structuredClone(snippets))));
+
+let demoRules: Rules = {
+  highlights: [{ id: "deploy", pattern: "deploy@", regex: false, ignoreCase: false, color: "#7ee787", style: "text", profiles: [], enabled: true }],
+  triggers: [{ id: "sudo", name: "sudo asks for a password", pattern: "[sudo] password for", regex: false, ignoreCase: false, action: { kind: "notify" }, profiles: [], allowed: [], enabled: true }],
+};
+export const rulesList = () => (inTauri ? invoke<Rules>("rules_list") : Promise.resolve(structuredClone(demoRules)));
+export const rulesSave = (rules: Rules) => (inTauri ? invoke<void>("rules_save", { rules }) : Promise.resolve(void (demoRules = structuredClone(rules))));
 
 let demoWorkspace: SavedWorkspace | null = null;
 export const workspaceLoad = () => (inTauri ? invoke<SavedWorkspace | null>("workspace_load") : Promise.resolve(structuredClone(demoWorkspace)));

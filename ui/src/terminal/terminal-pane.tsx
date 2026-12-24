@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { fireTrigger, paneSet } from "@/highlights/store";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -32,16 +33,20 @@ function beep() {
   o.stop(audio.currentTime + 0.12);
 }
 
+function ring(paneId: string) {
+  const bell = useStore.getState().config.terminal.bell;
+  if (bell === "sound") beep();
+  else if (bell === "visual") useStore.getState().ringBell(paneId);
+}
+
 function makeHost(paneId: string): TermHost {
   const s = useStore.getState();
   const host = new TermHost(s.config, activeTheme(s), s.chrome?.rule ?? "#2a2d33", {
     info: (info) => useStore.getState().setPaneInfo(paneId, info),
     activity: () => useStore.getState().markActivity(paneId),
-    bell: () => {
-      const bell = useStore.getState().config.terminal.bell;
-      if (bell === "sound") beep();
-      else if (bell === "visual") useStore.getState().ringBell(paneId);
-    },
+    bell: () => ring(paneId),
+    rules: () => paneSet(paneId),
+    trigger: (t, line) => fireTrigger(paneId, t, line, () => ring(paneId)),
     pasteRequest: (req) => useStore.getState().requestPaste(paneId, req),
     isActive: () => {
       const st = useStore.getState();

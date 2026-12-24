@@ -9,6 +9,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use tauri::{AppHandle, Manager, State};
 use terminax_core::Error;
+use terminax_core::highlight::Rules;
 use terminax_core::profile::Profile;
 use terminax_core::snippet::Snippet;
 use terminax_core::workspace::Workspace;
@@ -317,6 +318,7 @@ pub fn edit_vault<R>(
         secrets,
         workspace: _,
         snippets: _,
+        rules: _,
     } = &mut v.store;
     let mut e = Edit {
         profiles,
@@ -572,6 +574,40 @@ fn save_snippets(state: &VaultState, all: Vec<Snippet>) -> CmdResult<()> {
     })
 }
 
+#[tauri::command]
+pub fn rules_list(state: State<'_, VaultState>) -> CmdResult<Rules> {
+    let open = state.open.lock().unwrap();
+    Ok(open
+        .as_ref()
+        .ok_or("Unlock the Vault first")?
+        .store
+        .rules
+        .clone())
+}
+
+/// Replace the highlight rules and triggers at once.
+#[tauri::command]
+pub fn rules_save(state: State<'_, VaultState>, rules: Rules) -> CmdResult<()> {
+    save_rules(&state, rules)
+}
+
+fn save_rules(state: &VaultState, all: Rules) -> CmdResult<()> {
+    terminax_core::highlight::validate(&all).map_err(|e| e.to_string())?;
+    let mut open = state.open.lock().unwrap();
+    if state.changing.load(Ordering::SeqCst) {
+        return Err("The master password is being changed; try again in a moment".into());
+    }
+    let v = open.as_mut().ok_or("Unlock the Vault first")?;
+    if v.store.rules == all {
+        return Ok(());
+    }
+    let before = std::mem::replace(&mut v.store.rules, all);
+    v.save().map_err(|e| {
+        v.store.rules = before;
+        e.to_string()
+    })
+}
+
 /// How many Profiles the history remembers.
 const HISTORY: usize = 50;
 
@@ -754,6 +790,27 @@ pub(crate) mod tests {
         assert!(save_snippets(&state, bad).is_err(), "repeated ids");
         let open = state.open.lock().unwrap();
         assert_eq!(open.as_ref().unwrap().store.snippets, one);
+    }
+
+    #[test]
+    fn rules_save_validate_and_skip_unchanged() {
+        let state = unlocked("rules");
+        let file = std::env::temp_dir()
+            .join(format!("terminax-cmd-{}-rules", std::process::id()))
+            .join("vault.bin");
+        let one: Rules = serde_json::from_value(serde_json::json!({
+            "highlights": [{"id": "a", "pattern": "error", "color": "#ff5555"}]
+        }))
+        .unwrap();
+        save_rules(&state, one.clone()).unwrap();
+        let saved = std::fs::read(&file).unwrap();
+        save_rules(&state, one.clone()).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), saved, "not rewritten");
+        let mut bad = one.clone();
+        bad.highlights[0].color = "red".into();
+        assert!(save_rules(&state, bad).is_err());
+        let open = state.open.lock().unwrap();
+        assert_eq!(open.as_ref().unwrap().store.rules, one);
     }
 
     #[test]
