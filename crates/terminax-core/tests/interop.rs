@@ -91,6 +91,7 @@ fn connect(
 ) -> (Result<Connected, Failure>, Receiver<Event>) {
     let (tx, rx) = mpsc::channel();
     let opts = Options {
+        route: Default::default(),
         hops,
         agent_socket: agent,
         prompter,
@@ -1021,5 +1022,140 @@ fn server_stats_match_the_server_and_leave_nothing_behind() {
             "a loop outlived its channel"
         );
         std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+mod forwards {
+    use super::*;
+    use terminax_core::profile::{Forward, ForwardKind};
+    use terminax_core::ssh::forward::{Forwards, State, Status};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    fn fwd(kind: ForwardKind, listen_port: u16, host: &str, target_port: u16) -> Forward {
+        Forward {
+            kind,
+            listen_port,
+            all_interfaces: false,
+            target_host: host.into(),
+            target_port,
+        }
+    }
+
+    /// Start `f` on `c`, waiting until it listens.
+    fn listening(c: &Connected, f: Forward) -> Forwards {
+        let (tx, rx) = mpsc::channel::<Status>();
+        let fw = Forwards::new(c.link.clone(), Arc::new(move |s| drop(tx.send(s.clone()))));
+        fw.add(f).unwrap();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)).unwrap().state {
+                State::Listening => return fw,
+                State::Failed { reason } => panic!("{reason}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// The first bytes `port` sends after `send`, through SOCKS5 to `socks` if given.
+    fn first_bytes(port: u16, socks: Option<(&str, u16)>, send: &[u8]) -> String {
+        block(async {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            if let Some((host, p)) = socks {
+                // Through our own client half, the same one Proxy Routes use.
+                s.write_all(&[5, 1, 0]).await.unwrap();
+                let mut r = [0u8; 2];
+                s.read_exact(&mut r).await.unwrap();
+                let mut req = vec![5, 1, 0, 3, host.len() as u8];
+                req.extend(host.as_bytes());
+                req.extend(p.to_be_bytes());
+                s.write_all(&req).await.unwrap();
+                let mut r = [0u8; 10];
+                s.read_exact(&mut r).await.unwrap();
+                assert_eq!(r[1], 0, "the server reached {host}:{p}");
+            }
+            s.write_all(send).await.unwrap();
+            let mut b = vec![0u8; 256];
+            let n = tokio::time::timeout(Duration::from_secs(10), s.read(&mut b))
+                .await
+                .unwrap()
+                .unwrap();
+            String::from_utf8_lossy(&b[..n]).into_owned()
+        })
+    }
+
+    #[test]
+    fn local_forward_reaches_a_service_inside_the_server() {
+        if !enabled() {
+            return;
+        }
+        let mut h = alice(&[Login::Key]);
+        h.key = Some(key(ED25519));
+        let (c, _rx) = up(connect(vec![h], None, no_prompts()));
+        let port = free_port();
+        let _fw = listening(&c, fwd(ForwardKind::Local, port, "127.0.0.1", 22));
+        let banner = first_bytes(port, None, b"");
+        assert!(banner.starts_with("SSH-2.0-OpenSSH"), "{banner:?}");
+    }
+
+    #[test]
+    fn remote_forward_reaches_a_listener_here() {
+        if !enabled() {
+            return;
+        }
+        // An echo server here, reached from inside the container.
+        let l = block(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let echo = l.local_addr().unwrap().port();
+        ssh::runtime().spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let (mut r, mut w) = s.split();
+                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                });
+            }
+        });
+        let mut h = alice(&[Login::Key]);
+        h.key = Some(key(ED25519));
+        let (mut c, rx) = up(connect(vec![h], None, no_prompts()));
+        let remote = 7000 + (std::process::id() % 1000) as u16;
+        let _fw = listening(&c, fwd(ForwardKind::Remote, remote, "127.0.0.1", echo));
+        // The arithmetic only happens on the far side of the tunnel, so an echoed command line
+        // cannot match.
+        let cmd = format!(
+            "exec 3<>/dev/tcp/127.0.0.1/{remote}; echo REMOTE-$((6*7)) >&3; head -1 <&3; exec 3>&-\n"
+        );
+        c.session.write(cmd.as_bytes()).unwrap();
+        let (out, _) = read_until(&c, &rx, "REMOTE-42", Duration::from_secs(10));
+        assert!(out.contains("REMOTE-42"), "{out}");
+    }
+
+    #[test]
+    fn dynamic_forward_serves_an_http_client() {
+        if !enabled() {
+            return;
+        }
+        // `web` resolves only on the containers' network: the server makes the connection.
+        let mut h = trusted(hop("127.0.0.1", JUMP, "alice", &[Login::Key]));
+        h.key = Some(key(ED25519));
+        let (c, _rx) = up(connect(vec![h], None, no_prompts()));
+        let port = free_port();
+        let _fw = listening(&c, fwd(ForwardKind::Dynamic, port, "", 0));
+        let reply = first_bytes(
+            port,
+            Some(("web", 8080)),
+            b"GET /hostname HTTP/1.0\r\nHost: web\r\n\r\n",
+        );
+        assert!(
+            reply.starts_with("HTTP/1.") && reply.contains(" 200 "),
+            "{reply:?}"
+        );
     }
 }

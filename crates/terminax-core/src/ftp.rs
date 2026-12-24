@@ -26,6 +26,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
+use crate::net::{self, Via};
 use crate::sftp::{Entry, FileSession, FsError, FsResult, Kind, MAX_CHUNK, Reason, basename, join};
 use crate::ssh::{Failure, TLS_PREFIX};
 
@@ -151,6 +152,8 @@ pub struct Target {
     pub user: Option<String>,
     pub password: Zeroizing<String>,
     pub known: Option<String>,
+    /// The Proxy Route, for the control and every data connection.
+    pub via: Via,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -383,30 +386,18 @@ fn now() -> u32 {
         .map_or(0, |d| d.as_secs() as u32)
 }
 
-async fn tcp(host: &str, port: u16) -> io::Result<TcpStream> {
-    let s = tokio::time::timeout(TIMEOUT, TcpStream::connect((host, port)))
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("{host} did not answer within 15 seconds"),
-            )
-        })??;
-    let _ = s.set_nodelay(true);
-    Ok(s)
-}
-
-/// Data connections, with a timeout. The address is already the control connection's.
+/// Data connections, with a timeout, on the Session's route (ADR 0013).
 fn passive(
+    via: Via,
+    host: String,
     addr: SocketAddr,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = suppaftp::FtpResult<TcpStream>> + Send + Sync>,
 > {
     Box::pin(async move {
-        match tokio::time::timeout(TIMEOUT, TcpStream::connect(addr)).await {
-            Ok(r) => r.map_err(FtpError::ConnectionError),
-            Err(_) => Err(FtpError::ConnectionError(io::ErrorKind::TimedOut.into())),
-        }
+        net::dial_data(&via, &host, addr)
+            .await
+            .map_err(FtpError::ConnectionError)
     })
 }
 
@@ -462,7 +453,7 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
             reason: e.to_string(),
         },
     };
-    let stream = tcp(&t.host, t.port).await.map_err(net)?;
+    let stream = net::dial_tcp(&t.via, &t.host, t.port).await?;
     // A config per control connection, shared with its data connections: servers want each
     // data connection to resume its own control connection's TLS session, not another's.
     let tickets = cfg.tls.as_ref().map(|_| {
@@ -504,7 +495,8 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
             f
         }
     };
-    let mut ftp = ftp.passive_stream_builder(passive);
+    let (via, host) = (t.via.clone(), t.host.clone());
+    let mut ftp = ftp.passive_stream_builder(move |addr| passive(via.clone(), host.clone(), addr));
     let user = t.user.as_deref().unwrap_or("anonymous");
     let pass: &str = if t.user.is_some() {
         &secret

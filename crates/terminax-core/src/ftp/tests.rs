@@ -70,6 +70,7 @@ fn list_one(port: u16) {
             user: Some("u".into()),
             password: Zeroizing::new("p".into()),
             known: None,
+            via: Default::default(),
         }))
         .unwrap_or_else(|e| panic!("{e}"));
     let mut got = Vec::new();

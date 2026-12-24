@@ -3,14 +3,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 
 use crate::flow::Flow;
 use crate::local::MAX_QUEUED_INPUT;
+use crate::net::{self, Via};
 use crate::session::{Event, Size, TerminalSession};
 use crate::ssh::{Failure, runtime};
 use crate::{Error, Result};
@@ -248,35 +247,18 @@ pub struct TelnetSession {
     closed: bool,
 }
 
-fn net(e: impl std::fmt::Display) -> Failure {
-    Failure::Unreachable {
-        reason: e.to_string(),
-    }
-}
-
 /// Connect to `host:port` and start reading. Events go to `on_event` from a reader thread, as
 /// for SSH. Nothing is sent before the server starts negotiating.
 pub async fn connect(
+    via: &Via,
     host: &str,
     port: u16,
     size: Size,
     flow: Arc<Flow>,
     on_event: impl FnMut(Event) + Send + 'static,
 ) -> std::result::Result<TelnetSession, Failure> {
-    // Resolve first, so a name that does not exist gets its own words, not the resolver's.
-    let addrs: Vec<_> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|_| net(format!("{host} was not found; check the name")))?
-        .collect();
-    let stream = tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&addrs[..]))
-        .await
-        .map_err(|_| net(format!("{host} did not answer within 15 seconds")))?
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::ConnectionRefused => net(format!("{host} refused the connection")),
-            _ => net(e),
-        })?;
-    let _ = stream.set_nodelay(true);
-    let (mut read, mut write) = stream.into_split();
+    let stream = net::dial(via, host, port).await?;
+    let (mut read, mut write) = tokio::io::split(stream);
 
     let codec = Arc::new(std::sync::Mutex::new(Codec::new(size)));
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
@@ -301,7 +283,10 @@ pub async fn connect(
                     }
                     Cmd::Resize(s) => c.lock().unwrap().resize(s),
                 };
-                if !bytes.is_empty() && write.write_all(&bytes).await.is_err() {
+                // A Tor stream holds bytes until flushed; a TCP socket ignores the flush.
+                if !bytes.is_empty()
+                    && (write.write_all(&bytes).await.is_err() || write.flush().await.is_err())
+                {
                     break;
                 }
             }
@@ -356,7 +341,9 @@ pub async fn connect(
             });
             on_event(Event::Exit(None));
         })
-        .map_err(net)?;
+        .map_err(|e| Failure::Unreachable {
+            reason: e.to_string(),
+        })?;
 
     Ok(TelnetSession {
         stop: Some(stop),

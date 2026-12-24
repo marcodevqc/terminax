@@ -393,11 +393,10 @@ mod tests {
             let [bastion, web, pi] = &s.profiles[..] else {
                 unreachable!()
             };
-            assert!(
-                s.profiles
-                    .iter()
-                    .all(|p| p.protocol == Protocol::Ssh && !p.plain_ok && p.stats.is_none())
-            );
+            assert!(s.profiles.iter().all(|p| p.protocol == Protocol::Ssh
+                && !p.plain_ok
+                && p.stats.is_none()
+                && p.route == crate::profile::Route::Direct));
             assert_eq!(bastion.logins, [Login::Key, Login::Password]);
             assert_eq!(bastion.key.as_deref(), Some("k1"));
             assert_eq!(

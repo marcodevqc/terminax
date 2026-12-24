@@ -36,3 +36,15 @@ jobs:
         with:
           name: fuzz-${{ matrix.target }}
           path: crates/terminax-core/fuzz/artifacts
+
+  # M5-02: over the live Tor network, so nightly only. It reports and does not block.
+  tor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Bootstrap Tor, fetch an SSH banner and an onion service
+        run: cargo test -p terminax-tor --test live -- --ignored --nocapture

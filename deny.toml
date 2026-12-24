@@ -9,9 +9,16 @@ allow = [
   "GPL-3.0-only", "GPL-3.0-or-later", "LGPL-2.1-or-later", "0BSD", "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.9
+# Through arti (ADR 0014). The Unlicense is a public-domain dedication, GPL-compatible; allowed
+# for this crate only.
+exceptions = [{ name = "async_executors", allow = ["Unlicense"] }]
 
 [advisories]
-ignore = []
+ignore = [
+  # rsa 0.9's Marvin attack needs private-key operations to time. Only arti uses this version,
+  # and only to verify relays' public signatures (ADR 0014); russh uses rsa 0.10.
+  { id = "RUSTSEC-2023-0071", reason = "arti verifies public RSA signatures only" },
+]
 
 [bans]
 multiple-versions = "allow"

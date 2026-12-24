@@ -43,7 +43,12 @@ pub struct Seen {
     pub term: Arc<Mutex<String>>,
     /// `host:port` of each forwarding asked of this server as a Jump Host.
     pub forwards: Arc<Mutex<Vec<String>>>,
+    /// The last client's connection, to open channels toward it.
+    pub handle: Arc<Mutex<Option<server::Handle>>>,
 }
+
+/// A remote forward asked on this port is refused, as a server's rules would.
+pub const REFUSED_PORT: u32 = 1;
 
 impl Seen {
     pub fn auths(&self) -> usize {
@@ -230,11 +235,50 @@ impl server::Handler for Srv {
         &mut self,
         channel: Channel<Msg>,
         reply: server::ChannelOpenHandle,
-        _: &mut Session,
+        session: &mut Session,
     ) -> Result<(), Self::Error> {
+        *self.seen.handle.lock().unwrap() = Some(session.handle());
         self.opened.lock().unwrap().insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
+    }
+
+    /// Listens on loopback and opens a `forwarded-tcpip` channel per connection, as sshd does.
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        if *port == REFUSED_PORT {
+            return Ok(false);
+        }
+        let Ok(l) = TcpListener::bind(("127.0.0.1", *port as u16)).await else {
+            return Ok(false);
+        };
+        if *port == 0 {
+            *port = l.local_addr().unwrap().port().into();
+        }
+        let (h, addr, p) = (session.handle(), address.to_owned(), *port);
+        RUNTIME.spawn(async move {
+            while let Ok((mut tcp, peer)) = l.accept().await {
+                let ch = h
+                    .channel_open_forwarded_tcpip(
+                        addr.clone(),
+                        p,
+                        peer.ip().to_string(),
+                        peer.port().into(),
+                    )
+                    .await;
+                if let Ok(ch) = ch {
+                    RUNTIME.spawn(async move {
+                        let mut ch = ch.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut ch, &mut tcp).await;
+                    });
+                }
+            }
+        });
+        Ok(true)
     }
 
     /// Serves `root` as SFTP; refused when the fixture was started without it.

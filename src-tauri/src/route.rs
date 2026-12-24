@@ -1,0 +1,125 @@
+//! A Profile's Proxy Route as a dial plan (ADR 0013): the SOCKS5 password comes from the Vault
+//! or is asked for, the Tor client is the app's one (ADR 0014), started on its first use.
+
+use std::sync::Arc;
+
+use tauri::ipc::{Channel, InvokeResponseBody};
+use terminax_core::net::Via;
+use terminax_core::profile::{Profile, Route, proxy_password_key};
+use terminax_core::ssh::{Failure, Field, Prompt, Prompter};
+use terminax_core::vault::Store;
+use zeroize::Zeroizing;
+
+use crate::vault_cmd::{VaultState, save_secret};
+
+/// The app's Tor client, which touches no file until a Tor route is dialled.
+pub struct TorState(pub terminax_tor::Tor);
+
+/// What opening a Session needs to know about its route, read under the Vault's lock.
+pub(crate) struct Plan {
+    profile: String,
+    pub(crate) route: Route,
+    saved: Option<Zeroizing<String>>,
+}
+
+/// `tor_once` sends this one Session through Tor, whatever the Profile's own route says.
+pub(crate) fn plan(store: &Store, p: &Profile, tor_once: bool) -> Plan {
+    Plan {
+        profile: p.id.clone(),
+        route: if tor_once {
+            Route::Tor
+        } else {
+            p.route.clone()
+        },
+        saved: store
+            .secrets
+            .get(&proxy_password_key(&p.id))
+            .map(|s| Zeroizing::new(s.clone())),
+    }
+}
+
+/// A password the user typed and asked to keep.
+pub(crate) struct Keep(Zeroizing<String>);
+
+/// How to reach the host. A SOCKS5 login with no saved password asks for one; Tor's bootstrap
+/// progress goes to the Session's channel. `offer_save` is off for Burner Sessions.
+pub(crate) async fn via(
+    plan: &Plan,
+    tor: &TorState,
+    ask: &Prompter,
+    offer_save: bool,
+    events: &Channel<InvokeResponseBody>,
+) -> Result<(Via, Option<Keep>), Failure> {
+    Ok(match &plan.route {
+        Route::Direct => (Via::Direct, None),
+        Route::Socks5 {
+            host, port, user, ..
+        } if user.is_empty() => (
+            Via::Socks5 {
+                host: host.clone(),
+                port: *port,
+                login: None,
+            },
+            None,
+        ),
+        Route::Socks5 {
+            host, port, user, ..
+        } => {
+            let (pw, keep) = match &plan.saved {
+                Some(pw) => (pw.clone(), false),
+                None => {
+                    let a = ask(Prompt {
+                        hop: format!("{user}@{host}"),
+                        title: format!("Password for the SOCKS5 proxy {host}:{port}"),
+                        instructions: String::new(),
+                        fields: vec![Field {
+                            label: "Password".into(),
+                            echo: false,
+                        }],
+                        offer_save,
+                        error: None,
+                    })
+                    .await
+                    .ok_or(Failure::Cancelled)?;
+                    let keep = a.save && offer_save;
+                    (a.values.into_iter().next().unwrap_or_default(), keep)
+                }
+            };
+            (
+                Via::Socks5 {
+                    host: host.clone(),
+                    port: *port,
+                    login: Some((user.clone(), pw.clone())),
+                },
+                keep.then_some(Keep(pw)),
+            )
+        }
+        Route::Tor => {
+            let ch = events.clone();
+            (
+                Via::Tor {
+                    client: Arc::new(tor.0.clone()),
+                    isolation: plan.profile.clone(),
+                    progress: Arc::new(move |percent, phase| {
+                        let _ = ch.send(InvokeResponseBody::Json(
+                            serde_json::json!({ "tor": { "percent": percent, "phase": phase } })
+                                .to_string(),
+                        ));
+                    }),
+                },
+                None,
+            )
+        }
+    })
+}
+
+/// Once the proxy accepted it: only if the Profile still uses that proxy and user.
+pub(crate) fn keep(vault: &VaultState, plan: &Plan, k: Option<Keep>) {
+    if let Some(Keep(pw)) = k {
+        let _ = save_secret(vault, proxy_password_key(&plan.profile), &pw, |e| {
+            e.profiles
+                .iter()
+                .any(|q| q.id == plan.profile && q.route == plan.route)
+        });
+    }
+}

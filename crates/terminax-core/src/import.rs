@@ -117,6 +117,8 @@ impl Planned {
             follow: None,
             plain_ok: false,
             stats: None,
+            route: Default::default(),
+            forwards: Vec::new(),
         }
     }
 

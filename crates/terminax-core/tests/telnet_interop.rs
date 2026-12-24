@@ -35,6 +35,7 @@ fn login_window_size_resize_and_exit() {
     };
     let mut s = ssh::runtime()
         .block_on(telnet::connect(
+            &terminax_core::net::Via::Direct,
             "127.0.0.1",
             2323,
             size,

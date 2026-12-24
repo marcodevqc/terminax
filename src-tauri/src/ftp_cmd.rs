@@ -14,6 +14,7 @@ use terminax_core::ssh::{self, Failure, Field, Prompt};
 use zeroize::Zeroizing;
 
 use crate::Sessions;
+use crate::route::{self, TorState};
 use crate::sftp_cmd::{Opened, Sftps};
 use crate::ssh_cmd::{PendingKeys, Prompts, other, pending_key};
 use crate::vault_cmd::{VaultState, password_key, remember_connection, save_secret};
@@ -31,15 +32,17 @@ pub async fn ftp_open(
     vault: State<'_, VaultState>,
     pending: State<'_, PendingKeys>,
     prompts: State<'_, Prompts>,
+    tor: State<'_, TorState>,
     profile_id: String,
     protocol: Protocol,
     host: String,
     port: u16,
     accept_plain: bool,
+    tor_once: Option<bool>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Opened, Failure> {
     // Everything from one look at the Vault, under its lock (see `Prompts::watch`).
-    let (p, saved, known, (epoch, mut locked)) = {
+    let (p, saved, known, plan, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
         let v = open
             .as_ref()
@@ -76,7 +79,8 @@ pub async fn ftp_open(
             .iter()
             .find(|k| k.host == p.host && k.port == p.port && k.is_tls())
             .map(|k| k.key.clone());
-        (p, saved, known, prompts.watch())
+        let plan = route::plan(&v.store, &p, tor_once.unwrap_or(false));
+        (p, saved, known, plan, prompts.watch())
     };
     let security = match p.protocol {
         Protocol::FtpsExplicit => Security::Explicit,
@@ -84,7 +88,8 @@ pub async fn ftp_open(
         _ => Security::None,
     };
     let anonymous = p.logins.contains(&Login::Anonymous);
-    let ask = prompts.prompter(on_event, epoch);
+    let ask = prompts.prompter(on_event.clone(), epoch);
+    let (via, keep) = route::via(&plan, &tor, &ask, true, &on_event).await?;
     let hop = format!("{}@{}", p.user, p.host);
 
     let mut password = saved;
@@ -120,6 +125,7 @@ pub async fn ftp_open(
             user: (!anonymous).then(|| p.user.clone()),
             password: pw.clone(),
             known: known.clone(),
+            via: via.clone(),
         };
         let mut task = ssh::runtime().spawn(ftp::connect(target));
         // Locking the Vault drops the login and the password it holds, whatever step it is at.
@@ -177,6 +183,7 @@ pub async fn ftp_open(
             })
         });
     }
+    route::keep(&vault, &plan, keep);
     let home = ssh::runtime()
         .spawn(async move {
             let home = s.realpath(b".").await;

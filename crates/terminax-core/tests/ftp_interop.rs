@@ -39,6 +39,7 @@ fn target(port: u16, security: Security, user: Option<&str>, known: Option<Strin
         user: user.map(Into::into),
         password: Zeroizing::new("interop-pw".into()),
         known,
+        via: Default::default(),
     }
 }
 

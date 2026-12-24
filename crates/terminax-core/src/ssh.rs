@@ -109,6 +109,8 @@ pub struct Hop {
 }
 
 pub struct Options {
+    /// The Proxy Route, for the first hop only: later hops travel inside SSH (ADR 0013).
+    pub route: crate::net::Via,
     /// Jump Hosts first, outermost first; the destination last. Each inner hop's connection
     /// runs over a `direct-tcpip` channel of the one before it.
     pub hops: Vec<Hop>,
@@ -153,6 +155,8 @@ enum Verdict {
 pub(crate) struct Checker {
     known: Option<PublicKey>,
     verdict: Arc<Mutex<Option<Verdict>>>,
+    /// Remote forwards asked of this hop; a forwarded channel for any other is refused.
+    remotes: forward::Remotes,
 }
 
 impl client::Handler for Checker {
@@ -177,6 +181,37 @@ impl client::Handler for Checker {
         };
         *self.verdict.lock().unwrap() = Some(verdict);
         Ok(false)
+    }
+
+    /// ADR 0017: only for a remote forward this Session asked for, never otherwise.
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        _: &str,
+        _: u32,
+        reply: client::ChannelOpenHandle,
+        _: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        let to = self
+            .remotes
+            .lock()
+            .unwrap()
+            .get(&(connected_address.to_owned(), connected_port))
+            .cloned();
+        match to {
+            Some(tx) => {
+                reply.accept().await;
+                let _ = tx.send(channel); // a forward stopping meanwhile drops (closes) it
+            }
+            None => {
+                reply
+                    .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                    .await
+            }
+        }
+        Ok(())
     }
 }
 
@@ -226,7 +261,9 @@ fn on_jump(f: Failure, label: &str) -> Failure {
 /// Connect one hop (directly, or through `via`), check its host key and log in.
 async fn open_hop(
     hop: Hop,
-    via: Option<&Handle>,
+    // The route for the first hop, or the Jump Host the hop's connection runs through.
+    via: std::result::Result<&crate::net::Via, &Handle>,
+    remotes: &forward::Remotes,
     agent_socket: Option<std::path::PathBuf>,
     prompter: Prompter,
     status: &(impl Fn(&str) + Send),
@@ -256,16 +293,23 @@ async fn open_hop(
     let handler = Checker {
         known,
         verdict: verdict.clone(),
+        remotes: remotes.clone(),
     };
     let (host, port) = (target.host.clone(), target.port);
+    // The first hop dials on the Proxy Route (ADR 0013); its own timeouts cover the dial, and a
+    // Tor bootstrap is not cut short by the handshake's.
+    let first = match via {
+        Ok(route) => Some(crate::net::dial(route, &host, port).await?),
+        Err(_) => None,
+    };
     // The error says whether the Jump Host could not open the channel (true) or the hop itself
     // failed: refused its key, or did not answer.
     let transport = async {
-        match via {
-            None => client::connect(config, (host.as_str(), port), handler)
+        match (via, first) {
+            (Ok(_), Some(stream)) => client::connect_stream(config, stream, handler)
                 .await
                 .map_err(|e| (false, e)),
-            Some(outer) => {
+            (Err(outer), _) => {
                 let ch = outer
                     .channel_open_direct_tcpip(host.clone(), port.into(), "127.0.0.1", 0)
                     .await
@@ -274,6 +318,7 @@ async fn open_hop(
                     .await
                     .map_err(|e| (false, e))
             }
+            (Ok(_), None) => unreachable!("dialled above"),
         }
     };
     let mut session = match tokio::time::timeout(CONNECT_TIMEOUT, transport).await {
@@ -349,6 +394,7 @@ pub async fn connect(
     on_event: impl FnMut(Event) + Send + 'static,
 ) -> std::result::Result<Connected, Failure> {
     let Options {
+        route,
         hops,
         agent_socket,
         prompter,
@@ -361,6 +407,7 @@ pub async fn connect(
             reason: "nothing to connect to".into(),
         });
     }
+    let (remotes, no_remotes) = (forward::Remotes::default(), forward::Remotes::default());
     // Every hop so far, outermost first; each carries the next one's connection.
     let mut chain: Vec<Handle> = Vec::with_capacity(n);
     let mut saves = Vec::new();
@@ -372,7 +419,9 @@ pub async fn connect(
         let label = hop_label(&hop.target);
         match open_hop(
             hop,
-            chain.last(),
+            chain.last().map_or(Ok(&route), Err),
+            // Only the destination is asked to forward; a Jump Host's offers are all refused.
+            if i + 1 == n { &remotes } else { &no_remotes },
             agent_socket.clone(),
             prompter.clone(),
             &status,
@@ -394,7 +443,7 @@ pub async fn connect(
     }
     let session = Arc::new(chain.pop().expect("one Handle per hop"));
     let jumps = chain;
-    let link = Link(session.clone());
+    let link = Link(session.clone(), remotes);
 
     let lost = |e: russh::Error| Failure::Unreachable {
         reason: format!("the server would not start a shell: {e}"),
@@ -498,7 +547,7 @@ pub async fn connect(
 /// The destination's connection, shared with the Session that owns it. Channels opened through
 /// it (the SFTP subsystem) need no second login and close when the Session hangs up.
 #[derive(Clone)]
-pub struct Link(pub(crate) Arc<Handle>);
+pub struct Link(pub(crate) Arc<Handle>, pub(crate) forward::Remotes);
 
 pub struct SshSession {
     cancel: Option<oneshot::Sender<()>>,
@@ -556,6 +605,7 @@ impl Drop for SshSession {
 }
 
 mod auth;
+pub mod forward;
 use auth::Creds;
 pub use auth::{Answer, Field, KeyMaterial, Prompt, Prompter, Save, method_name};
 

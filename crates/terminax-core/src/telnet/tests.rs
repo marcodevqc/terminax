@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::mpsc as std_mpsc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -173,9 +174,16 @@ fn a_session_talks_to_a_server() {
     let (ev_tx, events) = std_mpsc::channel::<Event>();
     let flow = Arc::new(Flow::default());
     let mut session = rt
-        .block_on(connect("127.0.0.1", port, SIZE, flow, move |e| {
-            let _ = ev_tx.send(e);
-        }))
+        .block_on(connect(
+            &Via::Direct,
+            "127.0.0.1",
+            port,
+            SIZE,
+            flow,
+            move |e| {
+                let _ = ev_tx.send(e);
+            },
+        ))
         .unwrap();
     let mut out = Vec::new();
     while !out.ends_with(b"login: ") {
@@ -217,6 +225,7 @@ fn a_refused_connection_says_so() {
         .port();
     let e = rt
         .block_on(connect(
+            &Via::Direct,
             "127.0.0.1",
             port,
             SIZE,
@@ -233,6 +242,7 @@ fn a_name_that_does_not_exist_says_so() {
     // `.invalid` never resolves (RFC 2606).
     let e = runtime()
         .block_on(connect(
+            &Via::Direct,
             "no-such-host.invalid",
             23,
             SIZE,
@@ -260,6 +270,7 @@ fn close_ends_the_reader_even_when_the_server_is_silent() {
     let (ev_tx, events) = std_mpsc::channel::<Event>();
     let mut session = rt
         .block_on(connect(
+            &Via::Direct,
             "127.0.0.1",
             port,
             SIZE,

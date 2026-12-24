@@ -2,6 +2,7 @@
 
 mod ftp_cmd;
 mod import_cmd;
+mod route;
 mod sftp_cmd;
 mod ssh_cmd;
 mod stats_cmd;
@@ -30,6 +31,8 @@ pub(crate) struct Sessions {
     pub(crate) live: Mutex<HashMap<u32, Box<dyn TerminalSession>>>,
     /// SSH Sessions' connections, for SFTP, with the server each reaches (`user@host:port`).
     pub(crate) links: Mutex<HashMap<u32, (terminax_core::ssh::Link, String)>>,
+    /// SSH Sessions' Port Forwards; dropping them closes their listeners.
+    pub(crate) forwards: Mutex<HashMap<u32, Arc<terminax_core::ssh::forward::Forwards>>>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -116,6 +119,7 @@ fn session_close(
 ) {
     stats.stop(id);
     sessions.links.lock().unwrap().remove(&id);
+    sessions.forwards.lock().unwrap().remove(&id);
     sftps.drop_session(id);
     if let Some(mut s) = sessions.live.lock().unwrap().remove(&id) {
         s.close();
@@ -197,6 +201,12 @@ pub fn run() {
         .manage(transfer_cmd::Transfers::default())
         .manage(import_cmd::Imports::default())
         .manage(stats_cmd::StatsRuns::default())
+        .setup(|app| {
+            // Tor starts on its first use (ADR 0014); this only names its folder.
+            let dir = app.path().app_data_dir()?.join("tor");
+            app.manage(route::TorState(terminax_tor::Tor::new(dir)));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             session_open,
             session_write,
@@ -222,6 +232,10 @@ pub fn run() {
             vault_cmd::profile_delete,
             ssh_cmd::ssh_open,
             ssh_cmd::known_host_trust,
+            ssh_cmd::forward_add,
+            ssh_cmd::forward_remove,
+            ssh_cmd::forward_set,
+            ssh_cmd::forward_list,
             ssh_cmd::ssh_prompt_answer,
             sftp_cmd::sftp_open,
             ftp_cmd::ftp_open,

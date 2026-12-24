@@ -13,8 +13,9 @@ use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use terminax_core::flow::Flow;
 use terminax_core::keys;
-use terminax_core::profile::{self, Login, Profile};
+use terminax_core::profile::{self, Forward, Login, Profile};
 use terminax_core::session::{Event, Size};
+use terminax_core::ssh::forward::{self, Forwards};
 use terminax_core::ssh::{
     self, Answer, Failure, Hop, KeyMaterial, KnownHost, Options, Prompter, Save, TLS_PREFIX, Target,
 };
@@ -23,6 +24,7 @@ use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::Sessions;
+use crate::route::{self, TorState};
 use crate::vault_cmd::{
     VaultState, edit_vault, password_key, read_key_file, remember_connection, save_secret,
 };
@@ -153,13 +155,15 @@ pub async fn ssh_open(
     vault: State<'_, VaultState>,
     pending: State<'_, PendingKeys>,
     prompts: State<'_, Prompts>,
+    tor: State<'_, TorState>,
     profile_id: String,
     cols: u16,
     rows: u16,
+    tor_once: Option<bool>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Opened, Failure> {
     // Everything comes from one look at the Vault, under its lock (see `Prompts::watch`).
-    let (loaded, (epoch, mut locked)) = {
+    let (loaded, plan, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
         let v = open
             .as_ref()
@@ -168,6 +172,8 @@ pub async fn ssh_open(
         if chain[0].protocol != profile::Protocol::Ssh {
             return Err(other("This Profile does not use SSH"));
         }
+        // The destination's route carries the first hop (ADR 0013).
+        let plan = route::plan(&v.store, chain[0], tor_once.unwrap_or(false));
         let secret = |name: String| {
             v.store
                 .secrets
@@ -200,7 +206,7 @@ pub async fn ssh_open(
                 }
             })
             .collect();
-        (loaded, prompts.watch())
+        (loaded, plan, prompts.watch())
     };
     let mut profiles = Vec::with_capacity(loaded.len());
     let mut hops = Vec::with_capacity(loaded.len());
@@ -239,13 +245,17 @@ pub async fn ssh_open(
         profiles.push(l.profile);
     }
 
+    let prompter = prompts.prompter(on_event.clone(), epoch);
+    let (via, keep) = route::via(&plan, &tor, &prompter, true, &on_event).await?;
     let opts = Options {
+        route: via,
         hops,
         agent_socket: None,
-        prompter: prompts.prompter(on_event.clone(), epoch),
+        prompter,
         size: Size { cols, rows },
         flow: Arc::new(Flow::default()),
     };
+    let forward_ch = on_event.clone();
     let status_ch = on_event.clone();
     let status = move |s: &str| {
         let _ = status_ch.send(InvokeResponseBody::Json(
@@ -312,6 +322,7 @@ pub async fn ssh_open(
             }
         };
     }
+    route::keep(&vault, &plan, keep);
     // The Session is up even if this fails; it only orders the command palette.
     let _ = remember_connection(&vault, &profile_id);
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
@@ -326,6 +337,27 @@ pub async fn ssh_open(
             .last()
             .map(|p| format!("{}@{}:{}", p.user, p.host, p.port))
             .unwrap_or_default();
+        // The Profile's forwards start now that it is logged in (ADR 0017).
+        let forwards = Forwards::new(
+            connected.link.clone(),
+            Arc::new(move |s: &forward::Status| {
+                let _ = forward_ch.send(InvokeResponseBody::Json(
+                    serde_json::json!({ "forward": s }).to_string(),
+                ));
+            }),
+        );
+        for f in profiles
+            .last()
+            .map(|p| p.forwards.clone())
+            .unwrap_or_default()
+        {
+            let _ = forwards.add(f);
+        }
+        sessions
+            .forwards
+            .lock()
+            .unwrap()
+            .insert(id, Arc::new(forwards));
         sessions
             .links
             .lock()
@@ -346,13 +378,13 @@ pub async fn ssh_open(
 /// Whether Profile `id` may be reached over Telnet at `host:port` now. The server the warning
 /// named, and consent given for it: as for plain FTP, enforced here, so a stale or skipped
 /// warning never sends keystrokes in the clear.
-fn telnet_allowed(
-    profiles: &[profile::Profile],
+fn telnet_allowed<'a>(
+    profiles: &'a [profile::Profile],
     id: &str,
     host: &str,
     port: u16,
     accept_plain: bool,
-) -> Result<(), Failure> {
+) -> Result<&'a profile::Profile, Failure> {
     let p = profiles
         .iter()
         .find(|p| p.id == id)
@@ -370,7 +402,7 @@ fn telnet_allowed(
             "Telnet is not encrypted: accept the warning to connect",
         ));
     }
-    Ok(())
+    Ok(p)
 }
 
 /// Open a Telnet Session for Profile `profile_id` (ADR 0011) at the `host` and `port` the
@@ -382,22 +414,29 @@ pub async fn telnet_open(
     sessions: State<'_, Sessions>,
     vault: State<'_, VaultState>,
     prompts: State<'_, Prompts>,
+    tor: State<'_, TorState>,
     profile_id: String,
     host: String,
     port: u16,
     accept_plain: bool,
     cols: u16,
     rows: u16,
+    tor_once: Option<bool>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<u32, Failure> {
-    let (epoch, mut locked) = {
+    let (plan, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
         let v = open
             .as_ref()
             .ok_or_else(|| other("Unlock the Vault to connect"))?;
-        telnet_allowed(&v.store.profiles, &profile_id, &host, port, accept_plain)?;
-        prompts.watch()
+        let p = telnet_allowed(&v.store.profiles, &profile_id, &host, port, accept_plain)?;
+        (
+            route::plan(&v.store, p, tor_once.unwrap_or(false)),
+            prompts.watch(),
+        )
     };
+    let prompter = prompts.prompter(on_event.clone(), epoch);
+    let (via, keep) = route::via(&plan, &tor, &prompter, true, &on_event).await?;
     let events = move |e| {
         let _ = match e {
             Event::Data(d) => on_event.send(InvokeResponseBody::Raw(d)),
@@ -408,7 +447,7 @@ pub async fn telnet_open(
     };
     let size = Size { cols, rows };
     let mut task = ssh::runtime().spawn(async move {
-        telnet::connect(&host, port, size, Arc::new(Flow::default()), events).await
+        telnet::connect(&via, &host, port, size, Arc::new(Flow::default()), events).await
     });
     let session = tokio::select! {
         r = &mut task => r.map_err(|e| other(e.to_string()))??,
@@ -417,6 +456,7 @@ pub async fn telnet_open(
             return Err(Failure::Cancelled);
         }
     };
+    route::keep(&vault, &plan, keep);
     let _ = remember_connection(&vault, &profile_id);
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
     // Under the Vault's lock: a lock that came while connecting still wins (as for SSH).
@@ -426,6 +466,59 @@ pub async fn telnet_open(
     }
     sessions.live.lock().unwrap().insert(id, Box::new(session));
     Ok(id)
+}
+
+fn forwards_of(sessions: &Sessions, session: u32) -> Result<Arc<Forwards>, String> {
+    sessions
+        .forwards
+        .lock()
+        .unwrap()
+        .get(&session)
+        .cloned()
+        .ok_or_else(|| "This Session has ended".into())
+}
+
+/// Add a forward to a live SSH Session, for its lifetime only: it is never saved.
+#[tauri::command]
+pub fn forward_add(
+    sessions: State<'_, Sessions>,
+    session: u32,
+    forward: Forward,
+) -> Result<u32, String> {
+    forwards_of(&sessions, session)?
+        .add(forward)
+        .map_err(reason)
+}
+
+#[tauri::command]
+pub fn forward_remove(sessions: State<'_, Sessions>, session: u32, id: u32) -> Result<(), String> {
+    forwards_of(&sessions, session)?.remove(id);
+    Ok(())
+}
+
+/// Stop (`on` false) or start a forward again.
+#[tauri::command]
+pub fn forward_set(
+    sessions: State<'_, Sessions>,
+    session: u32,
+    id: u32,
+    on: bool,
+) -> Result<(), String> {
+    let f = forwards_of(&sessions, session)?;
+    if on {
+        f.start(id)
+    } else {
+        f.stop(id)
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn forward_list(
+    sessions: State<'_, Sessions>,
+    session: u32,
+) -> Result<Vec<forward::Status>, String> {
+    Ok(forwards_of(&sessions, session)?.list())
 }
 
 /// Trust the key the server presented with `fingerprint`. A host that already has a Known
@@ -474,6 +567,7 @@ mod tests {
         .unwrap();
         let ok = |p: &profile::Profile, host, port, accept| {
             telnet_allowed(std::slice::from_ref(p), "t", host, port, accept)
+                .map(|_| ())
                 .map_err(|e| e.to_string())
         };
         assert!(
