@@ -1,0 +1,318 @@
+//! FTP interop: `terminax-core` against vsftpd (plain, explicit and implicit TLS; LIST only)
+//! and ProFTPD (MLSD, explicit TLS) in containers. Run with `scripts/conformance/ftp-interop.sh`,
+//! which starts them and sets `TERMINAX_INTEROP=1`; without it every test returns at once.
+//! The servers name their container address in PASV replies, so every listing and transfer
+//! here also proves that address is ignored for the control connection's (ADR 0010).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use terminax_core::ftp::{self, FtpSession, Security, Target};
+use terminax_core::sftp::{Entry, FileSession, FsError, Kind, Reason};
+use terminax_core::ssh::{self, Failure, TLS_PREFIX};
+use terminax_core::transfer::{Direction, Queue, Request, State};
+use zeroize::Zeroizing;
+
+const PLAIN: u16 = 2121;
+const EXPLICIT: u16 = 2122;
+const IMPLICIT: u16 = 2990;
+const PROFTPD: u16 = 2123;
+
+fn enabled() -> bool {
+    let on = std::env::var_os("TERMINAX_INTEROP").is_some();
+    if !on {
+        eprintln!("skipped: run scripts/conformance/ftp-interop.sh");
+    }
+    on
+}
+
+fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+    ssh::runtime().block_on(f)
+}
+
+fn target(port: u16, security: Security, user: Option<&str>, known: Option<String>) -> Target {
+    Target {
+        host: "127.0.0.1".into(),
+        port,
+        security,
+        user: user.map(Into::into),
+        password: Zeroizing::new("interop-pw".into()),
+        known,
+    }
+}
+
+/// Logs in as dave, trusting the certificate on first sight.
+fn dave(port: u16, security: Security) -> FtpSession {
+    match block(ftp::connect(target(port, security, Some("dave"), None))) {
+        Ok(s) => s,
+        Err(Failure::UnknownHost { key, .. }) => block(ftp::connect(target(
+            port,
+            security,
+            Some("dave"),
+            Some(key),
+        )))
+        .unwrap(),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn list(s: &FtpSession, dir: &[u8]) -> Result<Vec<Entry>, FsError> {
+    let mut out = Vec::new();
+    block(s.list(dir, &mut |b| out.extend(b)))?;
+    Ok(out)
+}
+
+fn find<'a>(v: &'a [Entry], name: &[u8]) -> &'a Entry {
+    v.iter()
+        .find(|e| e.name == name)
+        .unwrap_or_else(|| panic!("{} not listed", String::from_utf8_lossy(name)))
+}
+
+#[test]
+fn vsftpd_lists_and_edits_over_list() {
+    if !enabled() {
+        return;
+    }
+    let s = dave(PLAIN, Security::None);
+    assert_eq!(block(s.realpath(b".")).unwrap(), b"/home/dave");
+    let v = list(&s, b"/home/dave").unwrap();
+    assert_eq!(find(&v, b"sub").kind, Kind::Dir);
+    assert_eq!(find(&v, b".dotfile").kind, Kind::File);
+    let l = find(&v, b"link");
+    assert_eq!(
+        (l.kind, l.target.as_deref()),
+        (Kind::Link, Some(&b"sub"[..]))
+    );
+    assert_eq!(
+        find(&v, b"caf\xe9.txt").size,
+        1,
+        "a name that is not UTF-8 stays bytes"
+    );
+    edits(&s, b"/home/dave/edits-plain");
+}
+
+fn edits(s: &FtpSession, d: &[u8]) {
+    let _ = block(terminax_core::sftp::remove_tree(s, d));
+    block(s.mkdir(d)).unwrap();
+    assert_eq!(block(s.stat(d, true)).unwrap().kind, Kind::Dir);
+    let a = [d, b"/a.txt"].concat();
+    let b = [d, b"/b.txt"].concat();
+    let f = block(s.open_write(&a, true)).unwrap();
+    block(s.write(&f, 0, b"hello".to_vec())).unwrap();
+    block(s.close(f)).unwrap();
+    assert_eq!(
+        block(s.open_write(&a, true)).err().map(|e| e.reason),
+        Some(Reason::Exists)
+    );
+    assert_eq!(block(s.stat(&a, false)).unwrap().size, 5);
+    block(s.rename(&a, &b, false)).unwrap();
+    assert_eq!(
+        block(s.stat(&a, false)).unwrap_err().reason,
+        Reason::NotFound
+    );
+    let r = block(s.open_read(&b)).unwrap();
+    assert_eq!(block(s.read(&r, 1, 100)).unwrap(), b"ello");
+    block(s.close(r)).unwrap();
+    block(s.chmod(&b, 0o600)).unwrap();
+    block(s.remove_file(&b)).unwrap();
+    block(s.remove_dir(d)).unwrap();
+    // vsftpd refuses with a bare 550, ProFTPD says "Permission denied".
+    assert!(matches!(
+        block(s.mkdir(b"/etc/terminax-nope")).unwrap_err().reason,
+        Reason::PermissionDenied | Reason::Other(_)
+    ));
+}
+
+#[test]
+fn proftpd_lists_and_edits_over_mlsd() {
+    if !enabled() {
+        return;
+    }
+    let s = dave(PROFTPD, Security::Explicit);
+    let v = list(&s, b"/home/dave").unwrap();
+    assert_eq!(find(&v, b"sub").kind, Kind::Dir);
+    assert_eq!(find(&v, b".dotfile").size, 7);
+    assert_eq!(find(&v, b"caf\xe9.txt").size, 1);
+    assert!(v.iter().all(|e| e.name != b"." && e.name != b".."));
+    edits(&s, b"/home/dave/edits-mlsd");
+    // MFMT
+    let p = b"/home/dave/when.txt";
+    let _ = block(s.remove_file(p));
+    let f = block(s.open_write(p, true)).unwrap();
+    block(s.close(f)).unwrap();
+    block(s.set_modified(p, 1_700_000_000)).unwrap();
+    assert_eq!(
+        block(s.stat(p, false)).unwrap().modified,
+        Some(1_700_000_000)
+    );
+    block(s.remove_file(p)).unwrap();
+}
+
+#[test]
+fn anonymous_login() {
+    if !enabled() {
+        return;
+    }
+    let s = block(ftp::connect(target(PLAIN, Security::None, None, None))).unwrap();
+    let v = list(&s, b"/").unwrap();
+    assert_eq!(find(&v, b"readme.txt").size, 16);
+}
+
+#[test]
+fn wrong_password_is_an_auth_failure() {
+    if !enabled() {
+        return;
+    }
+    let mut t = target(PLAIN, Security::None, Some("dave"), None);
+    t.password = Zeroizing::new("nope".into());
+    assert!(matches!(
+        block(ftp::connect(t)),
+        Err(Failure::AuthFailed { .. })
+    ));
+}
+
+#[test]
+fn certificates_are_trusted_like_host_keys() {
+    if !enabled() {
+        return;
+    }
+    for (port, sec) in [
+        (EXPLICIT, Security::Explicit),
+        (IMPLICIT, Security::Implicit),
+    ] {
+        let r = block(ftp::connect(target(port, sec, Some("dave"), None)));
+        let Err(Failure::UnknownHost {
+            key, fingerprint, ..
+        }) = r
+        else {
+            panic!("an unknown certificate must be asked about: {:?}", r.err());
+        };
+        assert!(key.starts_with(TLS_PREFIX));
+        assert_eq!(fingerprint.len(), 32 * 3 - 1);
+        block(ftp::connect(target(
+            port,
+            sec,
+            Some("dave"),
+            Some(key.clone()),
+        )))
+        .unwrap();
+        let other = format!("{TLS_PREFIX}{}", "0".repeat(64));
+        let r = block(ftp::connect(target(port, sec, Some("dave"), Some(other))));
+        assert!(
+            matches!(r, Err(Failure::ChangedHost { .. })),
+            "{:?}",
+            r.err()
+        );
+    }
+}
+
+fn wait(q: &Queue<FtpSession>, id: u64, pause_at: Option<u64>) {
+    let start = Instant::now();
+    let mut paused = pause_at.is_none();
+    loop {
+        let v = q.list().into_iter().find(|v| v.id == id).unwrap();
+        match v.state {
+            State::Done => return,
+            State::Failed { reason } => panic!("failed: {reason}"),
+            State::Running if !paused && v.done >= pause_at.unwrap() => {
+                q.pause(id);
+                paused = true;
+            }
+            State::Paused => q.resume(id),
+            _ => {}
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "too slow: {v:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn tree(root: &Path) {
+    std::fs::create_dir_all(root.join("nested/deeper")).unwrap();
+    let mut big = vec![0u8; 3 << 20];
+    for (i, b) in big.iter_mut().enumerate() {
+        *b = (i * 7919 % 251) as u8;
+    }
+    std::fs::write(root.join("big.bin"), &big).unwrap();
+    std::fs::write(root.join("empty"), b"").unwrap();
+    std::fs::write(root.join("nested/deeper/x.txt"), b"x").unwrap();
+}
+
+fn same(a: &Path, b: &Path) {
+    for rel in ["big.bin", "empty", "nested/deeper/x.txt"] {
+        assert_eq!(
+            std::fs::read(a.join(rel)).unwrap(),
+            std::fs::read(b.join(rel)).unwrap(),
+            "{rel}"
+        );
+    }
+}
+
+fn round_trip(port: u16, sec: Security) {
+    let s = Arc::new(dave(port, sec));
+    let remote = format!("/home/dave/rt-{port}");
+    let _ = block(terminax_core::sftp::remove_tree(&*s, remote.as_bytes()));
+    block(s.mkdir(remote.as_bytes())).unwrap();
+    let base: PathBuf =
+        std::env::temp_dir().join(format!("terminax-ftp-{port}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (src, back) = (base.join("up/t"), base.join("down"));
+    tree(&src);
+    std::fs::create_dir_all(&back).unwrap();
+
+    let q: Queue<FtpSession> = Queue::new(|_| {});
+    q.attach("dave", s.clone(), "dave@ftp");
+    let req = |direction, remote: &[u8], local: PathBuf| Request {
+        group: "dave".into(),
+        session: "dave@ftp".into(),
+        profile: None,
+        direction,
+        remote: remote.to_vec(),
+        local,
+    };
+    // Paused part-way, so each direction also resumes: APPE up, REST down.
+    let up = q.add(req(Direction::Upload, remote.as_bytes(), src.clone()));
+    wait(&q, up, Some(1 << 20));
+    let down = q.add(req(
+        Direction::Download,
+        format!("{remote}/t").as_bytes(),
+        back.clone(),
+    ));
+    wait(&q, down, Some(1 << 20));
+    same(&src, &back.join("t"));
+    let v = list(&s, format!("{remote}/t").as_bytes()).unwrap();
+    assert!(v.iter().all(|e| !e.name.ends_with(b".terminax-part")));
+    assert!(block(terminax_core::sftp::remove_tree(&*s, remote.as_bytes())).is_empty());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn transfers_plain_vsftpd() {
+    if enabled() {
+        round_trip(PLAIN, Security::None);
+    }
+}
+
+#[test]
+fn transfers_explicit_tls_vsftpd() {
+    if enabled() {
+        round_trip(EXPLICIT, Security::Explicit);
+    }
+}
+
+#[test]
+fn transfers_implicit_tls_vsftpd() {
+    if enabled() {
+        round_trip(IMPLICIT, Security::Implicit);
+    }
+}
+
+#[test]
+fn transfers_explicit_tls_proftpd() {
+    if enabled() {
+        round_trip(PROFTPD, Security::Explicit);
+    }
+}

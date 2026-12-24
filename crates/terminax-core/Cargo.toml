@@ -22,7 +22,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "
 russh-sftp = { version = "4", features = ["raw-string"] }
 # Keeps many SFTP reads in flight at once, in order (`buffered`).
 futures = "0.3"
-suppaftp = { version = "13", default-features = false, features = ["tokio", "tokio-rustls-ring"] }
+suppaftp = { version = "13", default-features = false, features = ["deprecated", "tokio", "tokio-rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+ring = "0.17"
 
 [dev-dependencies]
 ring = "0.17"

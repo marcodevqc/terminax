@@ -1,0 +1,23 @@
+# The FTP interop suite's servers, bound to 127.0.0.1 only. Passive ports map to the same
+# numbers outside; the servers name their container address in PASV replies, which the
+# client must ignore in favour of the control connection's (ADR 0010).
+name: terminax-ftp-interop
+services:
+  vsftpd:
+    build:
+      context: ../../..
+      dockerfile: scripts/conformance/ftp/Dockerfile.vsftpd
+    image: terminax-ftp-interop-vsftpd
+    init: true
+    ports:
+      - "127.0.0.1:2121-2122:2121-2122"
+      - "127.0.0.1:2990:2990"
+      - "127.0.0.1:30000-30029:30000-30029"
+  proftpd:
+    build:
+      context: ../../..
+      dockerfile: scripts/conformance/ftp/Dockerfile.proftpd
+    image: terminax-ftp-interop-proftpd
+    ports:
+      - "127.0.0.1:2123:2123"
+      - "127.0.0.1:30100-30109:30100-30109"

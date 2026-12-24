@@ -74,6 +74,16 @@ jobs:
       - name: SSH interop suite (OpenSSH in containers)
         run: scripts/conformance/ssh-interop.sh
 
+  ftp-interop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: FTP interop suite (vsftpd and ProFTPD in containers)
+        run: scripts/conformance/ftp-interop.sh
+
   licenses:
     runs-on: ubuntu-24.04
     steps:

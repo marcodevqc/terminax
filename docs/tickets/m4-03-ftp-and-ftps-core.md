@@ -9,7 +9,7 @@ A `FileSession` for FTP and FTPS in `terminax-core`, per ADR 0010, so the File P
 - Listing: `MLSD` when offered, else `LIST` parsed in Unix and DOS formats; unparseable lines become plain files; names kept as raw bytes (`OPTS UTF8 ON` when offered).
 - Operations: list, stat (`MLST` or `SIZE` and `MDTM`), read and write at an offset (`REST`, `APPE`), rename, remove, mkdir, rmdir, chmod (`SITE CHMOD`, reported as unsupported when refused), set modification time (`MFMT` when offered).
 - One control connection per FTP Session, plus one data connection per running Transfer up to the Transfer limit; a dropped control connection is `ConnectionLost`, so Transfers wait and resume as with SFTP.
-- TLS trust: system trust for the host name, else ask with the SHA-256 fingerprint; trusted certificates are Known Hosts of kind TLS; a changed certificate is a hard block.
+- TLS trust: ask once with the SHA-256 fingerprint (no system trust, see ADR 0010); trusted certificates are Known Hosts of kind TLS; a changed certificate is a hard block.
 
 ## Acceptance
 - Unit tests for the `LIST` parser over real-world samples (vsftpd, ProFTPD, Pure-FTPd, IIS, FileZilla Server) and hostile lines (huge, control characters, `..`, missing fields).

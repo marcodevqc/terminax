@@ -48,3 +48,18 @@ file. It prints MB/s for both and fails below 80%. Needs the OpenSSH `sftp` clie
 on Linux and on Windows (Git Bash with Docker Desktop) before calling a milestone with
 transfers done, and paste its last lines into the PR. `TERMINAX_TRANSFER_MB` and
 `TERMINAX_CUTS` change the size and the number of cuts.
+
+## FTP interop
+
+```sh
+scripts/conformance/ftp-interop.sh
+```
+
+Starts vsftpd (plain on 127.0.0.1:2121, explicit TLS on :2122, implicit TLS on :2990; `LIST`
+only) and ProFTPD (explicit TLS and `MLSD` on :2123) in containers (`scripts/conformance/ftp/`),
+runs `crates/terminax-core/tests/ftp_interop.rs` against them, then removes them. It covers
+listing (dot files, links, names that are not UTF-8), edits, anonymous and wrong-password logins,
+certificate trust (unknown, trusted, changed), and Transfer Queue round trips paused part-way in
+each direction, on each server. The servers name their container address in `PASV` replies, so
+every transfer also proves that address is ignored (ADR 0010). Without the script, `cargo test`
+skips these tests.

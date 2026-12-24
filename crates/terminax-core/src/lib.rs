@@ -3,6 +3,7 @@
 pub mod config;
 pub mod flow;
 pub mod fsutil;
+pub mod ftp;
 pub mod keys;
 pub mod local;
 pub mod profile;
