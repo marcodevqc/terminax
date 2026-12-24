@@ -600,6 +600,53 @@ impl FtpSession {
         }
     }
 
+    /// What `path` is, following links: MLST, or SIZE for files and CWD for folders.
+    async fn stat_followed(&self, path: &[u8], name: Vec<u8>) -> FsResult<Entry> {
+        let p = text(path);
+        if self.feats.mlst {
+            let line = self.run(path, async |f| f.mlst(Some(&p)).await).await?;
+            let mut e = list::mlsd(bytes(line.trim_start()).as_slice()).ok_or_else(|| {
+                FsError::new(
+                    path,
+                    Reason::Other("the server's answer was not understood".into()),
+                )
+            })?;
+            e.name = name;
+            return Ok(e);
+        }
+        // Following links: SIZE answers for files, CWD for folders.
+        self.run(path, async |f| match f.size(&p).await {
+            Ok(size) => {
+                let modified = f
+                    .custom_command(format!("MDTM {p}"), &[Status::File])
+                    .await
+                    .ok()
+                    .and_then(|r| list::stamp(clean(&r.body).as_bytes()));
+                Ok(Entry {
+                    name: name.clone(),
+                    kind: Kind::File,
+                    size: size as u64,
+                    modified,
+                    mode: None,
+                    target: None,
+                })
+            }
+            Err(FtpError::UnexpectedResponse(_)) => {
+                f.cwd(&p).await?;
+                Ok(Entry {
+                    name: name.clone(),
+                    kind: Kind::Dir,
+                    size: 0,
+                    modified: None,
+                    mode: None,
+                    target: None,
+                })
+            }
+            Err(e) => Err(e),
+        })
+        .await
+    }
+
     async fn exists(&self, path: &[u8]) -> FsResult<bool> {
         match self.stat(path, false).await {
             Ok(_) => Ok(true),
@@ -703,7 +750,7 @@ impl FileSession for FtpSession {
         Ok(())
     }
 
-    async fn stat(&self, path: &[u8], _follow: bool) -> FsResult<Entry> {
+    async fn stat(&self, path: &[u8], follow: bool) -> FsResult<Entry> {
         let name = basename(path).to_vec();
         if normalize(path) == b"/" {
             return Ok(Entry {
@@ -715,49 +762,40 @@ impl FileSession for FtpSession {
                 target: None,
             });
         }
-        let p = text(path);
-        if self.feats.mlst {
-            let line = self.run(path, async |f| f.mlst(Some(&p)).await).await?;
-            let mut e = list::mlsd(bytes(line.trim_start()).as_slice()).ok_or_else(|| {
-                FsError::new(
-                    path,
-                    Reason::Other("the server's answer was not understood".into()),
-                )
-            })?;
-            e.name = name;
-            return Ok(e);
+        if !follow {
+            // MLST, SIZE and CWD all follow links; only the parent's listing shows a link as one,
+            // so a link to a folder is never taken for the folder (remove_tree relies on this).
+            // shortcut: one listing per call, so a folder upload lists its target once per file;
+            // cache listings if that gets slow.
+            let full = normalize(path);
+            let cut = full.iter().rposition(|&c| c == b'/').unwrap_or(0);
+            let parent = if cut == 0 {
+                b"/".to_vec()
+            } else {
+                full[..cut].to_vec()
+            };
+            let mut found = None;
+            self.list(&parent, &mut |b| {
+                if found.is_none() {
+                    found = b.into_iter().find(|e| e.name == name);
+                }
+            })
+            .await?;
+            if let Some(e) = found {
+                return Ok(e);
+            }
+            // Not listed (a server hiding dot files): a file if it has a size; anything else
+            // is reported as Other, which is neither followed nor recursed into.
+            return match self.stat_followed(path, name).await {
+                Ok(e) if e.kind == Kind::File => Ok(e),
+                Ok(e) => Ok(Entry {
+                    kind: Kind::Other,
+                    ..e
+                }),
+                Err(e) => Err(e),
+            };
         }
-        // shortcut: without MLST a link reports what it points to (SIZE and CWD follow links).
-        self.run(path, async |f| match f.size(&p).await {
-            Ok(size) => {
-                let modified = f
-                    .custom_command(format!("MDTM {p}"), &[Status::File])
-                    .await
-                    .ok()
-                    .and_then(|r| list::stamp(clean(&r.body).as_bytes()));
-                Ok(Entry {
-                    name: name.clone(),
-                    kind: Kind::File,
-                    size: size as u64,
-                    modified,
-                    mode: None,
-                    target: None,
-                })
-            }
-            Err(FtpError::UnexpectedResponse(_)) => {
-                f.cwd(&p).await?;
-                Ok(Entry {
-                    name: name.clone(),
-                    kind: Kind::Dir,
-                    size: 0,
-                    modified: None,
-                    mode: None,
-                    target: None,
-                })
-            }
-            Err(e) => Err(e),
-        })
-        .await
+        self.stat_followed(path, name).await
     }
 
     async fn realpath(&self, path: &[u8]) -> FsResult<Vec<u8>> {

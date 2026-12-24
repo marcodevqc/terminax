@@ -90,6 +90,36 @@ fn vsftpd_lists_and_edits_over_list() {
         "a name that is not UTF-8 stays bytes"
     );
     edits(&s, b"/home/dave/edits-plain");
+    removing_a_link_keeps_its_target(&s);
+}
+
+/// `remove_tree` on a link to a folder removes the link, never what is inside the folder.
+fn removing_a_link_keeps_its_target(s: &FtpSession) {
+    let (d, keep) = (&b"/home/dave/keep"[..], &b"/home/dave/keep/precious"[..]);
+    let _ = block(terminax_core::sftp::remove_tree(s, d));
+    block(s.mkdir(d)).unwrap();
+    let f = block(s.open_write(keep, true)).unwrap();
+    block(s.close(f)).unwrap();
+    // The image has /home/dave/link -> sub; point a fresh look at it.
+    assert_eq!(
+        block(s.stat(b"/home/dave/link", false)).unwrap().kind,
+        Kind::Link
+    );
+    assert_eq!(
+        block(s.stat(b"/home/dave/link", true)).unwrap().kind,
+        Kind::Dir
+    );
+    let f = block(s.open_write(b"/home/dave/sub/inside", true)).unwrap();
+    block(s.close(f)).unwrap();
+    let left = block(terminax_core::sftp::remove_tree(s, b"/home/dave/link"));
+    // vsftpd will not DELE a link to a folder; either way the folder's contents survive.
+    let _ = left;
+    assert_eq!(
+        block(s.stat(b"/home/dave/sub/inside", false)).unwrap().kind,
+        Kind::File
+    );
+    block(s.remove_file(b"/home/dave/sub/inside")).unwrap();
+    assert!(block(terminax_core::sftp::remove_tree(s, d)).is_empty());
 }
 
 fn edits(s: &FtpSession, d: &[u8]) {
