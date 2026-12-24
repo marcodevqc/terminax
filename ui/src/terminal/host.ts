@@ -153,6 +153,11 @@ export class TermHost {
 
   private wire() {
     const term = this.term;
+    // shortcut: xterm's onUserInput is internal (6.0); if it moves, Broadcast Input sends nothing
+    // further rather than risk replies, and this needs the new name.
+    const core = (term as unknown as { _core?: { coreService?: { onUserInput?: (f: () => void) => IDisposable } } })._core;
+    const userInput = core?.coreService?.onUserInput?.(() => (this.byUser = true));
+    if (userInput) this.disposables.push(userInput);
     this.disposables.push(
       term.onData((s) => {
         this.keyAt = performance.now();
@@ -506,10 +511,18 @@ export class TermHost {
     return 1 + this.events.fanout().length;
   }
 
-  /** What the user typed or pasted: to this Session, and to each Pane it is broadcast to. */
+  /** xterm says the data it emits next was typed or pasted. Only that is broadcast: its own
+   * replies (cursor and mouse reports, focus events) answer this Pane's output and must never
+   * reach another Session. */
+  private byUser = false;
+
+  /** What xterm emits: to this Session, and when the user typed or pasted it, to each Pane it
+   * is broadcast to. */
   private input(bytes: Uint8Array) {
+    const byUser = this.byUser;
+    this.byUser = false;
     this.send(bytes);
-    for (const h of this.events.fanout()) h.send(bytes);
+    if (byUser) for (const h of this.events.fanout()) h.send(bytes);
   }
 
   send(bytes: Uint8Array) {

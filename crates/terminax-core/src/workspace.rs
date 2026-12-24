@@ -111,6 +111,7 @@ fn walk<'a>(n: &'a Node, depth: usize, out: &mut Vec<&'a str>) -> Result<()> {
                 && p.id.len() <= 64
                 && p.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
             if !id_ok
+                || p.cwd.as_deref().is_some_and(crate::local::is_network_path)
                 || ![&p.profile, &p.cwd, &p.files]
                     .iter()
                     .all(|s| s.as_deref().is_none_or(text_ok))
@@ -195,6 +196,14 @@ mod tests {
             |w| w.tabs[1].active_pane = "zz".into(),
             |w| w.tabs[0].layout = pane("b", None),
             |w| w.tabs[0].layout = pane("../x", None),
+            |w| {
+                w.tabs[0].layout = Node::Pane(Pane {
+                    id: "a".into(),
+                    profile: None,
+                    cwd: Some("//evil/share".into()),
+                    files: None,
+                })
+            },
             |w| {
                 w.tabs[0].layout = Node::Split {
                     dir: Dir::Row,

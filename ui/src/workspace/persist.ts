@@ -22,7 +22,8 @@ function facts(id: string): PaneFacts {
   return {
     profile: o?.adhoc ? null : (s.paneProfiles[id]?.id ?? null),
     burner: !!o?.burner,
-    cwd: s.panes[id]?.cwd ?? null,
+    // Shell output sets it (OSC 7): never keep a network path (the backend refuses one too).
+    cwd: s.panes[id]?.cwd && !/^[\\/]{2}/.test(s.panes[id]!.cwd!) ? s.panes[id]!.cwd! : null,
     files: f.open[id] || isFtp(s.paneProfiles[id]?.protocol ?? "ssh") ? (f.folder[id] ?? "") : null,
   };
 }
