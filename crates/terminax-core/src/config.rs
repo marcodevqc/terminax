@@ -16,6 +16,15 @@ pub struct Config {
     pub shell: ShellSpec,
     pub vault: VaultSettings,
     pub files: Files,
+    pub keys: Keys,
+}
+
+/// Rebound shortcuts (M6-09): a shortcut's id and its keys, or "" to clear it. Shortcuts not
+/// named keep their default. Bindings that type text live on Snippets, in the Vault.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Keys {
+    pub bindings: std::collections::BTreeMap<String, String>,
 }
 
 /// The File Panel and the Transfer Queue.
@@ -185,6 +194,15 @@ impl Config {
         if t.font_family.trim().is_empty() {
             return bad("terminal.font_family must not be empty");
         }
+        if self.keys.bindings.len() > 200
+            || self
+                .keys
+                .bindings
+                .iter()
+                .any(|(id, k)| id.is_empty() || id.len() > 64 || k.len() > 64)
+        {
+            return bad("keys.bindings: at most 200, each id and keys at most 64 characters");
+        }
         if !(200..=1600).contains(&self.files.panel_width) {
             return bad("files.panel_width must be between 200 and 1600");
         }
@@ -264,6 +282,17 @@ pub fn save(path: &Path, config: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebound_keys_load_and_are_bounded() {
+        let c = Config::from_toml("[keys.bindings]\nnew-tab = \"Ctrl+Shift+G\"\nfind = \"\"\n")
+            .unwrap();
+        assert_eq!(c.keys.bindings["new-tab"], "Ctrl+Shift+G");
+        assert_eq!(c.keys.bindings["find"], "", "cleared");
+        assert_eq!(Config::from_toml(&toml::to_string(&c).unwrap()).unwrap(), c);
+        let long = format!("[keys.bindings]\nx = \"{}\"\n", "A".repeat(65));
+        assert!(Config::from_toml(&long).is_err());
+    }
 
     fn tmp(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("terminax-cfg-{}-{name}", std::process::id()));

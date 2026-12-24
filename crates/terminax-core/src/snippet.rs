@@ -29,6 +29,9 @@ pub struct Snippet {
     /// Shown on the button bar (M6-02).
     #[serde(default)]
     pub pinned: bool,
+    /// Keys that run it from anywhere (M6-09), e.g. `Ctrl+Alt+D`.
+    #[serde(default)]
+    pub keys: Option<String>,
 }
 
 fn bad(m: &str) -> Error {
@@ -55,6 +58,12 @@ pub fn validate(all: &[Snippet]) -> Result<()> {
         if s.body.is_empty() || s.body.len() > MAX_BODY {
             return Err(bad("a Snippet's text must be 1 byte to 64 KiB"));
         }
+        if s.keys
+            .as_ref()
+            .is_some_and(|k| k.is_empty() || k.len() > 64)
+        {
+            return Err(bad("a Snippet's keys are empty or too long"));
+        }
         if s.tags.len() > MAX_TAGS || s.tags.iter().any(|t| t.is_empty() || t.len() > 64) {
             return Err(bad("too many tags, or a tag is empty or too long"));
         }
@@ -80,6 +89,7 @@ mod tests {
             profiles: vec![],
             run: true,
             pinned: false,
+            keys: None,
         }
     }
 

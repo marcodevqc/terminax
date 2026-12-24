@@ -20,6 +20,7 @@ import { SshOverlay } from "./ssh-overlay";
 import { StatsStrip } from "./stats-strip";
 import { statsOn } from "./stats";
 import { stopLog, useLogs } from "./logs";
+import { useHints } from "@/workspace/shortcuts";
 
 let audio: AudioContext | null = null;
 function beep() {
@@ -83,6 +84,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
   const pending = useStore((s) => s.pasteRequests[paneId]);
   const exited = useStore((s) => s.panes[paneId]?.exited ?? false);
   const logging = useLogs((s) => !!s.on[paneId]);
+  const hints = useHints();
   const recording = useSnippets((s) => s.recording?.paneId === paneId);
   const ssh = useStore((s) => s.panes[paneId]?.ssh ?? null);
   const profile = useStore((s) => s.paneProfiles[paneId]);
@@ -177,29 +179,29 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
           </ContextMenuItem>
         )}
         <ContextMenuItem onSelect={() => host()?.copyLastOutput()}>
-          Copy last command output <ContextMenuShortcut>Ctrl+Shift+O</ContextMenuShortcut>
+          Copy last command output <ContextMenuShortcut>{hints["copy-output"]}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => setFindOpen(true)}>
-          Find <ContextMenuShortcut>Ctrl+Shift+F</ContextMenuShortcut>
+          Find <ContextMenuShortcut>{hints["find"]}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => host()?.term.clear()}>Clear scrollback</ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => splitPane("row", paneId)}>
-          Split right <ContextMenuShortcut>Ctrl+Shift+D</ContextMenuShortcut>
+          Split right <ContextMenuShortcut>{hints["split-right"]}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => splitPane("column", paneId)}>
-          Split down <ContextMenuShortcut>Ctrl+Shift+E</ContextMenuShortcut>
+          Split down <ContextMenuShortcut>{hints["split-down"]}</ContextMenuShortcut>
         </ContextMenuItem>
         {multiPane && (
           <ContextMenuItem onSelect={() => { focusPane(paneId); useStore.getState().toggleZoom(); }}>
-            {zoomed ? "Restore pane" : "Maximize pane"} <ContextMenuShortcut>Ctrl+Shift+Z</ContextMenuShortcut>
+            {zoomed ? "Restore pane" : "Maximize pane"} <ContextMenuShortcut>{hints["zoom"]}</ContextMenuShortcut>
           </ContextMenuItem>
         )}
         <ContextMenuItem onSelect={() => useStore.getState().toggleBroadcast(paneId)}>{broadcasting ? "Stop Broadcast Input here" : "Broadcast Input to this Pane"}</ContextMenuItem>
         {multiPane && (
           <ContextMenuItem onSelect={() => useStore.getState().toggleBroadcast(undefined, true)}>
-            Broadcast to all Panes in this Tab <ContextMenuShortcut>Ctrl+Shift+A</ContextMenuShortcut>
+            Broadcast to all Panes in this Tab <ContextMenuShortcut>{hints["broadcast-all"]}</ContextMenuShortcut>
           </ContextMenuItem>
         )}
         <ContextMenuItem disabled={!recording && exited} onSelect={() => (recording ? useSnippets.getState().stopRecording() : useSnippets.getState().record(paneId))}>
@@ -210,7 +212,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => closePane(paneId)}>
-          Close pane <ContextMenuShortcut>Ctrl+Shift+W</ContextMenuShortcut>
+          Close pane <ContextMenuShortcut>{hints["close-pane"]}</ContextMenuShortcut>
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>

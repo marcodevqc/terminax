@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { useStore } from "@/store";
-import { activePane, SHORTCUTS } from "./shortcuts";
+import { activePane, keysOf, SHORTCUTS } from "./shortcuts";
+import { display } from "./keymap";
 import { rank, type Entry } from "./palette";
 import { isFtp, protocolTag } from "@/profiles/model";
 import { ADD_FORWARD } from "./forwards-popover";
@@ -55,12 +56,13 @@ function useEntries(): Entry[] {
     const tab = s.tabs.find((t) => t.id === s.activeTab);
     return tab?.kind === "terminal" ? (s.paneProfiles[tab.activePane]?.id ?? null) : undefined;
   });
+  const bindings = useStore((s) => s.config.keys.bindings);
   return useMemo(() => {
     const st = () => useStore.getState();
     const actions: Entry[] = [
       { id: "action:new-local", kind: "action", label: "New local shell", run: () => st().openProfile(null, false) },
       // The shortcut table, as Settings shows it; the palette's own entry would only close it.
-      ...SHORTCUTS.filter((s) => s.label !== "Command palette").map((s): Entry => ({ id: `action:${s.keys}`, kind: "action", label: s.label, keys: s.keys, run: s.run })),
+      ...SHORTCUTS.filter((s) => s.id !== "palette").map((s): Entry => ({ id: `action:${s.id}`, kind: "action", label: s.label, keys: display(keysOf(s, bindings)) || undefined, run: s.run })),
       { id: "action:vault", kind: "action", label: "Open the Vault", run: () => st().openVault() },
       { id: "action:import", kind: "action", label: "Import Profiles from PuTTY, ssh config or MobaXterm…", run: () => st().setImporting(true) },
       { id: "action:broadcast-pane", kind: "action", label: "Broadcast Input to this Pane, or stop", run: () => st().toggleBroadcast() },
@@ -75,7 +77,7 @@ function useEntries(): Entry[] {
     ];
     const snippetEntries =
       snippets && paneProfile !== undefined
-        ? offered(snippets, paneProfile).map((s): Entry => ({ id: `snippet:${s.id}`, kind: "snippet", label: s.name, detail: s.body.split("\n")[0], run: () => useSnippets.getState().run(s) }))
+        ? offered(snippets, paneProfile).map((s): Entry => ({ id: `snippet:${s.id}`, kind: "snippet", label: s.name, detail: s.body.split("\n")[0], keys: s.keys ? display(s.keys) : undefined, run: () => useSnippets.getState().run(s) }))
         : [];
     const profileEntries = (profiles ?? []).map(
       (p): Entry => ({
@@ -102,7 +104,7 @@ function useEntries(): Entry[] {
       }),
     );
     return [...profileEntries, ...snippetEntries, ...actions, ...variants, ...themeEntries];
-  }, [profiles, themes, current, snippets, paneProfile]);
+  }, [profiles, themes, current, snippets, paneProfile, bindings]);
 }
 
 function Palette() {

@@ -10,7 +10,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { activeTheme, useStore } from "@/store";
 import { fontStack, FONT_STACKS } from "@/terminal/host";
 import type { Config } from "@/theme/types";
-import { SHORTCUTS } from "@/workspace/shortcuts";
+import { Keyboard } from "./key-bindings";
 import { ThemeGallery } from "./theme-gallery";
 
 const set = (fn: (c: Config) => void) => useStore.getState().updateConfig(fn);
@@ -374,35 +374,6 @@ function VaultSettings() {
         <Switch id={`${id}-ws`} checked={restoreOn} onCheckedChange={setRestore} />
       </Row>
       {vault?.unlocked && <ChangePassword />}
-    </Section>
-  );
-}
-
-function Keyboard() {
-  return (
-    <Section id="s-keys" title="Keyboard" intro="Ctrl+C, Ctrl+D and other plain control keys always go to the shell.">
-      <table className="w-full border-collapse">
-        <thead>
-          <tr className="text-left text-muted-foreground">
-            <th scope="col" className="border-b border-border py-[var(--space-xs)] font-normal">
-              Action
-            </th>
-            <th scope="col" className="border-b border-border py-[var(--space-xs)] text-right font-normal">
-              Keys
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {SHORTCUTS.map((s) => (
-            <tr key={s.keys}>
-              <td className="border-b border-border py-[var(--space-xs)] text-foreground">{s.label}</td>
-              <td className="border-b border-border py-[var(--space-xs)] text-right">
-                <kbd className="font-mono text-xs text-[var(--color-ink-2)]">{s.keys}</kbd>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </Section>
   );
 }

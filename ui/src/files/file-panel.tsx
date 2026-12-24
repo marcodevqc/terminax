@@ -1,5 +1,6 @@
 // The File Panel: the remote side of an SSH Pane, over SFTP on the same connection.
 
+import { useHints } from "@/workspace/shortcuts";
 import { EditStrip } from "./edit-strip";
 import { editFile } from "./edits";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -168,6 +169,7 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
   const [follow, setFollow] = useState(true);
   const [typing, setTyping] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const hints = useHints();
   const [creating, setCreating] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [offer, setOffer] = useState(false);
@@ -544,7 +546,7 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
                   <ContextMenuItem onSelect={() => void editFile(paneId, sftp.id, pathOf(current)).catch((err) => setOpError(String(err)))}>Edit in your editor</ContextMenuItem>
                 )}
                 <ContextMenuItem onSelect={() => download(current)}>
-                  Download… <ContextMenuShortcut>Ctrl+Shift+S</ContextMenuShortcut>
+                  Download… <ContextMenuShortcut>{hints["download"]}</ContextMenuShortcut>
                 </ContextMenuItem>
                 <ContextMenuItem onSelect={() => setRenaming(current.name)}>
                   Rename <ContextMenuShortcut>F2</ContextMenuShortcut>
@@ -562,7 +564,7 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
               </>
             )}
             <ContextMenuItem onSelect={() => setCreating(true)}>
-              New folder <ContextMenuShortcut>Ctrl+Shift+N</ContextMenuShortcut>
+              New folder <ContextMenuShortcut>{hints["new-folder"]}</ContextMenuShortcut>
             </ContextMenuItem>
             <ContextMenuItem onSelect={() => void upload(false)}>Upload files…</ContextMenuItem>
             <ContextMenuItem onSelect={() => void upload(true)}>Upload a folder…</ContextMenuItem>

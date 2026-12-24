@@ -14,6 +14,8 @@ export type Snippet = {
   run: boolean;
   /** Shown on the button bar. */
   pinned: boolean;
+  /** Keys that run it from anywhere (M6-09). */
+  keys?: string | null;
 };
 
 export const MAX_SNIPPETS = 1000;
