@@ -45,11 +45,33 @@ impl BurnerKeys {
             .cloned()
     }
 
+    pub(crate) fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+
     pub(crate) fn forget(&self, host: &str, port: u16) {
         self.0
             .lock()
             .unwrap()
             .retain(|k| !(k.host == host && k.port == port));
+    }
+}
+
+/// Forgets a Burner Session's trusted keys on every way out of its open, unless `keep` is set:
+/// after an unknown host key, which the user may trust next, the others stay for that retry.
+pub(crate) struct Forget<'a> {
+    pub(crate) keys: &'a BurnerKeys,
+    pub(crate) hosts: Vec<(String, u16)>,
+    pub(crate) keep: bool,
+}
+
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            for (h, p) in &self.hosts {
+                self.keys.forget(h, *p);
+            }
+        }
     }
 }
 
@@ -201,13 +223,14 @@ pub async fn ssh_open(
     // Everything comes from one look at the Vault, under its lock (see `Prompts::watch`).
     let (loaded, plan, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
-        // A quick connect needs nothing from a locked Vault.
+        // A quick connect too: its host key is checked against the saved Known Hosts.
+        let store = &open
+            .as_ref()
+            .ok_or_else(|| other("Unlock the Vault to connect"))?
+            .store;
+        // A quick connect reads no secret: its password and proxy password are asked for.
         let empty = Store::default();
-        let store = match (open.as_ref(), &adhoc) {
-            (Some(v), _) => &v.store,
-            (None, Some(_)) => &empty,
-            (None, None) => return Err(other("Unlock the Vault to connect")),
-        };
+        let secrets = if adhoc.is_some() { &empty } else { store };
         let all = adhoc.clone().map(|p| vec![p]);
         let all = all.as_deref().unwrap_or(&store.profiles);
         let chain = profile::chain(all, &profile_id).map_err(|e| other(reason(e)))?;
@@ -220,8 +243,13 @@ pub async fn ssh_open(
             profile::Route::Direct => *chain.last().expect("a chain has its destination"),
             _ => chain[0],
         };
-        let plan = route::plan(store, first, opts.tor_once);
-        let secret = |name: String| store.secrets.get(&name).map(|s| Zeroizing::new(s.clone()));
+        let plan = route::plan(secrets, first, opts.tor_once);
+        let secret = |name: String| {
+            secrets
+                .secrets
+                .get(&name)
+                .map(|s| Zeroizing::new(s.clone()))
+        };
         let loaded: Vec<Loaded> = chain
             .into_iter()
             .rev() // outermost Jump Host first
@@ -253,6 +281,18 @@ pub async fn ssh_open(
             })
             .collect();
         (loaded, plan, prompts.watch())
+    };
+    let mut forget = Forget {
+        keys: &burner_keys,
+        hosts: if burner {
+            loaded
+                .iter()
+                .map(|l| (l.profile.host.clone(), l.profile.port))
+                .collect()
+        } else {
+            vec![]
+        },
+        keep: false,
     };
     let mut profiles = Vec::with_capacity(loaded.len());
     let mut hops = Vec::with_capacity(loaded.len());
@@ -343,6 +383,7 @@ pub async fn ssh_open(
                     .lock()
                     .unwrap()
                     .insert(pending_key(host, *port, fingerprint), key.clone());
+                forget.keep = true;
             }
             return Err(f);
         }
@@ -370,12 +411,8 @@ pub async fn ssh_open(
             }
         };
     }
-    if burner {
-        // Trusted for this connection only: forgotten now that it is made.
-        for p in &profiles {
-            burner_keys.forget(&p.host, p.port);
-        }
-    } else {
+    // A Burner's trusted keys go when `forget` drops: they were for this connection only.
+    if !burner {
         route::keep(&vault, &plan, keep);
         // The Session is up even if this fails; it only orders the command palette.
         let _ = remember_connection(&vault, &profile_id);
@@ -488,17 +525,18 @@ pub async fn telnet_open(
     let profile_id = adhoc.as_ref().map_or(profile_id, |p| p.id.clone());
     let (plan, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
-        // A quick connect needs nothing from a locked Vault.
+        // A quick connect too: its host key is checked against the saved Known Hosts.
+        let store = &open
+            .as_ref()
+            .ok_or_else(|| other("Unlock the Vault to connect"))?
+            .store;
+        // A quick connect reads no secret: its password and proxy password are asked for.
         let empty = Store::default();
-        let store = match (open.as_ref(), &adhoc) {
-            (Some(v), _) => &v.store,
-            (None, Some(_)) => &empty,
-            (None, None) => return Err(other("Unlock the Vault to connect")),
-        };
+        let secrets = if adhoc.is_some() { &empty } else { store };
         let all = adhoc.clone().map(|p| vec![p]);
         let all = all.as_deref().unwrap_or(&store.profiles);
         let p = telnet_allowed(all, &profile_id, &host, port, accept_plain)?;
-        (route::plan(store, p, opts.tor_once), prompts.watch())
+        (route::plan(secrets, p, opts.tor_once), prompts.watch())
     };
     let prompter = prompts.prompter(on_event.clone(), epoch, !burner);
     let (via, keep) = route::via(&plan, &tor, &prompter, !burner, &on_event).await?;
@@ -630,13 +668,16 @@ fn trust(
         .remove(&pending_key(&host, port, fingerprint))
         .ok_or("The host presented a different key; connect again")?;
     if burner {
-        // In memory only (ADR 0015). A host already trusted in the Vault never gets here: its
-        // changed key is refused before any prompt.
-        burner_keys
-            .0
-            .lock()
-            .unwrap()
-            .push(KnownHost { host, port, key });
+        // In memory only (ADR 0015), but never over a key the Vault already trusts.
+        let open = vault.open.lock().unwrap();
+        let v = open.as_ref().ok_or("Unlock the Vault first")?;
+        if already_trusted(&v.store.known_hosts, &host, port, &key) {
+            return Err("This host already has a different trusted key".into());
+        }
+        let k = KnownHost { host, port, key };
+        let mut keys = burner_keys.0.lock().unwrap();
+        keys.retain(|x| !(x.host == k.host && x.port == k.port && x.is_tls() == k.is_tls()));
+        keys.push(k);
         return Ok(());
     }
     edit_vault(vault, |e| {
@@ -737,6 +778,18 @@ mod tests {
             "forgotten once connected"
         );
 
+        // Trusting the same key twice keeps one entry.
+        for _ in 0..2 {
+            pending
+                .0
+                .lock()
+                .unwrap()
+                .insert(pending_key("h", 22, "fp"), "ssh-ed25519 AAAA".into());
+            trust(&vault, &pending, &keys, "h".into(), 22, "fp", true).unwrap();
+        }
+        assert_eq!(keys.0.lock().unwrap().len(), 1);
+        keys.clear();
+
         // The same trust, not as a Burner, is saved.
         pending
             .0
@@ -745,6 +798,15 @@ mod tests {
             .insert(pending_key("h", 22, "fp"), "ssh-ed25519 AAAA".into());
         trust(&vault, &pending, &keys, "h".into(), 22, "fp", false).unwrap();
         assert_ne!(std::fs::read(&file).unwrap(), before);
+
+        // A Burner never trusts over a key the Vault already has for that host.
+        pending
+            .0
+            .lock()
+            .unwrap()
+            .insert(pending_key("h", 22, "fp2"), "ssh-ed25519 BBBB".into());
+        assert!(trust(&vault, &pending, &keys, "h".into(), 22, "fp2", true).is_err());
+        assert!(keys.find("h", 22, false).is_none());
     }
 
     #[test]
@@ -786,12 +848,20 @@ mod tests {
             burner,
             adhoc: Some(p.clone()),
         };
+        let quick = opts(true, &p)
+            .adhoc(profile::Protocol::Ssh)
+            .unwrap()
+            .unwrap();
         assert!(
-            opts(true, &p)
-                .adhoc(profile::Protocol::Ssh)
-                .unwrap()
-                .is_some()
+            quick.id.starts_with("quick-connect:"),
+            "never a saved Profile's id: {}",
+            quick.id
         );
+        let again = opts(true, &p)
+            .adhoc(profile::Protocol::Ssh)
+            .unwrap()
+            .unwrap();
+        assert_ne!(quick.id, again.id);
         assert!(
             opts(false, &p).adhoc(profile::Protocol::Ssh).is_err(),
             "never saved, so Burner only"

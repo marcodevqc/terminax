@@ -42,7 +42,13 @@ impl OpenOpts {
             return Err(no("A quick connect goes straight to its host"));
         }
         p.validate().map_err(|e| no(&crate::ssh_cmd::reason(e)))?;
-        Ok(Some(p.clone()))
+        // Its own id, never one a saved Profile has: nothing in the Vault is filed under it.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Some(Profile {
+            id: format!("quick-connect:{n}"),
+            ..p.clone()
+        }))
     }
 }
 

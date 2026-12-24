@@ -175,8 +175,10 @@ pub fn vault_lock(
     state: State<'_, VaultState>,
     prompts: State<'_, crate::ssh_cmd::Prompts>,
     sftps: State<'_, crate::sftp_cmd::Sftps>,
+    burner_keys: State<'_, crate::ssh_cmd::BurnerKeys>,
 ) {
     let mut open = state.open.lock().unwrap();
+    burner_keys.clear();
     // Under the same lock that logins read secrets under: none finishes on a pre-lock read.
     prompts.cancel_all();
     // FTP Sessions keep their password to open more connections; it goes with the Vault.

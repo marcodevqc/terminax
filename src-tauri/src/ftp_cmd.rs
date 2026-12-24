@@ -91,6 +91,15 @@ pub async fn ftp_open(
         let plan = route::plan(&v.store, &p, opts.tor_once);
         (p, saved, known, plan, prompts.watch())
     };
+    let mut forget = crate::ssh_cmd::Forget {
+        keys: &burner_keys,
+        hosts: if burner {
+            vec![(p.host.clone(), p.port)]
+        } else {
+            vec![]
+        },
+        keep: false,
+    };
     let security = match p.protocol {
         Protocol::FtpsExplicit => Security::Explicit,
         Protocol::FtpsImplicit => Security::Implicit,
@@ -172,6 +181,7 @@ pub async fn ftp_open(
                         .lock()
                         .unwrap()
                         .insert(pending_key(host, *port, fingerprint), key.clone());
+                    forget.keep = true;
                 }
                 return Err(f);
             }
@@ -192,9 +202,8 @@ pub async fn ftp_open(
             })
         });
     }
-    if burner {
-        burner_keys.forget(&p.host, p.port);
-    } else {
+    // A Burner's trusted key goes when `forget` drops.
+    if !burner {
         route::keep(&vault, &plan, keep);
     }
     let home = ssh::runtime()
