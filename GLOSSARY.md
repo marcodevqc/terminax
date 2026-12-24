@@ -12,6 +12,10 @@ _Avoid_: Bookmark, connection, saved session, host
 One live connection started from a **Profile**, or from the local shell. One **Profile** can have many **Sessions** open at once.
 _Avoid_: Connection, instance
 
+**File Session**:
+A **Session** that moves files rather than showing a terminal: SFTP on an SSH **Session**'s connection, or FTP/FTPS on its own. The **File Panel** and the **Transfer Queue** work with either.
+_Avoid_: Remote, file connection
+
 **Burner Session**:
 A **Session** that leaves no trace on disk: no history, no saved host keys, no logs.
 _Avoid_: Incognito, private mode, anonymous session

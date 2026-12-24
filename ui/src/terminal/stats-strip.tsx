@@ -8,6 +8,8 @@ import { fullest, HIGH, percent, push, rate, statsPause, statsResume, statsStart
 
 type State =
   | { kind: "waiting" }
+  /** Stalled before the first figures. */
+  | { kind: "silent" }
   | { kind: "live"; stats: Stats; at: Date; stalled: boolean }
   | { kind: "notLinux" }
   | { kind: "ended" };
@@ -33,7 +35,7 @@ function useServerStats(session: number | null, on: boolean, shown: boolean) {
         const { kind: _, ...stats } = e;
         setState({ kind: "live", stats, at: new Date(), stalled: false });
         setHistory((h) => ({ cpu: push(h.cpu, stats.cpu), rx: push(h.rx, stats.netRx), tx: push(h.tx, stats.netTx) }));
-      } else if (e.kind === "stalled") setState((s) => (s.kind === "live" ? { ...s, stalled: true } : s));
+      } else if (e.kind === "stalled") setState((s) => (s.kind === "live" ? { ...s, stalled: true } : { kind: "silent" }));
       else if (e.kind === "notLinux") setState({ kind: "notLinux" });
       else setState({ kind: "ended" });
     };
@@ -58,12 +60,12 @@ function useServerStats(session: number | null, on: boolean, shown: boolean) {
 function Spark({ values, max, label }: { values: number[]; max?: number; label: string }) {
   const W = 36;
   const H = 12;
-  if (values.length < 2) return <span className="hidden w-9 @[40rem]:inline-block" aria-hidden />;
+  if (values.length < 2) return <span className="hidden w-9 @[64rem]:inline-block" aria-hidden />;
   const top = Math.max(max ?? 0, ...values, 1);
   const pts = values.map((v, i) => `${((i + (30 - values.length)) / 29) * W},${H - (Math.max(0, v) / top) * (H - 1) - 0.5}`).join(" ");
   return (
     // The span hides it: base.css sets svg { display: block } outside the utility layer.
-    <span aria-hidden data-label={label} className="hidden w-9 shrink-0 text-[var(--color-muted)] @[40rem]:inline-block">
+    <span aria-hidden data-label={label} className="hidden w-9 shrink-0 text-[var(--color-muted)] @[64rem]:inline-block">
       <svg viewBox={`0 0 ${W} ${H}`} className="h-3 w-9 overflow-visible">
         <polyline points={pts} fill="none" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
       </svg>
@@ -223,7 +225,7 @@ export function StatsStrip({ paneId, visible }: { paneId: string; visible: boole
   );
 
   if (state.kind !== "live") {
-    const text = state.kind === "waiting" ? "Server Stats: reading…" : state.kind === "notLinux" ? "Server Stats need a Linux server." : "Server Stats stopped: the server ended them.";
+    const text = state.kind === "waiting" ? "Server Stats: reading…" : state.kind === "silent" ? "Server Stats: no data from the server for 10 seconds." : state.kind === "notLinux" ? "Server Stats need a Linux server." : "Server Stats stopped: the server ended them.";
     return shell(<p className="flex min-w-0 flex-1 items-center truncate px-[var(--space-sm)]">{text}</p>);
   }
 

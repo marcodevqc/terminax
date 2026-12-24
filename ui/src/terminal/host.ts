@@ -536,7 +536,8 @@ export function getHost(paneId: string): TermHost | undefined {
 
 /** What a connect overlay drives: a terminal's TermHost, or an FTP Pane's connector. */
 export type Remote = {
-  connectSsh(): void | Promise<void>;
+  /** `again`: after a dropped connection (FTP reconnects by itself, once per drop). */
+  connectSsh(again?: boolean): void | Promise<void>;
   connectPlain(): void;
   answerPrompt(id: number, answer: { values: string[]; save: boolean } | null): void;
 };

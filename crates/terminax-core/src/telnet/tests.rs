@@ -229,6 +229,22 @@ fn a_refused_connection_says_so() {
 }
 
 #[test]
+fn a_name_that_does_not_exist_says_so() {
+    // `.invalid` never resolves (RFC 2606).
+    let e = runtime()
+        .block_on(connect(
+            "no-such-host.invalid",
+            23,
+            SIZE,
+            Arc::new(Flow::default()),
+            |_| {},
+        ))
+        .err()
+        .unwrap();
+    assert!(e.to_string().contains("was not found"), "{e}");
+}
+
+#[test]
 fn close_ends_the_reader_even_when_the_server_is_silent() {
     let rt = runtime();
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();

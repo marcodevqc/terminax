@@ -388,8 +388,9 @@ fn save_profile(state: &VaultState, mut profile: Profile) -> CmdResult<bool> {
         }
         match e.profiles.iter_mut().find(|p| p.id == profile.id) {
             Some(p) => {
-                // Consent to an unencrypted protocol was given for that protocol only.
-                if p.protocol != profile.protocol {
+                // Consent to an unencrypted protocol was given for that protocol and server only.
+                if (p.protocol, &p.host, p.port) != (profile.protocol, &profile.host, profile.port)
+                {
                     profile.plain_ok = false;
                 }
                 // A saved password belongs to one destination and one protocol: never send it
@@ -780,6 +781,17 @@ pub(crate) mod tests {
         assert!(!ok(&s));
         set_plain_ok(&s, "t", Protocol::Telnet, "h", 23).unwrap();
         assert!(ok(&s));
+        // An edit that keeps the server keeps the consent; one that moves it drops it.
+        let mut same = s.open.lock().unwrap().as_ref().unwrap().store.profiles[0].clone();
+        same.name = "renamed".into();
+        save_profile(&s, same.clone()).unwrap();
+        assert!(ok(&s));
+        same.host = "elsewhere".into();
+        save_profile(&s, same).unwrap();
+        assert!(
+            !ok(&s),
+            "consent given for one server followed the Profile to another"
+        );
     }
 
     #[test]

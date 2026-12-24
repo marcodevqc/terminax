@@ -32,7 +32,7 @@ class FtpConnector implements Remote {
     if (p.protocol === "ftp" && !p.plain_ok && !this.justAccepted && !again) return this.info({ ssh: { phase: "plain" }, session: null });
     this.justAccepted = false;
     this.busy = true;
-    this.info({ ssh: { phase: "connecting" }, exited: false });
+    this.info({ ssh: { phase: "connecting", again }, exited: false });
     try {
       const s = await ftpOpen({ ...p, protocol: p.protocol ?? "ftp" }, this.plainAccepted, (id, prompt) => {
         if (this.disposed) return void sshPromptAnswer(id, null);

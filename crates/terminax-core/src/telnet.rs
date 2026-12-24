@@ -263,7 +263,12 @@ pub async fn connect(
     flow: Arc<Flow>,
     on_event: impl FnMut(Event) + Send + 'static,
 ) -> std::result::Result<TelnetSession, Failure> {
-    let stream = tokio::time::timeout(Duration::from_secs(15), TcpStream::connect((host, port)))
+    // Resolve first, so a name that does not exist gets its own words, not the resolver's.
+    let addrs: Vec<_> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|_| net(format!("{host} was not found; check the name")))?
+        .collect();
+    let stream = tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&addrs[..]))
         .await
         .map_err(|_| net(format!("{host} did not answer within 15 seconds")))?
         .map_err(|e| match e.kind() {

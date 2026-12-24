@@ -76,7 +76,9 @@ export type SshPrompt = {
 
 /** Where an SSH Pane stands before it has a Session. */
 export type SshState =
-  | { phase: "connecting" | "authenticating" }
+  /** `again`: after a dropped connection. */
+  | { phase: "connecting"; again?: boolean }
+  | { phase: "authenticating" }
   | { phase: "prompt"; id: number; prompt: SshPrompt }
   /** `host` and `port` name the hop that answered: a Jump Host or the destination. */
   | { phase: "unknown-host"; host: string; port: number; keyType: string; fingerprint: string }

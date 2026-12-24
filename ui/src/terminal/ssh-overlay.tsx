@@ -228,7 +228,7 @@ export function SshOverlay({ paneId, profile, state, active }: { paneId: string;
         <div className="absolute inset-0 z-[var(--z-raised)] grid place-items-center bg-background/85" role="status" aria-live="polite">
           <p className="flex items-center gap-[var(--space-xs)] text-[var(--color-ink-2)]">
             <span aria-hidden className="size-2 animate-pulse rounded-full bg-[var(--color-accent)]" />
-            {state.phase === "connecting" ? "Connecting to" : "Logging in to"} <span className="font-mono text-foreground">{address(profile)}</span>…
+            {state.phase === "authenticating" ? "Logging in to" : state.again ? "Reconnecting to" : "Connecting to"} <span className="font-mono text-foreground">{address(profile)}</span>…
           </p>
         </div>
       );

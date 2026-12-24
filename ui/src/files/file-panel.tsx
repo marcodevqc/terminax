@@ -390,9 +390,15 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
   const wide = "hidden @[26rem]:block";
   const wider = "hidden @[34rem]:block";
 
+  // FTP has no shell to notice a drop: reconnect once by itself; a failure stays on screen.
+  const lost = exited || openError?.kind === "connection-lost" || listError?.kind === "connection-lost";
+  useEffect(() => {
+    if (full && lost) void remote(paneId)?.connectSsh(true);
+  }, [full, lost, paneId]);
+
   let body: React.ReactNode;
   if (!profile) body = <Message title="Files need an SSH Session">Open a Profile to browse its files here.</Message>;
-  else if (exited || openError?.kind === "connection-lost" || listError?.kind === "connection-lost")
+  else if (lost)
     body = (
       <Message title="The connection was lost">
         <button type="button" className={`${linkBtn} mx-auto`} onClick={() => void remote(paneId)?.connectSsh()}>
@@ -531,8 +537,10 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
                 <ContextMenuItem onSelect={() => setRenaming(current.name)}>
                   Rename <ContextMenuShortcut>F2</ContextMenuShortcut>
                 </ContextMenuItem>
-                <ContextMenuItem disabled={noChmod !== null} title={noChmod ?? undefined} onSelect={() => ask("permissions", current)}>
+                {/* Disabled items take no hover or focus, so the reason is written out, not a tooltip. */}
+                <ContextMenuItem disabled={noChmod !== null} onSelect={() => ask("permissions", current)} className={noChmod ? "flex-col items-start gap-0" : undefined}>
                   Permissions…
+                  {noChmod && <span className="text-xs">{noChmod}</span>}
                 </ContextMenuItem>
                 <ContextMenuItem onSelect={() => void writeClipboard(pathOf(current))}>Copy path</ContextMenuItem>
                 <ContextMenuItem variant="destructive" onSelect={() => ask("delete", current)}>

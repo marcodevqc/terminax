@@ -78,7 +78,7 @@ pub struct Profile {
     #[serde(default)]
     pub follow: Option<FollowShell>,
     /// The user asked not to be warned again that this Profile's protocol is not encrypted
-    /// (Telnet, plain FTP). Cleared when the protocol changes.
+    /// (Telnet, plain FTP). Cleared when the protocol, host or port changes.
     #[serde(default)]
     pub plain_ok: bool,
     /// Server Stats for this Profile; `None` follows the setting.
