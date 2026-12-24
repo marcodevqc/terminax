@@ -9,6 +9,8 @@ import {
 } from "@/components/ui/context-menu";
 import { activeTheme, useStore } from "@/store";
 import { paneIds } from "@/workspace/layout";
+import { others } from "@/workspace/broadcast";
+import { startIn } from "@/workspace/persist";
 import { createHost, getHost, TermHost } from "./host";
 import { FindBar } from "./find-bar";
 import { PasteGuard } from "./paste-guard";
@@ -46,8 +48,21 @@ function makeHost(paneId: string): TermHost {
       return tab?.kind === "terminal" && tab.activePane === paneId;
     },
     connected: () => void useStore.getState().refreshRecent(),
+    forward: (f) => useStore.getState().setForward(paneId, f),
+    fanout: () => {
+      const st = useStore.getState();
+      const tab = st.tabs.find((t) => t.kind === "terminal" && paneIds(t.layout).includes(paneId));
+      if (tab?.kind !== "terminal") return [];
+      const live = (id: string) => st.panes[id]?.session != null && !st.panes[id]?.exited;
+      return others(st.broadcast[tab.id] ?? [], paneIds(tab.layout), paneId, live).flatMap((id) => getHost(id) ?? []);
+    },
   });
   host.profile = s.paneProfiles[paneId] ?? null;
+  host.opts = s.paneOpts[paneId] ?? {};
+  const phase = s.panes[paneId]?.ssh?.phase;
+  host.held = phase === "restored" || phase === "missing";
+  host.startIn = startIn.get(paneId) ?? null;
+  startIn.delete(paneId);
   return host;
 }
 
@@ -90,6 +105,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
   const tab = useStore((s) => s.tabs.find((t) => t.kind === "terminal" && paneIds(t.layout).includes(paneId)));
   const multiPane = tab?.kind === "terminal" && tab.layout.type === "split";
   const zoomed = tab?.kind === "terminal" && tab.zoomed;
+  const broadcasting = useStore((s) => (tab ? (s.broadcast[tab.id]?.includes(paneId) ?? false) : false));
 
   const surface = (
     <div
@@ -165,6 +181,13 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
             {zoomed ? "Restore pane" : "Maximize pane"} <ContextMenuShortcut>Ctrl+Shift+Z</ContextMenuShortcut>
           </ContextMenuItem>
         )}
+        <ContextMenuItem onSelect={() => useStore.getState().toggleBroadcast(paneId)}>{broadcasting ? "Stop Broadcast Input here" : "Broadcast Input to this Pane"}</ContextMenuItem>
+        {multiPane && (
+          <ContextMenuItem onSelect={() => useStore.getState().toggleBroadcast(undefined, true)}>
+            Broadcast to all Panes in this Tab <ContextMenuShortcut>Ctrl+Shift+A</ContextMenuShortcut>
+          </ContextMenuItem>
+        )}
+        <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => closePane(paneId)}>
           Close pane <ContextMenuShortcut>Ctrl+Shift+W</ContextMenuShortcut>
         </ContextMenuItem>

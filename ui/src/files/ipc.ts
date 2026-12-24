@@ -3,7 +3,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open as pickNative } from "@tauri-apps/plugin-dialog";
-import { inTauri, type SshPrompt } from "@/lib/ipc";
+import { inTauri, type OpenOpts, type SshPrompt, type TorProgress } from "@/lib/ipc";
 import { joinPath, parentPath, type Entry } from "./model";
 
 /** An open File Session. `noChmod`: why Permissions… cannot work, when the server said so. */
@@ -57,12 +57,14 @@ export async function ftpOpen(
   p: { id: string; protocol: string; host: string; port: number },
   acceptPlain: boolean,
   onPrompt: (id: number, prompt: SshPrompt) => void,
+  opts: OpenOpts = {},
+  onTor?: (t: TorProgress) => void,
 ): Promise<Opened> {
   // The preview's FTP server says it has no SITE CHMOD, to show that state.
   if (!inTauri) return demoFs.open().then((o) => ({ ...o, noChmod: "This server does not let Terminax change permissions" }));
-  const ch = new Channel<{ prompt: { id: number; prompt: SshPrompt } }>();
-  ch.onmessage = (m) => "prompt" in m && onPrompt(m.prompt.id, m.prompt.prompt);
-  return invoke<Opened>("ftp_open", { profileId: p.id, protocol: p.protocol, host: p.host, port: p.port, acceptPlain, onEvent: ch });
+  const ch = new Channel<{ prompt: { id: number; prompt: SshPrompt } } | { tor: TorProgress }>();
+  ch.onmessage = (m) => ("prompt" in m ? onPrompt(m.prompt.id, m.prompt.prompt) : onTor?.(m.tor));
+  return invoke<Opened>("ftp_open", { profileId: p.id, protocol: p.protocol, host: p.host, port: p.port, acceptPlain, opts, onEvent: ch });
 }
 
 export const sftpOpen = (sessionId: number) => (inTauri ? invoke<Opened>("sftp_open", { sessionId }) : demoFs.open());

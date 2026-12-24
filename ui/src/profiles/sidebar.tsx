@@ -6,7 +6,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { pointerDrag } from "@/lib/pointer-drag";
 import { useStore } from "@/store";
 import { UnlockForm } from "@/vault/vault-view";
-import { allTags, blank, buildTree, duplicate, moveToFolder, protocolTag, toForm, type Profile, type ProfileForm } from "./model";
+import { allTags, blank, buildTree, duplicate, isFtp, moveToFolder, protocolTag, routeChoice, toForm, type Profile, type ProfileForm } from "./model";
 import { DeleteDialog, ProfileDialog } from "./profile-dialog";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -28,6 +28,11 @@ function ProfileRow({ p }: { p: Profile }) {
       <span className="min-w-0 shrink-0 truncate text-foreground [max-width:60%]">{p.name}</span>
       <span className="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)]">{p.host}</span>
       {p.protocol && p.protocol !== "ssh" && <span className="shrink-0 font-mono text-[length:var(--text-xs)] uppercase tracking-wide">{protocolTag(p.protocol)}</span>}
+      {routeChoice(p.route) !== "direct" && (
+        <span className="shrink-0 font-mono text-[length:var(--text-xs)] uppercase tracking-wide" title={routeChoice(p.route) === "socks5" ? "Through a SOCKS5 proxy" : "Through Tor"}>
+          {routeChoice(p.route) === "socks5" ? "proxy" : "tor"}
+        </span>
+      )}
     </>
   );
 }
@@ -335,6 +340,10 @@ function Tree({ profiles }: { profiles: Profile[] }) {
             <>
               <ContextMenuItem onSelect={() => open(menu, false)}>Open <ContextMenuShortcut>Enter</ContextMenuShortcut></ContextMenuItem>
               <ContextMenuItem onSelect={() => open(menu, true)}>Open in split <ContextMenuShortcut>Ctrl+Enter</ContextMenuShortcut></ContextMenuItem>
+              {!isFtp(menu.profile.protocol ?? "ssh") && menu.profile.route?.kind !== "tor" && (
+                <ContextMenuItem onSelect={() => openProfile(menu.profile.id, false, { torOnce: true })}>Open through Tor</ContextMenuItem>
+              )}
+              <ContextMenuItem onSelect={() => openProfile(menu.profile.id, false, { burner: true })}>Open as Burner</ContextMenuItem>
               <ContextMenuSeparator />
               <ContextMenuItem onSelect={() => edit(menu.profile)}>Edit <ContextMenuShortcut>F2</ContextMenuShortcut></ContextMenuItem>
               <ContextMenuItem onSelect={() => void run(() => saveProfile(duplicate(menu.profile)))}>Duplicate <ContextMenuShortcut>Ctrl+D</ContextMenuShortcut></ContextMenuItem>

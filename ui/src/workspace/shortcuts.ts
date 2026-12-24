@@ -38,6 +38,7 @@ export const SHORTCUTS: Shortcut[] = [
   { keys: "Ctrl+Shift+N", label: "New folder", match: ctrlShift("n"), run: () => window.dispatchEvent(new CustomEvent("terminax:new-folder")) },
   { keys: "Ctrl+Shift+S", label: "Download the selected file", match: ctrlShift("s"), run: () => window.dispatchEvent(new CustomEvent("terminax:download")) },
   { keys: "Ctrl+Shift+Y", label: "Show or hide the Transfer Queue", match: ctrlShift("y"), run: () => useFiles.getState().setDrawer() },
+  { keys: "Ctrl+Shift+A", label: "Broadcast Input to all Panes in this Tab, or stop", match: ctrlShift("a"), run: () => useStore.getState().toggleBroadcast(undefined, true) },
   { keys: "Ctrl+Shift+L", label: "Lock the Vault", match: ctrlShift("l"), run: () => void useStore.getState().lockVault() },
   { keys: "Ctrl+,", label: "Settings", match: (e) => e.ctrlKey && !e.shiftKey && e.key === ",", run: () => useStore.getState().openSettings() },
   { keys: "Ctrl+Tab", label: "Next tab", match: (e) => e.ctrlKey && !e.shiftKey && e.key === "Tab", run: () => cycleTab(1) },

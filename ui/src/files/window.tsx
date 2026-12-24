@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { inTauri } from "@/lib/ipc";
 import { useStore } from "@/store";
+import { flushWorkspace } from "@/workspace/persist";
 import { transfersKeep } from "./ipc";
 import { unfinished, useFiles } from "./store";
 
@@ -46,9 +47,9 @@ export function CloseGuard() {
 
   useEffect(() => {
     if (!inTauri) return;
-    const off = getCurrentWindow().onCloseRequested((e) => {
+    const off = getCurrentWindow().onCloseRequested(async (e) => {
       const n = Object.values(useFiles.getState().transfers).filter(unfinished).length;
-      if (!n) return;
+      if (!n) return flushWorkspace();
       e.preventDefault();
       setError(null);
       setAsking(n);

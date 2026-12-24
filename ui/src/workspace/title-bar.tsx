@@ -6,6 +6,7 @@ import { inTauri } from "@/lib/ipc";
 import { pointerDrag } from "@/lib/pointer-drag";
 import { useStore, type Tab } from "@/store";
 import { paneIds } from "./layout";
+import { shown } from "./broadcast";
 
 const iconBtn =
   "grid size-8 place-items-center rounded-[var(--radius-card)] text-muted-foreground transition-[background-color,color] duration-[var(--dur-micro)] hover:bg-secondary hover:text-foreground active:bg-[var(--color-rule)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-focus)] focus-visible:transition-none disabled:opacity-55 disabled:cursor-not-allowed";
@@ -32,6 +33,8 @@ function TabButton({ tab, index, active }: { tab: Tab; index: number; active: bo
   const panes = tab.kind === "terminal" ? paneIds(tab.layout).length : 0;
   const activity = tab.kind === "terminal" && tab.activity;
   const color = useStore((s) => (tab.kind === "terminal" ? s.paneProfiles[tab.activePane]?.color : null));
+  const broadcast = useStore((s) => (tab.kind === "terminal" ? shown(s.broadcast[tab.id] ?? [], paneIds(tab.layout)).length : 0));
+  const burner = useStore((s) => tab.kind === "terminal" && paneIds(tab.layout).some((id) => s.paneOpts[id]?.burner));
 
   useEffect(() => {
     if (editing) input.current?.select();
@@ -84,6 +87,13 @@ function TabButton({ tab, index, active }: { tab: Tab; index: number; active: bo
           {color && <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: color }} />}
           <span className="truncate">{title}</span>
           {panes > 1 && <span className="tabular-nums text-muted-foreground">{panes}</span>}
+          {burner && <span className="text-[length:var(--text-xs)] text-[var(--color-accent)]">Burner</span>}
+          {broadcast > 0 && (
+            <span className="rounded-[var(--radius-sm)] bg-[var(--color-accent)] px-1 text-[length:var(--text-xs)] tabular-nums text-[var(--color-accent-ink)]" title={`Broadcast Input to ${broadcast} ${broadcast === 1 ? "Pane" : "Panes"}`}>
+              <span className="sr-only">Broadcast to </span>
+              {broadcast}
+            </span>
+          )}
           {activity && (
             <span className="size-1.5 shrink-0 rounded-full bg-[var(--color-accent)]" role="img" aria-label="New output" />
           )}

@@ -10,6 +10,9 @@ export const unfinished = (v: TransferView) => !["done", "cancelled"].includes(v
 type Files = {
   /** Panes with their File Panel showing. */
   open: Record<string, boolean>;
+  /** Each File Panel's folder, kept for workspace restore and to start a restored one there. */
+  folder: Record<string, string>;
+  setFolder: (pane: string, folder: string) => void;
   transfers: Record<number, TransferView>;
   drawer: boolean;
   /** Transfers kept from the last run, for the Profile a Pane just connected to. */
@@ -64,6 +67,7 @@ const paneLabel = (pane: string) => {
 
 export const useFiles = create<Files>((set, get) => ({
   open: {},
+  folder: {},
   transfers: {},
   drawer: false,
   offer: null,
@@ -95,13 +99,18 @@ export const useFiles = create<Files>((set, get) => ({
     set((s) => ({ drawer: open ?? !s.drawer }));
   },
 
+  setFolder(pane, folder) {
+    if (get().folder[pane] !== folder) set((s) => ({ folder: { ...s.folder, [pane]: folder } }));
+  },
+
   forget(pane) {
     const have = sftps.get(pane);
     if (have) void have.opened.then((s) => sftpClose(s.id), () => {});
     sftps.delete(pane);
     set((s) => {
       const { [pane]: _gone, ...open } = s.open;
-      return { open, offer: s.offer?.pane === pane ? null : s.offer };
+      const { [pane]: _f, ...folder } = s.folder;
+      return { open, folder, offer: s.offer?.pane === pane ? null : s.offer };
     });
   },
 

@@ -264,8 +264,11 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
   // Start at the shell's folder when it reports one, else at home.
   const hint = folderHint(cwd);
   useEffect(() => {
-    if (sftp && path === null) go(hint ?? sftp.home, false);
-  }, [sftp, path, hint, go]);
+    if (sftp && path === null) go(useFiles.getState().folder[paneId] ?? hint ?? sftp.home, false);
+  }, [sftp, path, hint, go, paneId]);
+  useEffect(() => {
+    if (path !== null) useFiles.getState().setFolder(paneId, path);
+  }, [paneId, path]);
   useEffect(() => {
     if (sftp && follow && hint && hint !== path && !dialog) go(hint, false);
     // Only a new report or turning Follow on moves the panel.

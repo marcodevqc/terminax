@@ -11,7 +11,7 @@ import { ImageAddon } from "@xterm/addon-image";
 import { LigaturesAddon } from "@xterm/addon-ligatures";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Profile } from "@/profiles/model";
-import { failureState, inTauri, telnetOpen, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, sshPromptAnswer, type Login, type SessionEvent, type SshState } from "@/lib/ipc";
+import { failureState, inTauri, telnetOpen, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, sshPromptAnswer, type ForwardStatus, type Login, type OpenOpts, type SessionEvent, type SshPrompt, type SshState, type TorProgress } from "@/lib/ipc";
 import { readClipboard, writeClipboard } from "@/lib/clipboard";
 import type { Config, Theme } from "@/theme/types";
 import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
@@ -35,6 +35,10 @@ export type PaneInfo = {
   session: number | null;
   /** The SSH Session's first prompt is up (see `firstPrompt`). */
   settled?: boolean;
+  /** Tor's start-up while this Pane connects through it. */
+  tor?: TorProgress | null;
+  /** The Session's port forwards by id, as last reported. */
+  forwards?: Record<number, ForwardStatus>;
 };
 
 export type HostEvents = {
@@ -46,6 +50,9 @@ export type HostEvents = {
   isActive: () => boolean;
   /** An SSH Session just logged in. */
   connected: () => void;
+  /** The other Panes typed input also goes to (Broadcast Input). */
+  fanout: () => TermHost[];
+  forward: (f: ForwardStatus) => void;
 };
 
 export const FONT_STACKS: Record<string, string> = {
@@ -98,6 +105,11 @@ export class TermHost {
   events: HostEvents;
   /** Set for a Pane opened from a Profile; otherwise the local shell runs. */
   profile: Profile | null = null;
+  /** How this Pane was opened: through Tor once, as a Burner, or a quick connect. */
+  opts: OpenOpts = {};
+  /** Restored: a remote Pane that connects only when asked, a local shell's folder. */
+  held = false;
+  startIn: string | null = null;
 
   constructor(config: Config, theme: Theme, rule: string, events: HostEvents) {
     this.config = config;
@@ -144,9 +156,9 @@ export class TermHost {
     this.disposables.push(
       term.onData((s) => {
         this.keyAt = performance.now();
-        this.send(enc.encode(s));
+        this.input(enc.encode(s));
       }),
-      term.onBinary((s) => this.send(Uint8Array.from(s, (c) => c.charCodeAt(0) & 255))),
+      term.onBinary((s) => this.input(Uint8Array.from(s, (c) => c.charCodeAt(0) & 255))),
       term.onTitleChange((title) => this.events.info({ title })),
       term.onBell(() => this.events.bell()),
       term.onRender(() => {
@@ -326,9 +338,11 @@ export class TermHost {
   }
 
   async start() {
-    if (this.profile) return this.connectSsh();
+    // A restored remote Pane waits for Reconnect (ADR 0016).
+    if (this.profile) return this.held ? undefined : this.connectSsh();
     const { cols, rows } = this.term;
-    this.adopt(await sessionOpen(this.config.shell, cols, rows, (e) => this.onEvent(e)));
+    const shell = this.startIn ? { ...this.config.shell, cwd: this.startIn } : this.config.shell;
+    this.adopt(await sessionOpen(shell, cols, rows, (e) => this.onEvent(e)));
     this.lastSize = { cols, rows };
   }
 
@@ -355,14 +369,14 @@ export class TermHost {
     this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null });
     const { cols, rows } = this.term;
     try {
-      const id = await telnetOpen(p, accepted, cols, rows, (e) => this.onEvent(e));
+      const id = await telnetOpen(p, accepted, cols, rows, { onEvent: (e) => this.onEvent(e), onAuthenticating: () => {}, onPrompt: (id, prompt) => this.showPrompt(id, prompt), onTor: (tor) => this.events.info({ tor }) }, this.opts);
       if (!this.adopt(id)) return;
       this.lastSize = { cols, rows };
-      this.events.info({ ssh: null, session: id, cwd: null, settled: false });
+      this.events.info({ ssh: null, tor: null, session: id, cwd: null, settled: false });
       this.events.connected();
       if (this.events.isActive()) this.focus();
     } catch (e) {
-      if (!this.disposed) this.events.info({ ssh: failureState(e) });
+      if (!this.disposed) this.events.info({ ssh: failureState(e), tor: null });
     } finally {
       this.connecting = false;
     }
@@ -380,21 +394,19 @@ export class TermHost {
     if (!p || this.sessionId !== null || this.connecting || this.disposed) return;
     if (p.protocol === "telnet") return this.connectTelnet(p, false);
     this.connecting = true;
-    this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null });
+    this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null, forwards: {} });
     const { cols, rows } = this.term;
     try {
       const { id, method } = await sshOpen(p.id, cols, rows, {
         onEvent: (e) => this.onEvent(e),
         onAuthenticating: () => this.events.info({ ssh: { phase: "authenticating" } }),
-        onPrompt: (id, prompt) => {
-          if (this.disposed) return void sshPromptAnswer(id, null);
-          this.promptId = id;
-          this.events.info({ ssh: { phase: "prompt", id, prompt } });
-        },
-      });
+        onPrompt: (id, prompt) => this.showPrompt(id, prompt),
+        onTor: (tor) => this.events.info({ tor }),
+        onForward: (f) => this.events.forward(f),
+      }, this.opts);
       if (!this.adopt(id)) return;
       this.lastSize = { cols, rows };
-      this.events.info({ ssh: null, login: method, session: id, cwd: null, settled: false });
+      this.events.info({ ssh: null, tor: null, login: method, session: id, cwd: null, settled: false });
       this.events.connected();
       void this.firstPrompt().then(() => {
         if (this.sessionId !== id || this.disposed) return;
@@ -403,11 +415,17 @@ export class TermHost {
       });
       if (this.events.isActive()) this.focus();
     } catch (e) {
-      if (!this.disposed) this.events.info({ ssh: failureState(e) });
+      if (!this.disposed) this.events.info({ ssh: failureState(e), tor: null });
     } finally {
       this.connecting = false;
       this.promptId = null;
     }
+  }
+
+  private showPrompt(id: number, prompt: SshPrompt) {
+    if (this.disposed) return void sshPromptAnswer(id, null);
+    this.promptId = id;
+    this.events.info({ ssh: { phase: "prompt", id, prompt } });
   }
 
   /** Answer the prompt shown in this Pane; `null` cancels the login. */
@@ -483,7 +501,18 @@ export class TermHost {
     this.send(enc.encode(line + "\r"));
   }
 
-  private send(bytes: Uint8Array) {
+  /** This Pane and the Panes its input is broadcast to. */
+  receivers() {
+    return 1 + this.events.fanout().length;
+  }
+
+  /** What the user typed or pasted: to this Session, and to each Pane it is broadcast to. */
+  private input(bytes: Uint8Array) {
+    this.send(bytes);
+    for (const h of this.events.fanout()) h.send(bytes);
+  }
+
+  send(bytes: Uint8Array) {
     if (this.sessionId !== null) void sessionWrite(this.sessionId, bytes);
   }
 

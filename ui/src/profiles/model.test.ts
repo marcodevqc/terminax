@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blank, buildTree, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, toggleLogin, validate, withProtocol, type Profile } from "./model";
+import { blank, buildTree, forwardError, forwardText, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, OWN_TOR, parseQuick, routeChoice, routeLabel, sessionRoute, toggleLogin, validate, withProtocol, type Forward, type Profile } from "./model";
 
 const form = (over: Partial<ReturnType<typeof blank>> = {}) => ({ ...blank(), host: "prod.example.com", ...over });
 
@@ -133,5 +133,76 @@ describe("Protocols", () => {
   it("offers only SSH Profiles as Jump Hosts", () => {
     const all = [p("a", "a"), { ...p("t", "t"), protocol: "telnet" as const }];
     expect(jumpCandidates(all, "x").map((x) => x.id)).toEqual(["a"]);
+  });
+});
+
+describe("routes", () => {
+  const socks = { kind: "socks5" as const, host: "proxy.lan", port: 1080, user: "", ownTor: false };
+
+  it("checks the proxy like the backend does", () => {
+    expect(validate(form({ route: socks }))).toEqual({});
+    expect(validate(form({ route: { ...socks, host: "a b" } })).proxyHost).toBeDefined();
+    expect(validate(form({ route: { ...socks, port: 0 } })).proxyPort).toBeDefined();
+    expect(validate(form({ route: { ...socks, user: "a b" } })).proxyUser).toBeDefined();
+  });
+
+  it("sends onion addresses through Tor only, and FTP never through the built-in client", () => {
+    expect(validate(form({ host: "abc.onion" })).route).toBeDefined();
+    expect(validate(form({ host: "abc.onion", route: { kind: "tor" } }))).toEqual({});
+    expect(validate(form({ host: "abc.onion", route: OWN_TOR }))).toEqual({});
+    expect(validate(withProtocol(form({ route: { kind: "tor" } }), "ftp")).route).toBeUndefined();
+    expect(validate({ ...withProtocol(form(), "ftp"), route: { kind: "tor" } }).route).toBeDefined();
+  });
+
+  it("a Session goes the way the backend sends it", () => {
+    const jump = { ...p("j", "bastion"), route: socks };
+    const dest = { ...p("d", "app"), jump: "j" };
+    expect(sessionRoute(dest, [jump, dest])).toEqual(socks);
+    expect(sessionRoute(dest, [jump, dest], true)).toEqual({ kind: "tor" });
+    expect(sessionRoute({ ...dest, route: { kind: "tor" } }, [jump, dest])).toEqual({ kind: "tor" });
+    expect(sessionRoute(p("x", "plain"), null)).toEqual({ kind: "direct" });
+    const loop = { ...p("l", "loop"), jump: "l" };
+    expect(sessionRoute(loop, [loop])).toEqual({ kind: "direct" });
+  });
+
+  it("names each route for the status bar", () => {
+    expect([undefined, { kind: "tor" } as const, OWN_TOR, socks].map(routeLabel)).toEqual([null, "via Tor", "via own Tor", "via proxy.lan:1080"]);
+    expect([undefined, { kind: "tor" } as const, OWN_TOR, socks].map(routeChoice)).toEqual(["direct", "tor", "own-tor", "socks5"]);
+  });
+});
+
+describe("quick connect", () => {
+  it("reads user@host:port, with IPv6 in brackets", () => {
+    expect(parseQuick("root@10.0.0.5:2222", "ssh")).toMatchObject({ user: "root", host: "10.0.0.5", port: 2222, protocol: "ssh" });
+    expect(parseQuick("box", "telnet")).toMatchObject({ user: "", host: "box", port: 23, logins: [] });
+    expect(parseQuick("me@[::1]:22", "ssh")).toMatchObject({ host: "::1", port: 22 });
+  });
+
+  it("says what is wrong instead", () => {
+    for (const bad of ["", "a b", "me@host:0", "me@host:99999", "-oProxyCommand=x", "x.onion"]) expect(typeof parseQuick(bad, "ssh"), bad).toBe("string");
+  });
+});
+
+describe("forwards", () => {
+  const f = (over: Partial<Forward> = {}): Forward => ({ kind: "local", listenPort: 8080, allInterfaces: false, targetHost: "db", targetPort: 5432, ...over });
+
+  it("needs a target except for dynamic forwards", () => {
+    expect(forwardError(f())).toBeNull();
+    expect(forwardError(f({ targetHost: "" }))).not.toBeNull();
+    expect(forwardError(f({ targetPort: 70000 }))).not.toBeNull();
+    expect(forwardError(f({ listenPort: 0 }))).not.toBeNull();
+    expect(forwardError(f({ kind: "dynamic", targetHost: "", targetPort: 0 }))).toBeNull();
+  });
+
+  it("are for SSH only, and marked when one is wrong", () => {
+    expect(validate(form({ forwards: [f()] }))).toEqual({});
+    expect(validate(form({ forwards: [f({ targetHost: "" })] })).forwards).toBeDefined();
+    expect(withProtocol(form({ forwards: [f()] }), "telnet").forwards).toEqual([]);
+  });
+
+  it("read as ssh writes them", () => {
+    expect(forwardText(f())).toBe("-L 8080:db:5432");
+    expect(forwardText(f({ kind: "remote", allInterfaces: true }))).toBe("-R *:8080:db:5432");
+    expect(forwardText(f({ kind: "dynamic" }))).toBe("-D 8080");
   });
 });

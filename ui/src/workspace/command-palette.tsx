@@ -3,7 +3,8 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { useStore } from "@/store";
 import { activePane, SHORTCUTS } from "./shortcuts";
 import { rank, type Entry } from "./palette";
-import { protocolTag } from "@/profiles/model";
+import { isFtp, protocolTag } from "@/profiles/model";
+import { ADD_FORWARD } from "./forwards-popover";
 
 /** Characters of `text` at `hits` are shown as matched. */
 function Marked({ text, hits, className }: { text: string; hits: number[]; className?: string }) {
@@ -36,7 +37,11 @@ function Marked({ text, hits, className }: { text: string; hits: number[]; class
 const hideCheck = "[&>svg:last-child]:hidden!";
 
 /** Focus the Pane that is active now: the one the palette came from, or one an action opened. */
-const refocus = () => requestAnimationFrame(() => activePane()?.focus());
+const refocus = () =>
+  requestAnimationFrame(() => {
+    // An action that opened a dialog keeps the focus it took.
+    if (document.activeElement === document.body || !document.activeElement) activePane()?.focus();
+  });
 
 function useEntries(): Entry[] {
   const profiles = useStore((s) => s.profiles);
@@ -50,6 +55,9 @@ function useEntries(): Entry[] {
       ...SHORTCUTS.filter((s) => s.label !== "Command palette").map((s): Entry => ({ id: `action:${s.keys}`, kind: "action", label: s.label, keys: s.keys, run: s.run })),
       { id: "action:vault", kind: "action", label: "Open the Vault", run: () => st().openVault() },
       { id: "action:import", kind: "action", label: "Import Profiles from PuTTY, ssh config or MobaXterm…", run: () => st().setImporting(true) },
+      { id: "action:broadcast-pane", kind: "action", label: "Broadcast Input to this Pane, or stop", run: () => st().toggleBroadcast() },
+      { id: "action:quick", kind: "action", label: "Burner quick connect…", run: () => st().setQuick(true) },
+      { id: "action:add-forward", kind: "action", label: "Add port forward to this Session…", run: () => window.dispatchEvent(new CustomEvent(ADD_FORWARD)) },
     ];
     const profileEntries = (profiles ?? []).map(
       (p): Entry => ({
@@ -61,6 +69,12 @@ function useEntries(): Entry[] {
         run: () => st().openProfile(p.id, false),
       }),
     );
+    // Found by typing a Profile's name; never listed in full.
+    const variants = (profiles ?? []).flatMap((p): Entry[] => {
+      const detail = `${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`;
+      const tor: Entry[] = isFtp(p.protocol ?? "ssh") || p.route?.kind === "tor" ? [] : [{ id: `variant:tor:${p.id}`, kind: "variant", label: `${p.name} through Tor`, detail, color: p.color, run: () => st().openProfile(p.id, false, { torOnce: true }) }];
+      return [...tor, { id: `variant:burner:${p.id}`, kind: "variant", label: `${p.name} as Burner`, detail, color: p.color, run: () => st().openProfile(p.id, false, { burner: true }) }];
+    });
     const themeEntries = themes.map(
       (t): Entry => ({
         id: `theme:${t.id}`,
@@ -69,7 +83,7 @@ function useEntries(): Entry[] {
         run: () => st().updateConfig((c) => void (c.appearance.theme = t.id)),
       }),
     );
-    return [...profileEntries, ...actions, ...themeEntries];
+    return [...profileEntries, ...actions, ...variants, ...themeEntries];
   }, [profiles, themes, current]);
 }
 
@@ -124,7 +138,7 @@ function Palette() {
               <CommandGroup key={g.heading} heading={g.heading}>
                 {g.items.map(({ entry: e, hits, detailHits }) => (
                   <CommandItem key={e.id} value={e.id} onSelect={() => run(e)} className={`gap-[var(--space-xs)] ${hideCheck}`}>
-                    {e.kind === "profile" && (
+                    {(e.kind === "profile" || e.kind === "variant") && (
                       <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: e.color ?? "transparent", boxShadow: e.color ? undefined : "inset 0 0 0 1px var(--color-rule)" }} />
                     )}
                     <Marked text={e.label} hits={hits} className="truncate text-foreground" />

@@ -4,6 +4,7 @@ import { TerminalPane } from "@/terminal/terminal-pane";
 import { FilePanel } from "@/files/file-panel";
 import { FtpPane } from "@/files/ftp-pane";
 import { isFtp } from "@/profiles/model";
+import { BURNER_NOTE } from "@/profiles/quick-connect";
 import { useFiles } from "@/files/store";
 import { paneIds, type LayoutNode, type SplitNode } from "./layout";
 
@@ -77,11 +78,37 @@ function PaneSlot({ id, tab, visible, multi }: { id: string; tab: TerminalTab; v
   const files = useFiles((s) => s.open[id] ?? false);
   const ftp = useStore((s) => isFtp(s.paneProfiles[id]?.protocol ?? "ssh"));
   const active = tab.activePane === id;
-  if (ftp) return <FtpPane paneId={id} active={active && visible} />;
+  const burner = useStore((s) => !!s.paneOpts[id]?.burner);
+  const broadcasting = useStore((s) => s.broadcast[tab.id]?.includes(id) ?? false);
+  const badges = (burner || broadcasting) && (
+    <>
+    {broadcasting && <div aria-hidden className="pointer-events-none absolute inset-0 z-[var(--z-raised)] shadow-[inset_0_0_0_2px_var(--color-accent)]" />}
+    <div className="pointer-events-none absolute right-[var(--space-sm)] top-[var(--space-2xs)] z-[var(--z-raised)] flex gap-[var(--space-2xs)] text-[length:var(--text-xs)]">
+      {broadcasting && (
+        <button type="button" className="pointer-events-auto rounded-[var(--radius-sm)] bg-[var(--color-accent)] px-1.5 font-medium text-[var(--color-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-focus)]" onClick={() => useStore.getState().toggleBroadcast(id)} title="Typing here goes to every Pane marked Broadcast. Click to leave this Pane out.">
+          Broadcast
+        </button>
+      )}
+      {burner && (
+        <span className="rounded-[var(--radius-sm)] border border-[var(--color-accent)] bg-background px-1.5 text-[var(--color-accent)]" title={BURNER_NOTE}>
+          Burner
+        </span>
+      )}
+    </div>
+    </>
+  );
+  if (ftp)
+    return (
+      <div className="relative h-full w-full">
+        <FtpPane paneId={id} active={active && visible} />
+        {badges}
+      </div>
+    );
   return (
     <div className="flex h-full w-full min-w-0">
       <div className="relative min-w-0 flex-1">
         <TerminalPane paneId={id} active={active} visible={visible} dimmed={multi && !tab.zoomed && !active} />
+        {badges}
       </div>
       {files && <FilePanel paneId={id} active={active && visible} />}
     </div>

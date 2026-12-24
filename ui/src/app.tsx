@@ -11,6 +11,8 @@ import { useAutoLock } from "@/vault/use-auto-lock";
 import { Sidebar } from "@/profiles/sidebar";
 import { CommandPalette } from "@/workspace/command-palette";
 import { ImportDialog } from "@/profiles/import-dialog";
+import { QuickConnect } from "@/profiles/quick-connect";
+import { startWorkspace } from "@/workspace/persist";
 import { TransferDrawer } from "@/files/transfer-drawer";
 import { useFiles } from "@/files/store";
 import { CloseGuard, useDesktopDrop } from "@/files/window";
@@ -26,6 +28,7 @@ export function App() {
   const sidebar = useStore((s) => s.sidebar);
 
   useEffect(() => {
+    startWorkspace();
     void useStore.getState().init().then(() => useFiles.getState().subscribe());
   }, []);
   useDesktopDrop();
@@ -62,6 +65,7 @@ export function App() {
       </div>
       <CommandPalette />
       <ImportDialog />
+      <QuickConnect />
       <CloseGuard />
     </TooltipProvider>
   );

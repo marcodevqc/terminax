@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { homeDir } from "@tauri-apps/api/path";
 import { inTauri } from "@/lib/ipc";
-import { LOGINS, protocolTag } from "@/profiles/model";
+import { LOGINS, protocolTag, routeLabel, sessionRoute } from "@/profiles/model";
+import { ForwardsPopover } from "./forwards-popover";
+import { shown } from "./broadcast";
+import { paneIds } from "./layout";
 import { activeTheme, useStore } from "@/store";
 import { prettyPath } from "@/terminal/shell-integration";
 import { TransferSummary } from "@/files/transfer-drawer";
@@ -42,6 +45,17 @@ export function StatusBar() {
     const t = s.tabs.find((t) => t.id === s.activeTab);
     return t?.kind === "terminal" ? s.paneProfiles[t.activePane] : undefined;
   });
+  const paneId = useStore((s) => {
+    const t = s.tabs.find((t) => t.id === s.activeTab);
+    return t?.kind === "terminal" ? t.activePane : null;
+  });
+  const opts = useStore((s) => (paneId ? s.paneOpts[paneId] : undefined));
+  const profiles = useStore((s) => s.profiles);
+  const via = profile ? routeLabel(sessionRoute(profile, profiles, opts?.torOnce)) : null;
+  const broadcasting = useStore((s) => {
+    const t = s.tabs.find((t) => t.id === s.activeTab);
+    return t?.kind === "terminal" ? shown(s.broadcast[t.id] ?? [], paneIds(t.layout)).length : 0;
+  });
   const themeName = useStore((s) => (s.themes.length ? activeTheme(s).name : ""));
   const hud = useStore((s) => s.hud);
   const zoomed = useStore((s) => s.tabs.some((t) => t.id === s.activeTab && t.kind === "terminal" && t.zoomed));
@@ -63,9 +77,23 @@ export function StatusBar() {
             {protocolTag(profile.protocol)} · {profile.protocol.startsWith("ftps") ? "encrypted" : "not encrypted"}
           </span>
         )}
+        {via && <span className="text-foreground" title="How this Session reaches its host">{via}</span>}
+        {opts?.burner && (
+          <span className="rounded-[var(--radius-sm)] border border-[var(--color-accent)] px-1 text-[var(--color-accent)]" title="Burner Session: no history, no Known Host, no password, no kept Transfer, no restore. Your shell history on the server, the server's own logs and your clipboard are not covered.">
+            Burner
+          </span>
+        )}
         {info?.login && !info.exited && <span title="How this Session logged in">{LOGINS.find(([l]) => l === info.login)?.[1].toLowerCase()}</span>}
         {info?.exited && <span className="text-foreground">ended{info.exitCode !== null && info.exitCode !== undefined ? `, code ${info.exitCode}` : ""}</span>}
       </div>
+      {broadcasting > 0 && (
+        <div className={`${seg} font-medium text-[var(--color-accent)]`} title="Typing in a marked Pane goes to every marked Pane. Ctrl+Shift+A stops it for all.">
+          Broadcast to {broadcasting} {broadcasting === 1 ? "Pane" : "Panes"}
+        </div>
+      )}
+      <span className="sr-only" aria-live="polite">
+        {broadcasting > 0 ? `Broadcast Input to ${broadcasting} ${broadcasting === 1 ? "Pane" : "Panes"}` : ""}
+      </span>
       {saveError && (
         <div role="alert" className={`${seg} text-[var(--color-error)]`}>
           Settings not saved: {saveError}
@@ -93,6 +121,7 @@ export function StatusBar() {
           {info.renderer === "webgl" ? "WebGL" : "DOM renderer"}
         </div>
       )}
+      {paneId && profile && (profile.protocol ?? "ssh") === "ssh" && <ForwardsPopover key={paneId} paneId={paneId} className={seg} />}
       <TransferSummary className={seg} />
       <div className={seg}>{themeName}</div>
     </footer>

@@ -4,7 +4,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Config, ShellSpec, Theme } from "@/theme/types";
 import { DEFAULT_CONFIG } from "@/theme/types";
-import type { Profile } from "@/profiles/model";
+import type { Forward, Profile, Route } from "@/profiles/model";
 import builtinThemes from "../../../crates/terminax-core/src/themes.json";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -85,7 +85,11 @@ export type SshState =
   | { phase: "changed-host"; host: string; port: number; keyType: string; fingerprint: string; knownFingerprint: string }
   | { phase: "failed"; reason: string }
   /** Telnet or plain FTP: asked before every connect unless the Profile says not to. */
-  | { phase: "plain" };
+  | { phase: "plain" }
+  /** Restored after a restart: connects only when the user asks (ADR 0016). */
+  | { phase: "restored" }
+  /** Restored, but its Profile was deleted since. */
+  | { phase: "missing" };
 
 const capital = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
 
@@ -107,32 +111,120 @@ export function failureState(e: unknown): SshState {
 
 export type Login = Profile["logins"][number];
 
+/** route.rs `OpenOpts`: this one Session through Tor, as a Burner (ADR 0015), or a quick
+ * connect's own Profile, which only a Burner may have. */
+export type OpenOpts = { torOnce?: boolean; burner?: boolean; adhoc?: Profile };
+
+/** Tor's start-up, as the built-in client reports it. */
+export type TorProgress = { percent: number; phase: string };
+
+/** ssh/forward.rs `Status`. */
+export type ForwardStatus = { id: number; forward: Forward; connections: number } & ({ state: "starting" | "listening" | "stopped" } | { state: "failed"; reason: string });
+
 type SshCallbacks = {
   onEvent: (e: SessionEvent) => void;
   onAuthenticating: () => void;
   onPrompt: (id: number, prompt: SshPrompt) => void;
+  onTor?: (t: TorProgress) => void;
+  onForward?: (f: ForwardStatus) => void;
 };
 
-/** Connect a Profile. Prompts arrive through `onPrompt`; answer each with `sshPromptAnswer`. */
-export async function sshOpen(profileId: string, cols: number, rows: number, cb: SshCallbacks): Promise<{ id: number; method: Login }> {
-  if (!inTauri) return demoSsh.open(profileId, cb);
-  const ch = new Channel<ArrayBuffer | { exit: number | null } | { status: string } | { prompt: { id: number; prompt: SshPrompt } }>();
+type Message = ArrayBuffer | { exit: number | null } | { status: string } | { prompt: { id: number; prompt: SshPrompt } } | { tor: TorProgress } | { forward: ForwardStatus };
+
+function channel(cb: SshCallbacks) {
+  const ch = new Channel<Message>();
   ch.onmessage = (m) => {
     if (m instanceof ArrayBuffer) cb.onEvent({ kind: "data", bytes: new Uint8Array(m) });
     else if ("exit" in m) cb.onEvent({ kind: "exit", code: m.exit });
     else if ("prompt" in m) cb.onPrompt(m.prompt.id, m.prompt.prompt);
-    else cb.onAuthenticating();
+    else if ("tor" in m) cb.onTor?.(m.tor);
+    else if ("forward" in m) cb.onForward?.(m.forward);
+    else if ("status" in m) cb.onAuthenticating();
   };
-  return invoke<{ id: number; method: Login }>("ssh_open", { profileId, cols, rows, onEvent: ch });
+  return ch;
+}
+
+/** Connect a Profile. Prompts arrive through `onPrompt`; answer each with `sshPromptAnswer`. */
+export async function sshOpen(profileId: string, cols: number, rows: number, cb: SshCallbacks, opts: OpenOpts = {}): Promise<{ id: number; method: Login }> {
+  // A Burner Session is never offered to save, as the backend does.
+  if (!inTauri) return demoSsh.open(profileId, opts.burner ? { ...cb, onPrompt: (id, p) => cb.onPrompt(id, { ...p, offerSave: false }) } : cb, opts);
+  return invoke<{ id: number; method: Login }>("ssh_open", { profileId, cols, rows, opts, onEvent: channel(cb) });
 }
 
 /** A Telnet Session for the Profile (ADR 0011); its output arrives like an SSH Session's. */
 /** `p` is the Profile the warning was shown for; `acceptPlain` once the user accepted it. */
-export async function telnetOpen(p: { id: string; host: string; port: number }, acceptPlain: boolean, cols: number, rows: number, onEvent: (e: SessionEvent) => void): Promise<number> {
+export async function telnetOpen(p: { id: string; host: string; port: number }, acceptPlain: boolean, cols: number, rows: number, cb: SshCallbacks, opts: OpenOpts = {}): Promise<number> {
   if (!inTauri) throw { kind: "other", reason: "Telnet needs the desktop app: the browser preview cannot open a socket." };
-  const ch = new Channel<ArrayBuffer | { exit: number | null }>();
-  ch.onmessage = (m) => onEvent(m instanceof ArrayBuffer ? { kind: "data", bytes: new Uint8Array(m) } : { kind: "exit", code: m.exit });
-  return invoke<number>("telnet_open", { profileId: p.id, host: p.host, port: p.port, acceptPlain, cols, rows, onEvent: ch });
+  return invoke<number>("telnet_open", { profileId: p.id, host: p.host, port: p.port, acceptPlain, cols, rows, opts, onEvent: channel(cb) });
+}
+
+/** A Session's port forwards (ADR 0017): changes arrive on its channel as `onForward`. */
+export const forwardAdd = (session: number, forward: Forward) => (inTauri ? invoke<number>("forward_add", { session, forward }) : demoForwards.add(session, forward));
+export const forwardRemove = (session: number, id: number) => (inTauri ? invoke<void>("forward_remove", { session, id }) : demoForwards.remove(session, id));
+export const forwardSet = (session: number, id: number, on: boolean) => (inTauri ? invoke<void>("forward_set", { session, id, on }) : demoForwards.set(session, id, on));
+export const forwardList = (session: number) => (inTauri ? invoke<ForwardStatus[]>("forward_list", { session }) : demoForwards.list(session));
+
+/** The layout kept in the Vault for restoring (workspace.rs; ADR 0016). */
+export type SavedPane = { type: "pane"; id: string; profile?: string | null; cwd?: string | null; files?: string | null };
+export type SavedNode = SavedPane | { type: "split"; dir: "row" | "column"; children: SavedNode[]; sizes: number[] };
+export type SavedWorkspace = { tabs: { title: string | null; layout: SavedNode; activePane: string; zoomed: boolean }[]; activeTab: number };
+let demoWorkspace: SavedWorkspace | null = null;
+export const workspaceLoad = () => (inTauri ? invoke<SavedWorkspace | null>("workspace_load") : Promise.resolve(structuredClone(demoWorkspace)));
+export const workspaceSave = (workspace: SavedWorkspace | null) => (inTauri ? invoke<void>("workspace_save", { workspace }) : Promise.resolve(void (demoWorkspace = structuredClone(workspace))));
+
+// shortcut: browser-preview forwards. Port 3000 is "in use"; the rest listen at once.
+const demoForwards = (() => {
+  const live = new Map<number, { report: (f: ForwardStatus) => void; all: Map<number, ForwardStatus> }>();
+  let next = 0;
+  const put = (session: number, f: ForwardStatus) => {
+    const s = live.get(session);
+    if (!s) throw "That Session has ended";
+    s.all.set(f.id, f);
+    s.report(structuredClone(f));
+  };
+  const start = (session: number, id: number, forward: Forward) =>
+    put(session, forward.listenPort === 3000 ? { id, forward, connections: 0, state: "failed", reason: "port 3000 is already in use on this computer" } : { id, forward, connections: 0, state: "listening" });
+  return {
+    attach(session: number, report: (f: ForwardStatus) => void, forwards: Forward[]) {
+      live.set(session, { report, all: new Map() });
+      for (const f of forwards) start(session, ++next, f);
+    },
+    add: async (session: number, forward: Forward) => {
+      const id = ++next;
+      start(session, id, forward);
+      return id;
+    },
+    remove: async (session: number, id: number) => void live.get(session)?.all.delete(id),
+    set: async (session: number, id: number, on: boolean) => {
+      const f = live.get(session)?.all.get(id);
+      if (!f) return;
+      if (on) start(session, id, f.forward);
+      else put(session, { id, forward: f.forward, connections: 0, state: "stopped" });
+    },
+    list: async (session: number) => [...(live.get(session)?.all.values() ?? [])],
+  };
+})();
+
+const firstRoute = (chain: Profile[], opts: OpenOpts): Route => {
+  if (opts.torOnce) return { kind: "tor" };
+  const dest = chain[0]!.route;
+  return dest && dest.kind !== "direct" ? dest : (chain[chain.length - 1]!.route ?? { kind: "direct" });
+};
+
+/** The preview's route: Tor reports its start-up (slowly with `?tor=slow`); proxies named
+ * `bad-proxy*` refuse. */
+async function demoRoute(route: Route, cb: SshCallbacks) {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  if (route.kind === "tor") {
+    const step = new URLSearchParams(globalThis.location?.search).get("tor") === "slow" ? 1500 : 220;
+    for (const [percent, phase] of [[5, "Connecting to the Tor network"], [30, "Loading the relay directory"], [70, "Building a circuit"], [100, "Done"]] as const) {
+      cb.onTor?.({ percent, phase });
+      await wait(step);
+    }
+  } else if (route.kind === "socks5" && route.host.startsWith("bad-proxy")) {
+    await wait(300);
+    throw { kind: "unreachable", reason: `the SOCKS5 proxy ${route.host}:${route.port} refused the connection` };
+  }
 }
 
 /** `null` cancels the login. */
@@ -140,14 +232,15 @@ export const sshPromptAnswer = (id: number, answer: { values: string[]; save: bo
   inTauri ? invoke<void>("ssh_prompt_answer", { id, answer }) : demoSsh.answer(id, answer);
 
 /** Trust the key the server presented with `fingerprint`, the one the user was shown. */
-export const knownHostTrust = (host: string, port: number, fingerprint: string) =>
-  inTauri ? invoke<void>("known_host_trust", { host, port, fingerprint }) : demoSsh.trust(`${host}:${port}`);
+export const knownHostTrust = (host: string, port: number, fingerprint: string, burner = false) =>
+  inTauri ? invoke<void>("known_host_trust", { host, port, fingerprint, burner }) : demoSsh.trust(`${host}:${port}`, burner);
 
 // shortcut: browser-preview SSH. The first contact with each hop asks for trust; hosts named
 // "staging*" have a changed key; "mfa*" hosts ask for a password and then a code (any 6
 // digits); others take "demo". Jump Hosts are walked like the backend does, outermost first.
 const demoSsh = (() => {
   const trusted = new Set<string>();
+  const burnerTrusted = new Set<string>();
   const waiting = new Map<number, (a: { values: string[]; save: boolean } | null) => void>();
   let next = 0;
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -159,26 +252,31 @@ const demoSsh = (() => {
     });
   const secret = (title: string, label: string, error: string | null) => ({ title, instructions: "", fields: [{ label, echo: false }], offerSave: true, error });
   return {
-    async open(profileId: string, cb: SshCallbacks): Promise<{ id: number; method: Login }> {
-      const all = await demoProfiles.list();
+    async open(profileId: string, cb: SshCallbacks, opts: OpenOpts): Promise<{ id: number; method: Login }> {
+      const all = opts.adhoc ? [opts.adhoc] : await demoProfiles.list();
       const chain: Profile[] = [];
-      for (let id: string | null = profileId; id; id = chain[chain.length - 1]!.jump) {
+      for (let id: string | null = opts.adhoc?.id ?? profileId; id; id = chain[chain.length - 1]!.jump) {
         const p = all.find((x) => x.id === id);
         if (!p) throw { kind: "other", reason: "the Jump Host Profile no longer exists" };
         chain.push(p);
       }
+      await demoRoute(firstRoute(chain, opts), cb);
       let method: Login = "password";
       // Outermost Jump Host first, as the backend does.
       for (const [i, p] of chain.reverse().entries()) {
         await wait(400);
         const hostKey = { host: p.host, port: p.port, keyType: "ssh-ed25519" };
         if (p.host.startsWith("staging")) throw { kind: "changed-host", ...hostKey, fingerprint: "SHA256:Xn2v0dQ8pH6Jk1y9aTqLr4mWcZb7sEuNfGhI3oPdK5A", knownFingerprint: "SHA256:qF7cM2hR9tVw1xYz4LbN8eKd6sJpA3uG0iOoTnBmC5E" };
-        if (!trusted.has(`${p.host}:${p.port}`)) throw { kind: "unknown-host", ...hostKey, fingerprint: "SHA256:jR4m9Qx2Lw7TzN1bVc8KdF5hYs3pGeA6uIoWnMtXq0E", key: "" };
+        if (!trusted.has(`${p.host}:${p.port}`) && !burnerTrusted.has(`${p.host}:${p.port}`)) throw { kind: "unknown-host", ...hostKey, fingerprint: "SHA256:jR4m9Qx2Lw7TzN1bVc8KdF5hYs3pGeA6uIoWnMtXq0E", key: "" };
         cb.onAuthenticating();
         method = await this.login(p, cb, i < chain.length - 1);
       }
-      demoProfiles.remember(profileId);
-      return { id: await demo.open(cb.onEvent), method };
+      // A Burner Session remembers nothing, its trust included.
+      if (opts.burner) for (const p of chain) burnerTrusted.delete(`${p.host}:${p.port}`);
+      else demoProfiles.remember(profileId);
+      const id = await demo.open(cb.onEvent);
+      if (cb.onForward) demoForwards.attach(id, cb.onForward, chain[0]!.forwards ?? []);
+      return { id, method };
     },
     async login(p: Profile, cb: SshCallbacks, isJump: boolean): Promise<Login> {
       const hop = `${p.user || "you"}@${p.host}`;
@@ -198,7 +296,7 @@ const demoSsh = (() => {
       }
       throw fail("password: refused");
     },
-    trust: async (addr: string) => void trusted.add(addr),
+    trust: async (addr: string, burner: boolean) => void (burner ? burnerTrusted : trusted).add(addr),
     async answer(id: number, a: { values: string[]; save: boolean } | null) {
       waiting.get(id)?.(a);
       waiting.delete(id);
@@ -232,6 +330,13 @@ const demoProfiles = (() => {
         { ...mk(7, "app-internal", "Production", ["web"]), jump: "demo-6" },
         { ...mk(8, "core-switch", "", ["net"]), protocol: "telnet", port: 23, user: "", logins: [] },
         { ...mk(9, "media-share", "", ["home"]), protocol: "ftps-explicit", port: 21, user: "media" },
+        { ...mk(10, "hidden-wiki", "Research", ["tor"]), host: "wikiv2kzpfyphpbuszpf3v5uk2zvtoyxwgaiu3bh7wg5qrb4ojxdbmad.onion", route: { kind: "tor" } },
+        { ...mk(11, "lab-gateway", "Research", ["proxy"]), route: { kind: "socks5", host: "bad-proxy.lab", port: 1080, user: "", ownTor: false } },
+        { ...mk(12, "metrics", "Production", ["db"]), forwards: [
+          { kind: "local", listenPort: 5432, allInterfaces: false, targetHost: "localhost", targetPort: 5432 },
+          { kind: "local", listenPort: 3000, allInterfaces: false, targetHost: "grafana", targetPort: 3000 },
+          { kind: "dynamic", listenPort: 1080, allInterfaces: false, targetHost: "", targetPort: 0 },
+        ] },
       ];
   const unlocked = async () => {
     if (!(await demoVault.status()).unlocked) throw new Error("Unlock the Vault first");

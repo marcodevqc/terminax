@@ -7,6 +7,7 @@ import type { FollowShell } from "@/files/model";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { keysList, type KeyEntry } from "@/lib/ipc";
 import { useStore } from "@/store";
+import { ForwardsField, RouteField } from "./route-fields";
 import { allFolders, fromForm, isFtp, jumpCandidates, loginRows, LOGINS, moveLogin, PROTOCOLS, toggleLogin, validate, withProtocol, type FormErrors, type Profile, type ProfileForm, type Protocol } from "./model";
 
 export const SWATCHES = ["#e06c75", "#d19a66", "#e5c07b", "#98c379", "#56b6c2", "#61afef", "#c678dd", "#abb2bf"];
@@ -240,6 +241,10 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
             </Field>
             )}
           </div>
+
+          <RouteField route={f.route} protocol={f.protocol} errors={errors} onChange={(r) => set("route", r)} />
+
+          {ssh && <ForwardsField forwards={f.forwards ?? []} error={errors.forwards} shown={tried} onChange={(fw) => set("forwards", fw)} />}
 
           {ssh && (
           <>

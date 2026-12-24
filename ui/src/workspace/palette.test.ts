@@ -19,6 +19,12 @@ describe("command palette ranking", () => {
     ]);
   });
 
+  it("lists a Profile's variants only once typed for, under the Profile", () => {
+    const tor: Entry = { id: "variant:tor:b", kind: "variant", label: "prod-db through Tor", detail: "deploy@prod-db.example.net:22", run: noop };
+    expect(labels(rank([...entries, tor], "", []))).not.toContainEqual(expect.stringContaining("through Tor"));
+    expect(rank([...entries, tor], "prod-db", []).groups[0]!.items.map((i) => i.entry.label)).toEqual(["prod-db", "prod-db through Tor"]);
+  });
+
   it("ranks matches, lifts recent Profiles, and highlights the matched characters", () => {
     const r = rank(entries, "prod", []);
     expect(r.groups[0]!.items.map((i) => i.entry.label)).toEqual(["prod-db", "prod-web-1"]);

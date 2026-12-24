@@ -5,6 +5,7 @@ import { inTauri, vaultChangePassword, vaultSetKeychain } from "@/lib/ipc";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
+import { setRestore } from "@/workspace/persist";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { activeTheme, useStore } from "@/store";
 import { fontStack, FONT_STACKS } from "@/terminal/host";
@@ -305,6 +306,7 @@ function ChangePassword() {
 function VaultSettings() {
   const id = useId();
   const minutes = useStore((s) => s.config.vault.auto_lock_minutes);
+  const restoreOn = useStore((s) => s.config.vault.restore_workspace);
   const vault = useStore((s) => s.vault);
   const [keychainError, setKeychainError] = useState<string | null>(null);
   const toggleKeychain = async (on: boolean) => {
@@ -335,6 +337,9 @@ function VaultSettings() {
         htmlFor={`${id}-kc`}
       >
         <Switch id={`${id}-kc`} disabled={!inTauri || !vault?.unlocked} checked={!!vault?.keychain} onCheckedChange={(v) => void toggleKeychain(v)} />
+      </Row>
+      <Row label="Restore my workspace on restart" hint="Tabs, splits and File Panels come back after unlock; remote Panes wait for Reconnect. Kept in the Vault. Burner Panes are never kept. Off forgets what was saved." htmlFor={`${id}-ws`}>
+        <Switch id={`${id}-ws`} checked={restoreOn} onCheckedChange={setRestore} />
       </Row>
       {vault?.unlocked && <ChangePassword />}
     </Section>

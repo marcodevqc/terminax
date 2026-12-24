@@ -34,17 +34,23 @@ class FtpConnector implements Remote {
     this.busy = true;
     this.info({ ssh: { phase: "connecting", again }, exited: false });
     try {
-      const s = await ftpOpen({ ...p, protocol: p.protocol ?? "ftp" }, this.plainAccepted, (id, prompt) => {
-        if (this.disposed) return void sshPromptAnswer(id, null);
-        this.promptId = id;
-        this.info({ ssh: { phase: "prompt", id, prompt } });
-      });
+      const s = await ftpOpen(
+        { ...p, protocol: p.protocol ?? "ftp" },
+        this.plainAccepted,
+        (id, prompt) => {
+          if (this.disposed) return void sshPromptAnswer(id, null);
+          this.promptId = id;
+          this.info({ ssh: { phase: "prompt", id, prompt } });
+        },
+        useStore.getState().paneOpts[this.paneId],
+        (tor) => this.info({ tor }),
+      );
       if (this.disposed) return void sftpClose(s.id);
       await adoptFs(this.paneId, s);
-      this.info({ ssh: null, session: s.id, settled: true, cwd: null });
-      void useStore.getState().refreshRecent();
+      this.info({ ssh: null, tor: null, session: s.id, settled: true, cwd: null });
+      if (!useStore.getState().paneOpts[this.paneId]?.burner) void useStore.getState().refreshRecent();
     } catch (e) {
-      this.info({ ssh: failureState(e) });
+      this.info({ ssh: failureState(e), tor: null });
     } finally {
       this.busy = false;
       this.promptId = null;
@@ -73,7 +79,8 @@ export function FtpPane({ paneId, active }: { paneId: string; active: boolean })
   useEffect(() => {
     const c = new FtpConnector(paneId);
     remotes.set(paneId, c);
-    void c.connectSsh();
+    const phase = useStore.getState().panes[paneId]?.ssh?.phase;
+    if (phase !== "restored" && phase !== "missing") void c.connectSsh();
     return () => {
       c.disposed = true;
       remotes.delete(paneId);

@@ -5,7 +5,8 @@ import { fuzzy } from "@/lib/fuzzy";
 export type Entry = {
   /** Unique across kinds, e.g. `profile:<id>`. */
   id: string;
-  kind: "profile" | "action" | "theme";
+  /** `variant`: a Profile opened another way (through Tor, as a Burner); listed only once typed for. */
+  kind: "profile" | "action" | "theme" | "variant";
   label: string;
   /** Profiles: `user@host:port`. */
   detail?: string;
@@ -56,7 +57,8 @@ export function rank(entries: Entry[], query: string, recent: string[]): { group
       entry,
       hits: useLabel ? label.hits : [],
       detailHits: useLabel ? [] : detail!.hits,
-      score: (useLabel ? label.score : detail!.score * 0.9) + lift,
+      // A variant ranks just under its Profile.
+      score: ((useLabel ? label.score : detail!.score * 0.9) + lift) * (entry.kind === "variant" ? 0.95 : 1),
     });
   }
   scored.sort((a, b) => b.score - a.score || a.entry.label.localeCompare(b.entry.label));
