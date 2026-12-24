@@ -966,10 +966,10 @@ fn server_stats_match_the_server_and_leave_nothing_behind() {
 
     // Nothing written on the server: no file newer than the mark outside /proc, /sys, /run, /dev
     // and the logs (sshd records the login there). Other tests running alongside write alice's
-    // shell history and carol's transfers.
+    // shell history (which also touches her home folder's own time) and carol's transfers.
     let newer = in_target(
         "find / -xdev \\( -path /proc -o -path /sys -o -path /run -o -path /dev -o -path /var/log \\) \
-         -prune -o -path /home/carol -prune -o -newer /tmp/.stats-mark ! -name .bash_history -print 2>/dev/null; rm -f /tmp/.stats-mark",
+         -prune -o -path /home/carol -prune -o -newer /tmp/.stats-mark ! -name .bash_history ! -path /home/alice -print 2>/dev/null; rm -f /tmp/.stats-mark",
     );
     assert_eq!(newer.trim(), "", "files appeared on the server");
 
