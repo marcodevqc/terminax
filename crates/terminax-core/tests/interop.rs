@@ -958,7 +958,9 @@ fn server_stats_match_the_server_and_leave_nothing_behind() {
     // The loop stops with the channel. (`[@]` keeps pgrep from matching its own `sh -c`.)
     std::thread::sleep(Duration::from_secs(3));
     assert!(
-        in_target("pgrep -f '[@]@NOTLINUX' || true").trim().is_empty(),
+        in_target("pgrep -f '[@]@NOTLINUX' || true")
+            .trim()
+            .is_empty(),
         "the loop outlived its channel"
     );
 }
