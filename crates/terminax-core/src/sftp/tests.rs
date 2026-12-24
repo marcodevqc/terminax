@@ -245,11 +245,10 @@ fn a_big_folder_arrives_in_batches_first_one_at_once() {
     assert_eq!(sizes.iter().sum::<usize>(), 50_000);
     assert!(sizes.len() > 10, "streamed, not one batch: {sizes:?}");
     assert!(sizes[0] <= 100, "the first batch is one server reply");
+    // The 200 ms budget is held against a real server in tests/interop.rs; here 50,000 files
+    // were just created while other tests run in parallel, so only a generous bound is fair.
     let first = first.into_inner().unwrap().unwrap();
-    assert!(
-        first < Duration::from_millis(200),
-        "first batch after {first:?}"
-    );
+    assert!(first < Duration::from_secs(1), "first batch after {first:?}");
     assert!(total < Duration::from_secs(10), "listed in {total:?}");
 }
 
