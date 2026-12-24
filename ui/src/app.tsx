@@ -12,6 +12,9 @@ import { Sidebar } from "@/profiles/sidebar";
 import { CommandPalette } from "@/workspace/command-palette";
 import { ImportDialog } from "@/profiles/import-dialog";
 import { QuickConnect } from "@/profiles/quick-connect";
+import { SnippetBar } from "@/snippets/button-bar";
+import { SnippetEditor, SnippetRun } from "@/snippets/snippet-dialogs";
+import { startSnippets } from "@/snippets/store";
 import { startWorkspace } from "@/workspace/persist";
 import { TransferDrawer } from "@/files/transfer-drawer";
 import { useFiles } from "@/files/store";
@@ -29,7 +32,11 @@ export function App() {
 
   useEffect(() => {
     startWorkspace();
-    void useStore.getState().init().then(() => useFiles.getState().subscribe());
+    startSnippets();
+    void useStore
+      .getState()
+      .init()
+      .then(() => useFiles.getState().subscribe());
   }, []);
   useDesktopDrop();
 
@@ -45,20 +52,29 @@ export function App() {
         <TitleBar />
         <div className="flex min-h-0">
           {sidebar && <Sidebar />}
-          <main className="relative min-h-0 min-w-0 flex-1">
-            <TransferDrawer />
-            {tabs.map((t) => (
-              <section
-                key={t.id}
-                id={`tabpanel-${t.id}`}
-                role="tabpanel"
-                aria-labelledby={`tab-${t.id}`}
-                hidden={t.id !== activeTab}
-                className="absolute inset-0"
-              >
-                {t.kind === "terminal" ? <Workspace tab={t} visible={t.id === activeTab} /> : t.kind === "vault" ? <VaultView /> : <Settings />}
-              </section>
-            ))}
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <SnippetBar />
+            <div className="relative min-h-0 flex-1">
+              <TransferDrawer />
+              {tabs.map((t) => (
+                <section
+                  key={t.id}
+                  id={`tabpanel-${t.id}`}
+                  role="tabpanel"
+                  aria-labelledby={`tab-${t.id}`}
+                  hidden={t.id !== activeTab}
+                  className="absolute inset-0"
+                >
+                  {t.kind === "terminal" ? (
+                    <Workspace tab={t} visible={t.id === activeTab} />
+                  ) : t.kind === "vault" ? (
+                    <VaultView />
+                  ) : (
+                    <Settings />
+                  )}
+                </section>
+              ))}
+            </div>
           </main>
         </div>
         <StatusBar />
@@ -66,6 +82,8 @@ export function App() {
       <CommandPalette />
       <ImportDialog />
       <QuickConnect />
+      <SnippetRun />
+      <SnippetEditor />
       <CloseGuard />
     </TooltipProvider>
   );

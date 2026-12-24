@@ -22,7 +22,7 @@ export type Density = "compact" | "comfortable";
 export type ShellSpec = { program: string | null; args: string[]; cwd: string | null };
 
 export type Config = {
-  appearance: { theme: string; accent: string | null; density: Density };
+  appearance: { theme: string; accent: string | null; density: Density; snippet_bar: boolean };
   terminal: {
     font_family: string;
     font_size: number;
@@ -43,7 +43,7 @@ export type Config = {
 };
 
 export const DEFAULT_CONFIG: Config = {
-  appearance: { theme: "graphite", accent: null, density: "comfortable" },
+  appearance: { theme: "graphite", accent: null, density: "comfortable", snippet_bar: false },
   terminal: {
     font_family: "JetBrains Mono",
     font_size: 14,

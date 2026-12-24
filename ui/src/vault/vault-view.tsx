@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { vaultCreate, vaultUnlock } from "@/lib/ipc";
 import { useStore } from "@/store";
 import { KeysPanel } from "./keys-panel";
+import { SnippetsPanel } from "@/snippets/snippets-panel";
 import { strength } from "./strength";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -187,6 +188,7 @@ const CONTENTS: [string, string][] = [
   ["Known Hosts", "the server keys you have trusted"],
   ["Passwords and keys", "only the ones you choose to save"],
   ["History", "the hosts you connected to, most recent first"],
+  ["Snippets and layout", "your saved commands, and the Tabs to restore"],
 ];
 
 export function VaultView() {
@@ -233,6 +235,11 @@ export function VaultView() {
         {mode === "open" && (
           <div className="md:col-span-2">
             <KeysPanel />
+          </div>
+        )}
+        {mode === "open" && (
+          <div className="md:col-span-2">
+            <SnippetsPanel />
           </div>
         )}
       </div>

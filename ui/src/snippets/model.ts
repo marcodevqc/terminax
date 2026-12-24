@@ -99,3 +99,15 @@ export function fill(body: string, answers: Record<string, string>, ctx: Context
 export function offered(all: Snippet[], profile: string | null): Snippet[] {
   return all.filter((s) => s.profiles.length === 0 || (profile !== null && s.profiles.includes(profile)));
 }
+
+/** `list` with the pinned Snippet `id` moved `by` places among the pinned ones shown. */
+export function movePinned(list: Snippet[], shown: Snippet[], id: string, by: number): Snippet[] {
+  const at = shown.findIndex((s) => s.id === id);
+  const to = shown[at + by];
+  if (at < 0 || !to) return list;
+  const from = list.findIndex((s) => s.id === id);
+  const dest = list.findIndex((s) => s.id === to.id);
+  const next = [...list];
+  next.splice(dest, 0, ...next.splice(from, 1));
+  return next;
+}

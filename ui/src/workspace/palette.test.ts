@@ -55,4 +55,9 @@ describe("command palette ranking", () => {
     expect(typed.more).toBe(500 - LIMIT);
     expect(rank(many, "host-499", []).more).toBe(0);
   });
+  it("lists the Pane's Snippets after Recent, and finds one by its text", () => {
+    const snip: Entry = { id: "snippet:disk", kind: "snippet", label: "Disk use", detail: "df -h {{path:/}}", run: noop };
+    expect(labels(rank([...entries, snip], "", []))[0]).toBe("Snippets: Disk use");
+    expect(rank([...entries, snip], "df -h", []).groups[0]!.items[0]!.entry.id).toBe("snippet:disk");
+  });
 });

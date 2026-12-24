@@ -67,6 +67,8 @@ pub struct Appearance {
     /// `None` uses the theme's own accent.
     pub accent: Option<String>,
     pub density: Density,
+    /// The Snippet button bar under the Tab strip (M6-02), off by default.
+    pub snippet_bar: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -132,6 +134,7 @@ impl Default for Appearance {
             theme: "graphite".into(),
             accent: None,
             density: Density::Comfortable,
+            snippet_bar: false,
         }
     }
 }

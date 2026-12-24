@@ -13,6 +13,7 @@ import { others } from "@/workspace/broadcast";
 import { startIn } from "@/workspace/persist";
 import { createHost, getHost, TermHost } from "./host";
 import { FindBar } from "./find-bar";
+import { newSnippet, useSnippets } from "@/snippets/store";
 import { PasteGuard } from "./paste-guard";
 import { SshOverlay } from "./ssh-overlay";
 import { StatsStrip } from "./stats-strip";
@@ -70,6 +71,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
   const box = useRef<HTMLDivElement>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
+  const vaultOpen = useSnippets((s) => s.list !== null);
   const bell = useStore((s) => s.bells[paneId] ?? 0);
   const rightClick = useStore((s) => s.config.terminal.right_click);
   const pending = useStore((s) => s.pasteRequests[paneId]);
@@ -161,6 +163,11 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
           Paste <ContextMenuShortcut>Ctrl+Shift+V</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => host()?.term.selectAll()}>Select all</ContextMenuItem>
+        {vaultOpen && (
+          <ContextMenuItem disabled={!hasSelection} onSelect={() => useSnippets.getState().edit(newSnippet(host()?.term.getSelection().trimEnd() ?? ""))}>
+            New Snippet from selection
+          </ContextMenuItem>
+        )}
         <ContextMenuItem onSelect={() => host()?.copyLastOutput()}>
           Copy last command output <ContextMenuShortcut>Ctrl+Shift+O</ContextMenuShortcut>
         </ContextMenuItem>

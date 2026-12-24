@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asks, fill, offered, parse, type Snippet } from "./model";
+import { asks, fill, movePinned, offered, parse, type Snippet } from "./model";
 
 const ctx = { "profile.host": "web-1.example.net", "profile.user": "deploy", "profile.port": "22", "profile.name": "web-1", cwd: "/srv/app" };
 
@@ -65,5 +65,16 @@ describe("Pane values are not trusted blindly", () => {
   });
   it("plain values fill silently", () => {
     expect(asks("cd {{cwd}} && ls ~/x-1_2.txt", ctx)).toEqual([]);
+  });
+});
+
+describe("movePinned", () => {
+  const sn = (id: string, pinned = true): Snippet => ({ id, name: id, body: "x", tags: [], profiles: [], run: false, pinned });
+  it("moves among the shown buttons, keeping unpinned ones where they were", () => {
+    const list = [sn("a"), sn("hidden", false), sn("b"), sn("c")];
+    const shown = list.filter((s) => s.pinned);
+    expect(movePinned(list, shown, "a", 1).map((s) => s.id)).toEqual(["hidden", "b", "a", "c"]);
+    expect(movePinned(list, shown, "c", -2).map((s) => s.id)).toEqual(["c", "a", "hidden", "b"]);
+    expect(movePinned(list, shown, "a", -1)).toBe(list);
   });
 });

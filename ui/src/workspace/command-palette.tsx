@@ -5,6 +5,8 @@ import { activePane, SHORTCUTS } from "./shortcuts";
 import { rank, type Entry } from "./palette";
 import { isFtp, protocolTag } from "@/profiles/model";
 import { ADD_FORWARD } from "./forwards-popover";
+import { offered } from "@/snippets/model";
+import { newSnippet, useSnippets } from "@/snippets/store";
 
 /** Characters of `text` at `hits` are shown as matched. */
 function Marked({ text, hits, className }: { text: string; hits: number[]; className?: string }) {
@@ -47,6 +49,12 @@ function useEntries(): Entry[] {
   const profiles = useStore((s) => s.profiles);
   const themes = useStore((s) => s.themes);
   const current = useStore((s) => s.config.appearance.theme);
+  const snippets = useSnippets((s) => s.list);
+  // The Pane the palette came from: its Profile picks the Snippets offered.
+  const paneProfile = useStore((s) => {
+    const tab = s.tabs.find((t) => t.id === s.activeTab);
+    return tab?.kind === "terminal" ? (s.paneProfiles[tab.activePane]?.id ?? null) : undefined;
+  });
   return useMemo(() => {
     const st = () => useStore.getState();
     const actions: Entry[] = [
@@ -58,7 +66,17 @@ function useEntries(): Entry[] {
       { id: "action:broadcast-pane", kind: "action", label: "Broadcast Input to this Pane, or stop", run: () => st().toggleBroadcast() },
       { id: "action:quick", kind: "action", label: "Burner quick connect…", run: () => st().setQuick(true) },
       { id: "action:add-forward", kind: "action", label: "Add port forward to this Session…", run: () => window.dispatchEvent(new CustomEvent(ADD_FORWARD)) },
+      ...(snippets
+        ? [
+            { id: "action:new-snippet", kind: "action", label: "New Snippet…", run: () => useSnippets.getState().edit(newSnippet()) } satisfies Entry,
+            { id: "action:snippet-bar", kind: "action", label: "Show or hide the Snippet bar", run: () => st().updateConfig((c) => void (c.appearance.snippet_bar = !c.appearance.snippet_bar)) } satisfies Entry,
+          ]
+        : []),
     ];
+    const snippetEntries =
+      snippets && paneProfile !== undefined
+        ? offered(snippets, paneProfile).map((s): Entry => ({ id: `snippet:${s.id}`, kind: "snippet", label: s.name, detail: s.body.split("\n")[0], run: () => useSnippets.getState().run(s) }))
+        : [];
     const profileEntries = (profiles ?? []).map(
       (p): Entry => ({
         id: `profile:${p.id}`,
@@ -83,8 +101,8 @@ function useEntries(): Entry[] {
         run: () => st().updateConfig((c) => void (c.appearance.theme = t.id)),
       }),
     );
-    return [...profileEntries, ...actions, ...variants, ...themeEntries];
-  }, [profiles, themes, current]);
+    return [...profileEntries, ...snippetEntries, ...actions, ...variants, ...themeEntries];
+  }, [profiles, themes, current, snippets, paneProfile]);
 }
 
 function Palette() {
@@ -128,10 +146,10 @@ function Palette() {
         }}
       >
         <p id="palette-help" className="sr-only">
-          Search Profiles, actions and themes. Enter runs the selected one; Escape goes back to the Pane.
+          Search Profiles, Snippets, actions and themes. Enter runs the selected one; Escape goes back to the Pane.
         </p>
         <Command shouldFilter={false} value={selected} onValueChange={setSelected} loop className="rounded-none! p-0">
-          <CommandInput autoFocus value={query} onValueChange={setQuery} placeholder="Search Profiles, actions, themes…" className="text-[length:var(--text-md)] outline-none!" />
+          <CommandInput autoFocus value={query} onValueChange={setQuery} placeholder="Search Profiles, Snippets, actions, themes…" className="text-[length:var(--text-md)] outline-none!" />
           <CommandList className="max-h-[min(60vh,30rem)] p-1">
             <CommandEmpty className="py-[var(--space-lg)] text-center text-muted-foreground">Nothing matches “{query.trim()}”.</CommandEmpty>
             {groups.map((g) => (

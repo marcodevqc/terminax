@@ -16,7 +16,7 @@ export function PasteGuard({ paneId, text }: { paneId: string; text: string }) {
     useStore.getState().requestPaste(paneId, null);
     const host = getHost(paneId);
     if (paste) host?.paste(text, true);
-    else host?.focus();
+    else host?.dropPaste();
   };
 
   useEffect(() => cancel.current?.focus(), []);

@@ -237,16 +237,31 @@ export class TermHost {
   /** Paste sanitized text, asking first when it holds more than one line. */
   paste(text: string, confirmed = false) {
     const clean = sanitizePaste(text);
-    if (!clean) return;
+    if (!clean) return void (this.enterAfter = false);
     if (pasteLines(clean).length > 1 && !confirmed) return this.events.pasteRequest(clean);
     // A paste is the user's even when a click (the context menu, middle button) started it.
     this.pasting = true;
     try {
       this.term.paste(pastePayload(clean));
+      // After the paste, not inside it: a bracketed paste never runs its own newline.
+      if (this.enterAfter) this.term.input("\r");
     } finally {
       this.pasting = false;
+      this.enterAfter = false;
     }
     this.term.focus();
+  }
+
+  /** The paste guard was cancelled: nothing lands, and no Enter follows later. */
+  dropPaste() {
+    this.enterAfter = false;
+    this.focus();
+  }
+
+  /** A Snippet's text: pasted (asked first when multi-line), then Enter if it says run. */
+  typeSnippet(text: string, run: boolean) {
+    this.enterAfter = run;
+    this.paste(text);
   }
 
   copySelection() {
@@ -523,6 +538,8 @@ export class TermHost {
    * reach another Session. */
   private byUser = false;
   private pasting = false;
+  /** Press Enter once the pending paste lands (a Snippet set to run). */
+  private enterAfter = false;
 
   /** What xterm emits: to this Session, and when the user typed or pasted it, to each Pane it
    * is broadcast to. */

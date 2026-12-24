@@ -79,6 +79,8 @@ function FontPreview() {
 function Appearance() {
   const accent = useStore((s) => s.config.appearance.accent);
   const density = useStore((s) => s.config.appearance.density);
+  const bar = useStore((s) => s.config.appearance.snippet_bar);
+  const id = useId();
   const theme = useStore((s) => activeTheme(s));
   const swatches = Array.from(new Set([theme.accent, ...theme.ansi.slice(9, 15)].filter((c): c is string => !!c)));
   return (
@@ -112,6 +114,9 @@ function Appearance() {
         </Row>
         <Row label="Density" hint="Height of the tab and status bars.">
           <Choice label="Density" value={density} options={[["comfortable", "Comfortable"], ["compact", "Compact"]]} onChange={(v) => set((c) => void (c.appearance.density = v))} />
+        </Row>
+        <Row label="Snippet button bar" htmlFor={`${id}-bar`} hint="Pinned Snippets under the Tabs, one click to type them. Needs the Vault unlocked.">
+          <Switch id={`${id}-bar`} checked={bar} onCheckedChange={(v) => set((c) => void (c.appearance.snippet_bar = v))} />
         </Row>
       </div>
     </Section>
