@@ -91,6 +91,8 @@ pub struct Store {
     pub workspace: Option<crate::workspace::Workspace>,
     pub snippets: Vec<crate::snippet::Snippet>,
     pub rules: crate::highlight::Rules,
+    /// Logins shared by Profiles (M6-08).
+    pub logins: Vec<crate::profile::SharedLogin>,
 }
 
 impl Store {
@@ -433,6 +435,13 @@ mod tests {
             );
             assert!(s.snippets.is_empty(), "nor Snippets");
             assert_eq!(s.rules, Default::default(), "nor highlight rules");
+            assert!(
+                s.logins.is_empty()
+                    && s.profiles
+                        .iter()
+                        .all(|p| p.login_id.is_none() && p.log.is_none()),
+                "nor Logins or session logs"
+            );
             v.save().unwrap();
         }
     }

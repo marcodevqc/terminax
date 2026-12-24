@@ -46,7 +46,66 @@ export type Profile = {
   forwards?: Forward[];
   /** Log each Session made from it (ADR 0018); never a Burner one. */
   log?: LogSpec | null;
+  /** The shared Login whose user, login methods and key it uses (M6-08); the backend copies
+   * them into these fields whenever either is saved. */
+  login_id?: string | null;
 };
+
+/** A Login (M6-08): a user, login methods and key several SSH Profiles share. */
+export type SharedLogin = { id: string; name: string; user: string; logins: Login[]; key: string | null };
+
+/** The fields bulk edit changes (M6-08). */
+export type BulkField = "folder" | "tags" | "color" | "login_id" | "route" | "stats";
+export const MIXED = Symbol("mixed");
+
+/** The value every Profile has for `k`, or MIXED. */
+export function shared<K extends BulkField>(list: Profile[], k: K): Profile[K] | typeof MIXED {
+  const norm = (p: Profile) => JSON.stringify(k === "tags" ? [...p.tags].sort() : (p[k] ?? null));
+  const first = list[0];
+  if (!first) return MIXED;
+  return list.every((p) => norm(p) === norm(first)) ? (first[k] ?? null) as Profile[K] : MIXED;
+}
+
+/** Each Profile with only the edited fields changed. A Login goes only to SSH Profiles, Tor
+ * only where it is offered (not FTP); a Profile leaving its Login keeps the fields it had. */
+export function bulkApply(list: Profile[], patch: Partial<Pick<Profile, BulkField>>, logins: SharedLogin[] = []): Profile[] {
+  return list.map((p) => {
+    const next: Profile = { ...p };
+    if ("folder" in patch) next.folder = (patch.folder ?? "").trim();
+    if ("tags" in patch) next.tags = patch.tags ?? [];
+    if ("color" in patch) next.color = patch.color ?? null;
+    if ("stats" in patch && !isFtp(p.protocol ?? "ssh")) next.stats = patch.stats ?? null;
+    if ("route" in patch && !(patch.route?.kind === "tor" && isFtp(p.protocol ?? "ssh"))) next.route = patch.route;
+    if ("login_id" in patch && (p.protocol ?? "ssh") === "ssh") {
+      const l = logins.find((x) => x.id === patch.login_id);
+      next.login_id = l ? l.id : null;
+      if (l) Object.assign(next, { user: l.user, logins: l.logins, key: l.key });
+    }
+    return next;
+  });
+}
+
+/** Logins for imported SSH Profiles: one per user, login methods and key that two or more of
+ * them share, named after the user. Returns the Logins and the Profiles using them. */
+export function groupLogins(list: Profile[], have: SharedLogin[] = []): { logins: SharedLogin[]; profiles: Profile[] } {
+  const groups = new Map<string, Profile[]>();
+  for (const p of list) {
+    if ((p.protocol ?? "ssh") !== "ssh" || !p.user || p.login_id) continue;
+    const k = JSON.stringify([p.user, p.logins, p.key]);
+    groups.set(k, [...(groups.get(k) ?? []), p]);
+  }
+  const logins: SharedLogin[] = [];
+  const using = new Map<string, string>();
+  for (const [k, ps] of groups) {
+    if (ps.length < 2) continue;
+    const [user, methods, key] = JSON.parse(k) as [string, Login[], string | null];
+    const same = have.find((l) => JSON.stringify([l.user, l.logins, l.key]) === k);
+    const l = same ?? { id: newId(), name: user, user, logins: methods, key };
+    if (!same) logins.push(l);
+    for (const p of ps) using.set(p.id, l.id);
+  }
+  return { logins, profiles: list.map((p) => (using.has(p.id) ? { ...p, login_id: using.get(p.id)! } : p)) };
+}
 
 export type LogSpec = { folder: string; raw: boolean; stamps: boolean };
 
@@ -143,7 +202,7 @@ export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
   if (protocol === "ssh") return { ...f, protocol, port, logins: f.logins.filter((l) => l !== "anonymous").length ? f.logins.filter((l) => l !== "anonymous") : ["password"] };
   const logins: Login[] = protocol === "telnet" ? [] : f.logins.includes("anonymous") ? ["anonymous"] : ["password"];
   const route = protocol.startsWith("ftp") && f.route?.kind === "tor" ? { kind: "direct" as const } : f.route;
-  return { ...f, protocol, port, logins, key: null, jump: null, follow: null, plain_ok: false, route, forwards: [], log: protocol.startsWith("ftp") ? null : f.log };
+  return { ...f, protocol, port, logins, key: null, jump: null, follow: null, plain_ok: false, route, forwards: [], login_id: null, log: protocol.startsWith("ftp") ? null : f.log };
 }
 
 /** What the dialog edits: the port and tags as typed. */

@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -10,7 +9,8 @@ import { pickDownloadFolder } from "@/files/ipc";
 import { LOG_NOTE } from "@/terminal/log-dialog";
 import { useStore } from "@/store";
 import { ForwardsField, RouteField } from "./route-fields";
-import { allFolders, fromForm, isFtp, jumpCandidates, loginRows, LOGINS, moveLogin, PROTOCOLS, toggleLogin, validate, withProtocol, type FormErrors, type Profile, type ProfileForm, type Protocol } from "./model";
+import { LoginMethods } from "./login-methods";
+import { allFolders, fromForm, isFtp, jumpCandidates, PROTOCOLS, validate, withProtocol, type FormErrors, type Profile, type ProfileForm, type Protocol } from "./model";
 
 export const SWATCHES = ["#e06c75", "#d19a66", "#e5c07b", "#98c379", "#56b6c2", "#61afef", "#c678dd", "#abb2bf"];
 
@@ -86,9 +86,11 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
   };
 
   const jumps = jumpCandidates(profiles, f.id);
-  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow`, protocol: `${id}-protocol`, stats: `${id}-stats`, log: `${id}-log`, logFolder: `${id}-logfolder` };
+  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow`, protocol: `${id}-protocol`, stats: `${id}-stats`, shared: `${id}-shared`, log: `${id}-log`, logFolder: `${id}-logfolder` };
   const ssh = f.protocol === "ssh";
   const serverStats = useStore((s) => s.config.terminal.server_stats);
+  const logins = useStore((s) => s.logins) ?? [];
+  const shared = f.login_id ? logins.find((l) => l.id === f.login_id) : undefined;
   const plain = f.protocol === "telnet" || f.protocol === "ftp";
 
   return (
@@ -124,6 +126,31 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
             </Field>
           </div>
 
+          {ssh && !!logins.length && (
+            <Field id={ids.shared} label="Login" hint={shared ? `User, login methods and key come from the Login “${shared.name}”. Change them there, in the Vault Tab, for every Profile that uses it.` : "A Login shares one user, login methods and key between Profiles."}>
+              <Select
+                value={shared?.id ?? "__own"}
+                onValueChange={(v) => {
+                  const l = logins.find((x) => x.id === v);
+                  update(l ? { ...f, login_id: l.id, user: l.user, logins: l.logins, key: l.key } : { ...f, login_id: null });
+                }}
+              >
+                <SelectTrigger id={ids.shared} className="w-full" aria-describedby={`${ids.shared}-hint`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__own">Its own, set below</SelectItem>
+                  {logins.map((l) => (
+                    <SelectItem key={l.id} value={l.id}>
+                      {l.name} ({l.user})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
+
+          <fieldset disabled={!!shared} className="contents">
           {f.protocol === "telnet" ? (
             <p className="text-muted-foreground">The server asks for your user name and password in the terminal. Terminax never types them for you over Telnet.</p>
           ) : (
@@ -173,33 +200,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
           {ssh && (
           <fieldset className="grid gap-[var(--space-3xs)]" aria-describedby={errors.logins ? `${ids.logins}-err` : `${ids.logins}-hint`}>
             <legend className="mb-[var(--space-3xs)] text-foreground">Log in with</legend>
-            <ol className="m-0 grid list-none rounded-[var(--radius-sm)] border border-border p-0">
-              {loginRows(f.logins).map(({ login, on }, i) => {
-                const label = LOGINS.find(([l]) => l === login)![1];
-                const pos = f.logins.indexOf(login);
-                return (
-                  <li key={login} className="flex items-center gap-[var(--space-xs)] border-border px-[var(--space-sm)] py-[var(--space-3xs)] not-first:border-t">
-                    <label className="flex flex-1 items-center gap-[var(--space-xs)]">
-                      <input
-                        type="checkbox"
-                        checked={on}
-                        onChange={() => set("logins", toggleLogin(f.logins, login))}
-                        aria-invalid={errors.logins && i === 0 ? true : undefined}
-                        className="size-4 accent-[var(--color-accent)]"
-                      />
-                      <span className={on ? "text-foreground" : "text-muted-foreground"}>{label}</span>
-                    </label>
-                    {on && <span className="font-mono text-muted-foreground tabular-nums">{pos + 1}</span>}
-                    <Button type="button" variant="ghost" size="icon-sm" aria-label={`Try ${label} earlier`} disabled={!on || pos === 0} className={on ? undefined : "invisible"} onClick={() => set("logins", moveLogin(f.logins, login, -1))}>
-                      <ChevronUp aria-hidden />
-                    </Button>
-                    <Button type="button" variant="ghost" size="icon-sm" aria-label={`Try ${label} later`} disabled={!on || pos === f.logins.length - 1} className={on ? undefined : "invisible"} onClick={() => set("logins", moveLogin(f.logins, login, 1))}>
-                      <ChevronDown aria-hidden />
-                    </Button>
-                  </li>
-                );
-              })}
-            </ol>
+            <LoginMethods value={f.logins} onChange={(v) => set("logins", v)} invalid={!!errors.logins} />
             {errors.logins ? (
               <p id={`${ids.logins}-err`} className="text-[var(--color-error)]">
                 {errors.logins}
@@ -211,6 +212,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
             )}
           </fieldset>
           )}
+          </fieldset>
 
           <Field id={ids.name} label="Name" error={errors.name} hint="Shown in the sidebar and on the Tab. Empty uses the host.">
             <Input id={ids.name} value={f.name} onChange={(e) => set("name", e.target.value)} placeholder={f.host.trim() || "prod-web-1"} autoComplete="off" {...described(ids.name, errors.name, true)} />

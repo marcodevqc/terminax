@@ -62,6 +62,14 @@ _Avoid_: Syntax highlighting, colouriser
 A pattern with an action (notify, bell, or type text) that fires once for each finished line of output that matches it.
 _Avoid_: Expect script, auto-response
 
+**Login**:
+A named user, SSH login methods and key kept in the **Vault** and shared by SSH **Profiles**; saving it changes every Profile that uses it, and deleting it leaves each with those fields as its own.
+_Avoid_: Credential, account, identity
+
+**Macro**:
+A **Snippet** recorded from what was typed into a **Pane**, replayed line by line; `{{wait:text}}` lines wait for output, and a line typed without echo is kept as `{{password}}`.
+_Avoid_: Script, expect script
+
 **Session log**:
 A file, in a folder the user picked, of what one **Session** showed: plain text as it read on screen (optionally timed per line) or raw bytes for replay. On only when asked for, per **Profile** or per open **Pane**; never for a **Burner Session** (ADR 0018).
 _Avoid_: Transcript, recording, audit log

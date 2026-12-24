@@ -1,4 +1,5 @@
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { BulkEdit } from "./bulk-edit";
 import { ChevronRight, Import, Plus, Search, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -45,11 +46,12 @@ type Actions = {
   /** Drag a Profile to a folder row, or to the empty list for no folder. */
   drag: (id: string, e: React.PointerEvent) => void;
   filtering: boolean;
+  click: (i: Item, e: React.MouseEvent) => void;
 };
 
-type RowProps = { i: Item; setSize: number; pos: number; selected: boolean; act: RefObject<Actions>; children?: ReactNode };
+type RowProps = { i: Item; setSize: number; pos: number; selected: boolean; picked?: boolean; act: RefObject<Actions>; children?: ReactNode };
 
-const Row = memo(function Row({ i, setSize, pos, selected, act, children }: RowProps) {
+const Row = memo(function Row({ i, setSize, pos, selected, picked, act, children }: RowProps) {
   const a = () => act.current;
   const common = {
     "data-key": i.key,
@@ -57,7 +59,8 @@ const Row = memo(function Row({ i, setSize, pos, selected, act, children }: RowP
     "aria-level": i.level,
     "aria-setsize": setSize,
     "aria-posinset": pos,
-    "aria-selected": selected,
+    // With Profiles picked for bulk edit (M6-08), selection is the pick; otherwise the focus.
+    "aria-selected": picked ?? selected,
     tabIndex: selected ? 0 : -1,
     onFocus: (e: React.FocusEvent) => e.target === e.currentTarget && a().setFocusKey(i.key),
     className: itemFocus,
@@ -98,8 +101,8 @@ const Row = memo(function Row({ i, setSize, pos, selected, act, children }: RowP
         e.stopPropagation();
         a().drag(p.id, e);
       }}
-      onClick={() => a().focus(i.key)}
-      onDoubleClick={(e) => a().open(i, e.ctrlKey || e.metaKey)}
+      onClick={(e) => a().click(i, e)}
+      onDoubleClick={(e) => !e.shiftKey && a().open(i, e.ctrlKey || e.metaKey)}
       title={`${p.protocol && p.protocol !== "ssh" ? `${protocolTag(p.protocol)}://` : ""}${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`}
     >
       <div className={rowBase} style={{ paddingLeft: `calc(var(--space-xs) + ${(i.level - 1) * 16 + (i.level === 2 ? 6 : 0)}px)` }}>
@@ -118,6 +121,10 @@ function Tree({ profiles }: { profiles: Profile[] }) {
   const [deleting, setDeleting] = useState<Profile | null>(null);
   const [menu, setMenu] = useState<Item | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Profiles picked with Ctrl/Shift+click or Space, for editing many at once (M6-08).
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const [bulk, setBulk] = useState<Profile[] | null>(null);
   const treeRef = useRef<HTMLUListElement>(null);
   const { openProfile, saveProfile } = useStore.getState();
 
@@ -196,6 +203,30 @@ function Tree({ profiles }: { profiles: Profile[] }) {
     if (p && p.folder !== folder) void run(() => saveProfile(moveToFolder(p, folder)));
   };
 
+  const togglePick = (id: string) =>
+    setPicked((s) => {
+      const n = new Set(s);
+      if (!n.delete(id)) n.add(id);
+      return n;
+    });
+  const click = (i: Item, e: React.MouseEvent) => {
+    focus(i.key);
+    if (i.kind !== "profile") return;
+    const id = i.profile.id;
+    if (e.shiftKey && anchor) {
+      const shownIds = items.flatMap((x) => (x.kind === "profile" ? [x.profile.id] : []));
+      const [a, b] = [shownIds.indexOf(anchor), shownIds.indexOf(id)].sort((x, y) => x - y);
+      if (a! >= 0) setPicked(new Set(shownIds.slice(a, b! + 1)));
+    } else if (e.ctrlKey || e.metaKey) {
+      togglePick(id);
+      setAnchor(id);
+    } else {
+      if (picked.size) setPicked(new Set());
+      setAnchor(id);
+    }
+  };
+  const pickedProfiles = profiles.filter((p) => picked.has(p.id));
+
   const onKeyDown = (e: KeyboardEvent) => {
     const i = items.indexOf(current);
     const ctrl = e.ctrlKey || e.metaKey;
@@ -216,6 +247,8 @@ function Tree({ profiles }: { profiles: Profile[] }) {
         else if (current.kind === "profile" && current.parent) next = items.find((x) => x.key === current.parent);
         break;
       case "Enter": open(current, ctrl); break;
+      case " ": if (current.kind === "profile") (togglePick(current.profile.id), setAnchor(current.profile.id)); break;
+      case "Escape": if (!picked.size) return; setPicked(new Set()); break;
       case "F2": if (current.kind === "profile") edit(current.profile); break;
       case "Delete": if (current.kind === "profile") setDeleting(current.profile); break;
       case "d":
@@ -239,9 +272,9 @@ function Tree({ profiles }: { profiles: Profile[] }) {
   // Rows are memoized and reach these through a ref, so a keystroke in the filter re-renders
   // only the rows whose props changed (500 Profiles must filter within a frame).
   const act = useRef<Actions>(null!);
-  act.current = { focus, open, toggle, setFocusKey, drag, filtering };
+  act.current = { focus, open, toggle, setFocusKey, drag, filtering, click };
   const row = (i: Item, setSize: number, pos: number, children?: React.ReactNode) => (
-    <Row key={i.key} i={i} setSize={setSize} pos={pos} selected={i.key === current.key} act={act}>
+    <Row key={i.key} i={i} setSize={setSize} pos={pos} selected={i.key === current.key} picked={picked.size ? i.kind === "profile" && picked.has(i.profile.id) : undefined} act={act}>
       {children}
     </Row>
   );
@@ -291,6 +324,19 @@ function Tree({ profiles }: { profiles: Profile[] }) {
         )}
       </div>
 
+      {picked.size > 0 && (
+        <div className="mx-[var(--space-sm)] mb-[var(--space-2xs)] flex items-center gap-[var(--space-2xs)] rounded-[var(--radius-sm)] border border-[var(--color-accent)] px-[var(--space-xs)] py-[var(--space-3xs)]">
+          <span className="flex-1 text-foreground" aria-live="polite">
+            {picked.size} selected
+          </span>
+          <Button size="sm" variant="ghost" className="h-6 px-2" disabled={pickedProfiles.length < 2} onClick={() => setBulk(pickedProfiles)}>
+            Edit…
+          </Button>
+          <Button size="sm" variant="ghost" className="h-6 px-2" onClick={() => setPicked(new Set())}>
+            Clear
+          </Button>
+        </div>
+      )}
       <ContextMenu onOpenChange={(o) => !o && setMenu(null)}>
         <ContextMenuTrigger asChild>
           <div
@@ -302,7 +348,7 @@ function Tree({ profiles }: { profiles: Profile[] }) {
               if (i) setFocusKey(i.key);
             }}
           >
-            <ul ref={treeRef} id="profile-tree" role="tree" aria-label="Profiles" onKeyDown={onKeyDown} className="grid grid-cols-1">
+            <ul ref={treeRef} id="profile-tree" role="tree" aria-label="Profiles" aria-multiselectable={picked.size > 0 || undefined} onKeyDown={onKeyDown} className="grid grid-cols-1">
               {items
                 .filter((i) => i.level === 1)
                 .map((i, n) => {
@@ -345,6 +391,7 @@ function Tree({ profiles }: { profiles: Profile[] }) {
               )}
               <ContextMenuItem onSelect={() => openProfile(menu.profile.id, false, { burner: true })}>Open as Burner</ContextMenuItem>
               <ContextMenuSeparator />
+              {picked.size > 1 && picked.has(menu.profile.id) && <ContextMenuItem onSelect={() => setBulk(pickedProfiles)}>Edit {picked.size} Profiles…</ContextMenuItem>}
               <ContextMenuItem onSelect={() => edit(menu.profile)}>Edit <ContextMenuShortcut>F2</ContextMenuShortcut></ContextMenuItem>
               <ContextMenuItem onSelect={() => void run(() => saveProfile(duplicate(menu.profile)))}>Duplicate <ContextMenuShortcut>Ctrl+D</ContextMenuShortcut></ContextMenuItem>
               <ContextMenuItem variant="destructive" onSelect={() => setDeleting(menu.profile)}>Delete <ContextMenuShortcut>Del</ContextMenuShortcut></ContextMenuItem>
@@ -375,6 +422,15 @@ function Tree({ profiles }: { profiles: Profile[] }) {
       )}
 
       {dialog && <ProfileDialog mode={dialog.mode} initial={dialog.form} onClose={() => setDialog(null)} />}
+      {bulk && (
+        <BulkEdit
+          profiles={bulk}
+          onClose={() => {
+            setBulk(null);
+            setPicked(new Set());
+          }}
+        />
+      )}
       {deleting && <DeleteDialog profile={deleting} onClose={() => setDeleting(null)} onDeleted={() => {
         // The focused row is gone: move to its neighbour once the dialog has let go of focus.
         const n = items.findIndex((x) => x.key === `p:${deleting.id}`);

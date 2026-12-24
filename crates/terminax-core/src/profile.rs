@@ -93,6 +93,90 @@ pub struct Profile {
     /// Log each Session made from it (ADR 0018); never for a Burner Session.
     #[serde(default)]
     pub log: Option<LogSpec>,
+    /// The shared Login (M6-08) whose user, login methods and key it uses. They are copied in
+    /// when either is saved, so everything that connects reads the Profile's own fields.
+    #[serde(default)]
+    pub login_id: Option<String>,
+}
+
+/// A Login (M6-08): a user, login methods and key that several SSH Profiles share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedLogin {
+    pub id: String,
+    pub name: String,
+    pub user: String,
+    pub logins: Vec<Login>,
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+pub const MAX_LOGINS: usize = 500;
+
+/// The limits a list of Logins must keep before it goes into the Vault.
+pub fn validate_logins(all: &[SharedLogin]) -> Result<()> {
+    if all.len() > MAX_LOGINS {
+        return Err(bad("more than 500 Logins"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for l in all {
+        let id_ok = !l.id.is_empty()
+            && l.id.len() <= 64
+            && l.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !id_ok || !ids.insert(l.id.as_str()) {
+            return Err(bad("a Login id is malformed or repeats"));
+        }
+        if l.name.trim().is_empty() || !text(&l.name, 100) {
+            return Err(bad("a Login needs a name of up to 100 characters"));
+        }
+        // An SSH Profile's rules, which the Login's fields become.
+        let probe = Profile {
+            user: l.user.clone(),
+            logins: l.logins.clone(),
+            key: l.key.clone(),
+            login_id: None,
+            ..probe()
+        };
+        probe.validate()?;
+    }
+    Ok(())
+}
+
+/// A valid SSH Profile to check shared fields against.
+fn probe() -> Profile {
+    Profile {
+        id: "probe".into(),
+        name: "probe".into(),
+        protocol: Protocol::Ssh,
+        host: "probe".into(),
+        port: 22,
+        user: String::new(),
+        logins: vec![Login::Password],
+        key: None,
+        jump: None,
+        folder: String::new(),
+        tags: Vec::new(),
+        color: None,
+        follow: None,
+        plain_ok: false,
+        stats: None,
+        route: Route::Direct,
+        forwards: Vec::new(),
+        log: None,
+        login_id: None,
+    }
+}
+
+impl Profile {
+    /// This Profile with Login `l`'s fields.
+    pub fn with_login(&self, l: &SharedLogin) -> Profile {
+        Profile {
+            user: l.user.clone(),
+            logins: l.logins.clone(),
+            key: l.key.clone(),
+            login_id: Some(l.id.clone()),
+            ..self.clone()
+        }
+    }
 }
 
 /// Where and how a Profile's Sessions are logged (M6-06).
@@ -282,6 +366,9 @@ impl Profile {
         if seen.len() != self.logins.len() {
             return Err(bad("choose each login method once"));
         }
+        if self.login_id.is_some() && self.protocol != Protocol::Ssh {
+            return Err(bad("only SSH Profiles can use a shared Login"));
+        }
         match self.protocol {
             Protocol::Ssh => {
                 if self.logins.is_empty() || self.logins.contains(&Login::Anonymous) {
@@ -420,6 +507,7 @@ pub(crate) fn sample(id: &str) -> Profile {
         route: Route::Direct,
         forwards: Vec::new(),
         log: None,
+        login_id: None,
     }
 }
 

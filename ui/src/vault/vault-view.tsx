@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { vaultCreate, vaultUnlock } from "@/lib/ipc";
 import { useStore } from "@/store";
 import { KeysPanel } from "./keys-panel";
+import { LoginsPanel } from "@/profiles/logins-panel";
 import { SnippetsPanel } from "@/snippets/snippets-panel";
 import { RulesPanel } from "@/highlights/rules-panel";
 import { strength } from "./strength";
@@ -236,6 +237,7 @@ export function VaultView() {
         {mode === "open" && (
           <div className="md:col-span-2">
             <KeysPanel />
+            <LoginsPanel />
           </div>
         )}
         {mode === "open" && (

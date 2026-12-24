@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { autoLog, forget, startLog } from "@/terminal/logs";
-import { configLoad, configSave, profileDelete, profileSave, profilesList, recentProfiles, themeDelete, themeImport, themesList, vaultLock, vaultStatus, vaultUnlockKeychain, type ForwardStatus, type OpenOpts, type VaultStatus } from "@/lib/ipc";
-import { isFtp, type Profile } from "@/profiles/model";
+import { configLoad, configSave, loginsList, loginsSave, profileDelete, profileSave, profilesList, profilesSave, recentProfiles, themeDelete, themeImport, themesList, vaultLock, vaultStatus, vaultUnlockKeychain, type ForwardStatus, type OpenOpts, type VaultStatus } from "@/lib/ipc";
+import { isFtp, type Profile, type SharedLogin } from "@/profiles/model";
 import { toggle, toggleAll } from "@/workspace/broadcast";
 import { applyChrome, deriveChrome, type Chrome } from "@/theme/chrome";
 import { DEFAULT_CONFIG, type Config, type Theme } from "@/theme/types";
@@ -83,6 +83,10 @@ type State = {
   /** Re-read the recent Profiles after a connection. */
   refreshRecent: () => Promise<void>;
   saveProfile: (p: Profile) => Promise<void>;
+  /** Shared Logins (M6-08); null while the Vault is locked. */
+  logins: SharedLogin[] | null;
+  saveProfiles: (list: Profile[]) => Promise<void>;
+  saveLogins: (list: SharedLogin[]) => Promise<void>;
   deleteProfile: (id: string) => Promise<void>;
   /** In a new Tab, or with `split` beside the active Pane. `null` opens the local shell. */
   openProfile: (id: string | null, split: boolean, opts?: OpenOpts) => void;
@@ -166,6 +170,7 @@ export const useStore = create<State>((set, get) => {
     hud: false,
     vault: null,
     profiles: null,
+    logins: null,
     paneProfiles: {},
     paneOpts: {},
     quick: false,
@@ -186,7 +191,7 @@ export const useStore = create<State>((set, get) => {
       const vault = await vaultStatus();
       // Keychain unlock is silent: on any failure the user just sees the password field later.
       if (vault.exists && vault.keychain && (await vaultUnlockKeychain().catch(() => false))) vault.unlocked = true;
-      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null, recent: vault.unlocked ? await recentProfiles().catch(() => []) : [] });
+      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null, logins: vault.unlocked ? await loginsList().catch(() => []) : null, recent: vault.unlocked ? await recentProfiles().catch(() => []) : [] });
     },
 
     newTab(paneId) {
@@ -232,7 +237,7 @@ export const useStore = create<State>((set, get) => {
 
     async refreshVault() {
       const vault = await vaultStatus();
-      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null, recent: vault.unlocked ? await recentProfiles().catch(() => []) : [] });
+      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null, logins: vault.unlocked ? await loginsList().catch(() => []) : null, recent: vault.unlocked ? await recentProfiles().catch(() => []) : [] });
     },
 
     async lockVault() {
@@ -385,6 +390,17 @@ export const useStore = create<State>((set, get) => {
     async saveProfile(p) {
       await profileSave(p);
       set({ profiles: await profilesList() });
+    },
+
+    async saveProfiles(list) {
+      await profilesSave(list);
+      set({ profiles: await profilesList() });
+    },
+
+    async saveLogins(list) {
+      await loginsSave(list);
+      // Profiles using a changed or deleted Login changed with it.
+      set({ logins: list, profiles: await profilesList() });
     },
 
     async deleteProfile(id) {

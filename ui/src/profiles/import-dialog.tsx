@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { inTauri } from "@/lib/ipc";
 import { useStore } from "@/store";
+import { groupLogins } from "./model";
 import { address, byFolder, importApply, importPreview, initialSelection, isWindows, keysInUse, withJumps, withoutJumps, type KeyFile, type Preview, type Source, type Summary } from "./import";
 import { protocolTag } from "./model";
 
@@ -128,6 +129,8 @@ function Review({ source, preview, onBack, onDone, onCancel }: { source: Source;
   const [phrases, setPhrases] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Profiles that share a user, login methods and key get one shared Login (M6-08).
+  const [share, setShare] = useState(false);
   const groups = useMemo(() => byFolder(plan), [plan]);
   const used = useMemo(() => new Set(keysInUse(plan, preview.keys, selected).map((k) => k.path)), [plan, preview.keys, selected]);
   const dupes = plan.profiles.filter((p) => p.duplicate).length;
@@ -145,8 +148,17 @@ function Review({ source, preview, onBack, onDone, onCancel }: { source: Source;
       const keys = preview.keys
         .filter((k) => used.has(k.path))
         .map((k) => ({ path: k.path, keepFile: !k.putty && keepFile.has(k.path), passphrase: k.encrypted && k.putty ? (phrases[k.path] ?? "") : null }));
+      const before = new Set((useStore.getState().profiles ?? []).map((p) => p.id));
       const summary = await importApply(preview.token, [...selected].sort((a, b) => a - b), keys);
       await useStore.getState().refreshVault();
+      if (share) {
+        const st = useStore.getState();
+        const added = (st.profiles ?? []).filter((p) => !before.has(p.id));
+        const { logins, profiles } = groupLogins(added, st.logins ?? []);
+        if (logins.length) await st.saveLogins([...(st.logins ?? []), ...logins]);
+        const grouped = profiles.filter((p) => p.login_id);
+        if (grouped.length) await st.saveProfiles(grouped);
+      }
       onDone(summary);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -226,6 +238,13 @@ function Review({ source, preview, onBack, onDone, onCancel }: { source: Source;
           {error}
         </p>
       )}
+      <label className="flex items-start gap-[var(--space-xs)]">
+        <input type="checkbox" className="mt-1 size-4 accent-[var(--color-accent)]" checked={share} onChange={(e) => setShare(e.target.checked)} />
+        <span>
+          Share one Login between SSH Profiles with the same user, login methods and key
+          <span className="block text-muted-foreground">Then changing it in the Vault Tab changes all of them.</span>
+        </span>
+      </label>
       <DialogFooter className="items-center sm:justify-between">
         <Button variant="ghost" onClick={onBack} disabled={busy}>
           Back

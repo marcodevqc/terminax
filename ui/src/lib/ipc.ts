@@ -4,7 +4,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Config, ShellSpec, Theme } from "@/theme/types";
 import { DEFAULT_CONFIG } from "@/theme/types";
-import type { Forward, Profile, Route } from "@/profiles/model";
+import type { Forward, Profile, Route, SharedLogin } from "@/profiles/model";
 import builtinThemes from "../../../crates/terminax-core/src/themes.json";
 import type { Snippet } from "@/snippets/model";
 import type { Rules } from "@/highlights/model";
@@ -327,6 +327,11 @@ export const recentProfiles = () => (inTauri ? invoke<string[]>("recent_profiles
 export const profileSetPlainOk = (p: Profile) =>
   inTauri ? invoke<void>("profile_set_plain_ok", { id: p.id, protocol: p.protocol ?? "ssh", host: p.host, port: p.port }) : demoProfiles.save({ ...p, plain_ok: true });
 export const profileDelete = (id: string) => (inTauri ? invoke<void>("profile_delete", { id }) : demoProfiles.remove(id));
+/** Several at once, all or none (bulk edit, M6-08). */
+export const profilesSave = (profiles: Profile[]) => (inTauri ? invoke<void>("profiles_save", { profiles }) : demoProfiles.saveMany(profiles));
+export const loginsList = () => (inTauri ? invoke<SharedLogin[]>("logins_list") : demoProfiles.logins());
+/** Replaces the Logins; the backend copies each into the Profiles that use it. */
+export const loginsSave = (logins: SharedLogin[]) => (inTauri ? invoke<void>("logins_save", { logins }) : demoProfiles.saveLogins(logins));
 
 // shortcut: browser-preview Profiles, in memory; `?profiles=500` seeds many for the filter check.
 const demoProfiles = (() => {
@@ -358,6 +363,7 @@ const demoProfiles = (() => {
     if (!(await demoVault.status()).unlocked) throw new Error("Unlock the Vault first");
   };
   let history: string[] = [];
+  let logins: SharedLogin[] = [];
   return {
     list: async () => (await unlocked(), structuredClone(all)),
     save: async (p: Profile) => {
@@ -371,6 +377,25 @@ const demoProfiles = (() => {
     recent: async () => (await unlocked(), history.filter((h) => all.some((p) => p.id === h))),
     remember: (id: string) => void (history = [id, ...history.filter((h) => h !== id)].slice(0, 50)),
     forgetKey: (id: string) => void (all = all.map((x) => (x.key === id ? { ...x, key: null } : x))),
+    saveMany: async (ps: Profile[]) => {
+      await unlocked();
+      const login = (p: Profile) => logins.find((l) => l.id === p.login_id);
+      for (const p of ps) {
+        const l = login(p);
+        const q = l ? { ...p, user: l.user, logins: l.logins, key: l.key } : p;
+        all = all.some((x) => x.id === q.id) ? all.map((x) => (x.id === q.id ? q : x)) : [...all, q];
+      }
+    },
+    logins: async () => (await unlocked(), structuredClone(logins)),
+    saveLogins: async (next: SharedLogin[]) => {
+      await unlocked();
+      logins = structuredClone(next);
+      all = all.map((p) => {
+        if (!p.login_id) return p;
+        const l = logins.find((x) => x.id === p.login_id);
+        return l ? { ...p, user: l.user, logins: l.logins, key: l.key } : { ...p, login_id: null };
+      });
+    },
   };
 })();
 

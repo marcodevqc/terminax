@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blank, buildTree, forwardError, forwardText, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, OWN_TOR, parseQuick, routeChoice, routeLabel, sessionRoute, toggleLogin, validate, withProtocol, type Forward, type Profile } from "./model";
+import { blank, buildTree, forwardError, forwardText, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, OWN_TOR, parseQuick, routeChoice, routeLabel, sessionRoute, toggleLogin, validate, withProtocol, bulkApply, groupLogins, MIXED, shared, type Forward, type Profile, type SharedLogin } from "./model";
 
 const form = (over: Partial<ReturnType<typeof blank>> = {}) => ({ ...blank(), host: "prod.example.com", ...over });
 
@@ -212,5 +212,43 @@ describe("forwards", () => {
     expect(forwardText(f())).toBe("-L 8080:db:5432");
     expect(forwardText(f({ kind: "remote", allInterfaces: true }))).toBe("-R *:8080:db:5432");
     expect(forwardText(f({ kind: "dynamic" }))).toBe("-D 8080");
+  });
+});
+
+describe("editing many Profiles", () => {
+  const a: Profile = { ...p("a", "web1", "Prod", ["web", "eu"]), color: "#d9a441", stats: true };
+  const b: Profile = { ...p("b", "web2", "Prod", ["eu", "web"]), color: null, route: { kind: "tor" } };
+  const ftp: Profile = { ...p("f", "files", "Prod"), protocol: "ftp", port: 21 };
+
+  it("shows shared values, and mixed ones as mixed", () => {
+    expect(shared([a, b], "folder")).toBe("Prod");
+    expect(shared([a, b], "tags")).toEqual(["web", "eu"]);
+    expect(shared([a, b], "color")).toBe(MIXED);
+    expect(shared([a, b], "route")).toBe(MIXED);
+  });
+
+  it("changes only the fields edited, leaving every other one exactly as it was", () => {
+    const [na, nb] = bulkApply([a, b], { folder: " Staging " });
+    expect(na).toEqual({ ...a, folder: "Staging" });
+    expect(nb).toEqual({ ...b, folder: "Staging" });
+    expect(bulkApply([a, b], {})).toEqual([a, b]);
+  });
+
+  it("a Login goes to SSH Profiles only and brings its fields; Tor never to FTP", () => {
+    const ops: SharedLogin = { id: "ops", name: "Ops", user: "root", logins: ["agent"], key: null };
+    const [na, nf] = bulkApply([a, ftp], { login_id: "ops", route: { kind: "tor" } }, [ops]);
+    expect(na).toMatchObject({ login_id: "ops", user: "root", logins: ["agent"], route: { kind: "tor" } });
+    expect(nf).toEqual(ftp);
+    const [own] = bulkApply([na!], { login_id: null }, [ops]);
+    expect(own).toMatchObject({ login_id: null, user: "root" });
+  });
+
+  it("groups imported Profiles that share a user and login into one Login", () => {
+    const c = { ...p("c", "db"), user: "admin" };
+    const { logins, profiles } = groupLogins([a, b, c, ftp]);
+    expect(logins).toHaveLength(1);
+    expect(logins[0]).toMatchObject({ name: "deploy", user: "deploy", logins: ["password"] });
+    expect(profiles.map((x) => x.login_id ?? null)).toEqual([logins[0]!.id, logins[0]!.id, null, null]);
+    expect(groupLogins([a, b], logins).logins).toHaveLength(0);
   });
 });
