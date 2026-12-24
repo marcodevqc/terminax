@@ -1,5 +1,7 @@
 // The File Panel: the remote side of an SSH Pane, over SFTP on the same connection.
 
+import { EditStrip } from "./edit-strip";
+import { editFile } from "./edits";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowUp, CircleAlert, Eye, EyeOff, File, FileSymlink, Folder, FolderPlus, LocateFixed, RefreshCw, X } from "lucide-react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -538,6 +540,9 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
           <ContextMenuContent className="w-60">
             {current && (
               <>
+                {current.kind === "file" && sftp && (
+                  <ContextMenuItem onSelect={() => void editFile(paneId, sftp.id, pathOf(current)).catch((err) => setOpError(String(err)))}>Edit in your editor</ContextMenuItem>
+                )}
                 <ContextMenuItem onSelect={() => download(current)}>
                   Download… <ContextMenuShortcut>Ctrl+Shift+S</ContextMenuShortcut>
                 </ContextMenuItem>
@@ -643,6 +648,7 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
           </IconButton>
         </div>
         {offer && !hint && profile && sftp && <FollowOffer paneId={paneId} onClose={() => setOffer(false)} />}
+        <EditStrip paneId={paneId} />
         {opError && (
           <div role="alert" className="flex items-start gap-[var(--space-xs)] border-b border-border bg-[color-mix(in_oklab,var(--color-error)_12%,transparent)] px-[var(--space-sm)] py-[var(--space-xs)]">
             <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-[var(--color-error)]" aria-hidden />

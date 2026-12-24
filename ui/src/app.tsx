@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import { startEdits } from "@/files/edits";
+import { EditChanged } from "@/files/edit-strip";
 import { startRules } from "@/highlights/store";
 import { TriggerAsk } from "@/highlights/rules-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -37,6 +39,7 @@ export function App() {
     startWorkspace();
     startSnippets();
     startRules();
+    startEdits();
     void useStore
       .getState()
       .init()
@@ -90,6 +93,7 @@ export function App() {
       <SnippetRun />
       <SnippetEditor />
       <TriggerAsk />
+      <EditChanged />
       <CloseGuard />
     </TooltipProvider>
   );

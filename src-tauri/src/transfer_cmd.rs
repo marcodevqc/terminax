@@ -29,7 +29,9 @@ struct Pending {
 }
 
 pub struct Transfers {
-    queue: Queue<Remote>,
+    pub(crate) queue: Queue<Remote>,
+    /// Told when a Transfer ends (done, failed or cancelled): editing waits on its own.
+    ends: Ends,
     sink: Sink,
     /// Panes whose File Session belongs to a Burner Session: their Transfers are never kept.
     burner: Mutex<std::collections::HashSet<String>>,
@@ -45,11 +47,34 @@ impl Transfers {
     }
 }
 
+type Ends = Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<TState>>>>;
+
+impl Transfers {
+    /// The state Transfer `id` ends in; an error if it is removed first. Call it right after
+    /// adding the Transfer, before it can end.
+    pub fn ended(&self, id: u64) -> tokio::sync::oneshot::Receiver<TState> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.ends.lock().unwrap().insert(id, tx);
+        rx
+    }
+}
+
 impl Default for Transfers {
     fn default() -> Self {
         let pending = Arc::new(Mutex::new(Pending::default()));
         let p = pending.clone();
+        let ends: Ends = Arc::default();
+        let e2 = ends.clone();
         let queue = Queue::new(move |e| {
+            if let Event::Changed(v) = &e
+                && matches!(
+                    v.state,
+                    TState::Done | TState::Failed { .. } | TState::Cancelled
+                )
+                && let Some(tx) = e2.lock().unwrap().remove(&v.id)
+            {
+                let _ = tx.send(v.state.clone());
+            }
             let mut p = p.lock().unwrap();
             match e {
                 Event::Changed(v) => {
@@ -86,6 +111,7 @@ impl Default for Transfers {
             .expect("transfer event thread");
         Transfers {
             queue,
+            ends,
             sink,
             burner: Mutex::default(),
         }

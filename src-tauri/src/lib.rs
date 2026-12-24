@@ -1,5 +1,6 @@
 //! Thin Tauri layer: commands plus one raw byte channel per Session. Logic lives in terminax-core.
 
+mod edit_cmd;
 mod ftp_cmd;
 mod import_cmd;
 mod route;
@@ -117,13 +118,16 @@ fn session_close(
     sessions: State<'_, Sessions>,
     sftps: State<'_, sftp_cmd::Sftps>,
     stats: State<'_, stats_cmd::StatsRuns>,
+    edits: State<'_, edit_cmd::Edits>,
     id: u32,
 ) {
     stats.stop(id);
     sessions.links.lock().unwrap().remove(&id);
     sessions.forwards.lock().unwrap().remove(&id);
     sessions.burner.lock().unwrap().remove(&id);
-    sftps.drop_session(id);
+    for sftp in sftps.drop_session(id) {
+        edits.close_sftp(sftp);
+    }
     if let Some(mut s) = sessions.live.lock().unwrap().remove(&id) {
         s.close();
     }
@@ -198,6 +202,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Sessions::default())
+        .manage(edit_cmd::Edits::default())
         .manage(vault_cmd::VaultState::default())
         .manage(ssh_cmd::PendingKeys::default())
         .manage(ssh_cmd::BurnerKeys::default())
@@ -287,7 +292,17 @@ pub fn run() {
             vault_cmd::key_add_file,
             vault_cmd::key_generate,
             vault_cmd::key_delete,
+            edit_cmd::edit_subscribe,
+            edit_cmd::edit_open,
+            edit_cmd::edit_answer,
+            edit_cmd::edit_stop,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Terminax");
+        .build(tauri::generate_context!())
+        .expect("error while building Terminax")
+        .run(|app, event| {
+            // Edited copies never outlive the app.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<edit_cmd::Edits>().wipe();
+            }
+        });
 }

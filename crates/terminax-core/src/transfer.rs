@@ -413,6 +413,12 @@ impl<F: FileSession> Queue<F> {
     /// Bound to the server of the File Session attached for `r.group`; with none attached it
     /// never runs.
     pub fn add(&self, r: Request) -> u64 {
+        self.add_with(r, None)
+    }
+
+    /// [`Queue::add`], with the answer to a conflict given up front (an edited file's save
+    /// replaces the file it was opened from).
+    pub fn add_with(&self, r: Request, policy: Option<Resolve>) -> u64 {
         let (id, dest) = self.with(|s| {
             s.next += 1;
             let dest = s.sessions.get(&r.group).map(|(_, d)| d.clone());
@@ -430,7 +436,7 @@ impl<F: FileSession> Queue<F> {
             state: State::Queued,
             items: Vec::new(),
             scanned: false,
-            policy: None,
+            policy,
             note: None,
         });
         id

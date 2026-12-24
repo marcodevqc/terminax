@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use russh::keys::PrivateKey;
 #[cfg(unix)]
 use russh::keys::agent::client::AgentClient;
+use terminax_core::edit::{EditDir, Stamp, Watch};
 use terminax_core::flow::Flow;
 use terminax_core::profile::Login;
 use terminax_core::session::{Event, Size, TerminalSession};
@@ -19,7 +20,7 @@ use terminax_core::ssh::{
     Target,
 };
 use terminax_core::stats;
-use terminax_core::transfer::{Direction, Queue, Request, State as TransferState};
+use terminax_core::transfer::{Direction, Queue, Request, Resolve, State as TransferState};
 use zeroize::Zeroizing;
 
 /// The servers from `scripts/conformance/ssh/compose.yaml`.
@@ -754,6 +755,77 @@ fn transfers_survive_cut_connections_byte_identical() {
     }
     std::fs::remove_dir_all(&local).unwrap();
     in_target("rm -rf /home/carol/up /home/carol/big.bin");
+}
+
+/// M6-05: open a 10 MB file for editing, save it, and see it arrive byte for byte; then see
+/// the server's own change to it, which a save must ask about.
+#[test]
+fn editing_a_10_mb_file_round_trips_and_sees_the_servers_changes() {
+    if !enabled() {
+        return;
+    }
+    let _alone = timed();
+    let path: &[u8] = b"/home/carol/edit/data.bin";
+    in_target(
+        "rm -rf /home/carol/edit && mkdir /home/carol/edit \
+         && head -c 10M /dev/urandom > /home/carol/edit/data.bin && chown -R carol:carol /home/carol/edit",
+    );
+    let want = remote_sha256("/home/carol/edit/data.bin");
+    let dir = EditDir::new(
+        std::env::temp_dir().join(format!("terminax-edit-interop-{}", std::process::id())),
+    )
+    .unwrap();
+    let copy = dir.make(1).unwrap();
+    let q: Queue<SftpSession> = Queue::new(|_| {});
+    let (_c, s) = carol_sftp();
+    q.attach("carol", s.clone(), "carol@target:22");
+    let req = |direction, remote: &[u8], local: std::path::PathBuf| Request {
+        group: "carol".into(),
+        session: "carol@target".into(),
+        profile: None,
+        direction,
+        remote: remote.to_vec(),
+        local,
+    };
+    let stamp = || Stamp::from(&block(s.stat(path, true)).unwrap());
+    let base = stamp();
+
+    let down = q.add(req(Direction::Download, path, copy.clone()));
+    run_with_cuts(&q, down, 0, &mut Vec::new());
+    let local = copy.join("data.bin");
+    assert_eq!(sha256_file(&local), want, "the copy is byte for byte");
+
+    let mut w = Watch::new(local.clone()).unwrap();
+    let mut bytes = std::fs::read(&local).unwrap();
+    bytes.extend_from_slice(b"edited\n");
+    std::fs::write(&local, &bytes).unwrap();
+    assert!(w.poll().unwrap().is_none(), "just written");
+    let saved = w.poll().unwrap().expect("a save");
+    assert_eq!(
+        stamp(),
+        base,
+        "the server's file did not change: no question"
+    );
+    let up = q.add_with(
+        req(Direction::Upload, b"/home/carol/edit", local.clone()),
+        Some(Resolve::Overwrite),
+    );
+    run_with_cuts(&q, up, 0, &mut Vec::new());
+    w.uploaded(&saved);
+    assert_eq!(
+        remote_sha256("/home/carol/edit/data.bin"),
+        sha256_file(&local),
+        "the save is byte for byte"
+    );
+    assert!(w.poll().unwrap().is_none(), "uploaded once");
+
+    let base = stamp();
+    in_target("echo other >> /home/carol/edit/data.bin");
+    assert_ne!(stamp(), base, "someone else's change on the server is seen");
+
+    drop(dir);
+    assert!(!copy.exists(), "the copy is gone with the app");
+    in_target("rm -rf /home/carol/edit");
 }
 
 /// Uncut download through the engine against OpenSSH's own `sftp` client, same file.

@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { describe, useEdits } from "@/files/edits";
 import { homeDir } from "@tauri-apps/api/path";
 import { inTauri } from "@/lib/ipc";
 import { LOGINS, protocolTag, routeLabel, sessionRoute } from "@/profiles/model";
@@ -51,6 +53,8 @@ export function StatusBar() {
     return t?.kind === "terminal" ? t.activePane : null;
   });
   const opts = useStore((s) => (paneId ? s.paneOpts[paneId] : undefined));
+  const editing = useEdits(useShallow((s) => Object.values(s.list).filter((e) => e.pane === paneId)));
+  const editNote = describe(editing);
   const profiles = useStore((s) => s.profiles);
   const via = profile ? routeLabel(sessionRoute(profile, profiles, opts?.torOnce)) : null;
   const broadcasting = useStore((s) => {
@@ -87,6 +91,11 @@ export function StatusBar() {
         {info?.login && !info.exited && <span title="How this Session logged in">{LOGINS.find(([l]) => l === info.login)?.[1].toLowerCase()}</span>}
         {info?.exited && <span className="text-foreground">ended{info.exitCode !== null && info.exitCode !== undefined ? `, code ${info.exitCode}` : ""}</span>}
       </div>
+      {editNote && (
+        <div className={`${seg} text-foreground`} title="Each save in your editor goes back to the server">
+          {editNote}
+        </div>
+      )}
       {broadcasting > 0 && (
         <div className={`${seg} font-medium text-[var(--color-accent)]`} title="Typing in a marked Pane goes to every marked Pane. Ctrl+Shift+A stops it for all.">
           Broadcast to {broadcasting} {broadcasting === 1 ? "Pane" : "Panes"}

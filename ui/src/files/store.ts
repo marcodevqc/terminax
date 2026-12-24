@@ -60,7 +60,7 @@ export function adoptFs(pane: string, s: Opened) {
   return opened;
 }
 
-const paneLabel = (pane: string) => {
+export const paneLabel = (pane: string) => {
   const p = useStore.getState().paneProfiles[pane];
   return { session: p ? p.name : "Session", profile: p?.id ?? null };
 };

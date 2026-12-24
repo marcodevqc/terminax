@@ -252,6 +252,30 @@ function Shell() {
   );
 }
 
+function Editor() {
+  const f = useStore((s) => s.config.files);
+  const id = useId();
+  return (
+    <Section id="s-editor" title="Editing remote files" intro="“Edit in your editor” in the File Panel opens a copy here; each save goes back to the server. Leave empty for the program your system opens that kind of file with.">
+      <div>
+        <Row label="Editor" htmlFor={`${id}-ed`}>
+          <Input id={`${id}-ed`} className="w-64 font-mono" placeholder="System default" spellCheck={false} autoComplete="off" defaultValue={f.editor} onBlur={(e) => set((c) => void (c.files.editor = e.target.value.trim()))} />
+        </Row>
+        <Row label="Arguments" htmlFor={`${id}-edargs`} hint="Before the file. Separated by spaces, e.g. --new-window.">
+          <Input
+            id={`${id}-edargs`}
+            className="w-64 font-mono"
+            spellCheck={false}
+            autoComplete="off"
+            defaultValue={f.editor_args.join(" ")}
+            onBlur={(e) => set((c) => void (c.files.editor_args = e.target.value.split(/\s+/).filter(Boolean)))}
+          />
+        </Row>
+      </div>
+    </Section>
+  );
+}
+
 const AUTO_LOCK: [string, string][] = [
   ["0", "Never"],
   ["5", "5 min"],
@@ -397,6 +421,7 @@ export function Settings() {
         <Appearance />
         <Terminal />
         <Shell />
+        <Editor />
         <VaultSettings />
         <Keyboard />
       </div>
