@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use terminax_core::ftp::{self, FtpSession, Security, Target};
 use terminax_core::sftp::{Entry, FileSession, FsError, Kind, Reason};
 use terminax_core::ssh::{self, Failure, TLS_PREFIX};
-use terminax_core::transfer::{Direction, Queue, Request, State};
+use terminax_core::transfer::{Direction, PART, Queue, Request, Resolve, State};
 use zeroize::Zeroizing;
 
 const PLAIN: u16 = 2121;
@@ -456,4 +456,159 @@ fn transfers_explicit_tls_proftpd() {
     if enabled() {
         round_trip(PROFTPD, Security::Explicit);
     }
+}
+
+/// Polls `q` until `id` is in a state `ok` accepts.
+fn until(q: &Queue<FtpSession>, id: u64, what: &str, ok: impl Fn(&State) -> bool) -> State {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let st = q.get(id).unwrap().state;
+        if ok(&st) {
+            return st;
+        }
+        assert!(!matches!(st, State::Failed { .. }), "never {what}: {st:?}");
+        assert!(Instant::now() < end, "never {what}: {st:?}");
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// Cancel, conflicts and hostile names over a real FTP server, as the engine tests do over SFTP.
+#[test]
+fn transfers_cancel_ask_and_keep_hostile_names_local() {
+    if !enabled() {
+        return;
+    }
+    let s = Arc::new(dave(PLAIN, Security::None));
+    let q: Queue<FtpSession> = Queue::new(|_| {});
+    q.attach("dave", s.clone(), "dave@ftp");
+    let req = |direction, remote: &[u8], local: PathBuf| {
+        q.add(Request {
+            group: "dave".into(),
+            session: "dave@ftp".into(),
+            profile: None,
+            direction,
+            remote: remote.to_vec(),
+            local,
+        })
+    };
+    let base = std::env::temp_dir().join(format!("terminax-ftp-q-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let remote = b"/home/dave/q";
+    let _ = block(terminax_core::sftp::remove_tree(&*s, remote));
+    block(s.mkdir(remote)).unwrap();
+    let names = |dir: &[u8]| {
+        let mut v: Vec<Vec<u8>> = list(&s, dir).unwrap().into_iter().map(|e| e.name).collect();
+        v.sort();
+        v
+    };
+
+    // Hostile names a server can really hold: each lands as one safe name in the chosen folder.
+    in_vsftpd(
+        "mkdir /home/dave/q/hostile && cd /home/dave/q/hostile && \
+         for n in '..\\escape.txt' 'C:evil.txt' CON nul.txt \"$(printf 'a\\033[31mb')\" 'trailing. .'; \
+         do echo x > \"$n\"; done && chown -R dave /home/dave/q",
+    );
+    let into = base.join("downloads");
+    std::fs::create_dir(&into).unwrap();
+    let id = req(Direction::Download, b"/home/dave/q/hostile", into.clone());
+    until(&q, id, "done", |s| *s == State::Done);
+    let mut got: Vec<String> = std::fs::read_dir(into.join("hostile"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ".._escape.txt",
+            "C_evil.txt",
+            "_CON",
+            "_nul.txt",
+            "a_[31mb",
+            "trailing___"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_dir(&base).unwrap().count(),
+        1,
+        "nothing beside downloads"
+    );
+
+    // Conflicts: asked per file, an answer can apply to the rest.
+    let d = base.join("d");
+    std::fs::create_dir(&d).unwrap();
+    for n in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(d.join(n), format!("new {n}")).unwrap();
+    }
+    let first = req(Direction::Upload, remote, d.clone());
+    until(&q, first, "done", |s| *s == State::Done);
+    in_vsftpd("echo -n mine > /home/dave/q/d/a.txt");
+    let again = req(Direction::Upload, remote, d.clone());
+    let st = until(&q, again, "asking", |s| matches!(s, State::Conflict { .. }));
+    assert!(
+        matches!(&st, State::Conflict { file } if file.ends_with("d/a.txt")),
+        "{st:?}"
+    );
+    q.answer(again, Resolve::KeepBoth, false);
+    until(
+        &q,
+        again,
+        "asking again",
+        |s| matches!(s, State::Conflict { file } if file.ends_with("b.txt")),
+    );
+    q.answer(again, Resolve::Skip, true);
+    until(&q, again, "done", |s| *s == State::Done);
+    let read = |p: &[u8]| {
+        let f = block(s.open_read(p)).unwrap();
+        let b = block(s.read(&f, 0, 64)).unwrap();
+        block(s.close(f)).unwrap();
+        b
+    };
+    assert_eq!(read(b"/home/dave/q/d/a.txt"), b"mine");
+    assert_eq!(read(b"/home/dave/q/d/a (1).txt"), b"new a.txt");
+    assert_eq!(names(b"/home/dave/q/d").len(), 4);
+
+    // Cancel mid-way, each direction: no part and no file left behind.
+    let big = base.join("big.bin");
+    std::fs::write(&big, vec![7u8; 64 << 20]).unwrap();
+    let up = req(Direction::Upload, remote, big.clone());
+    until(&q, up, "running", |_| {
+        q.get(up)
+            .unwrap()
+            .items
+            .first()
+            .is_some_and(|i| i.done >= 1 << 20)
+    });
+    q.cancel(up);
+    assert_eq!(q.get(up).unwrap().state, State::Cancelled);
+    let gone = |what: &str, ok: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ok() {
+            assert!(Instant::now() < end, "{what} is still there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    gone("the remote part", &|| {
+        !names(remote).iter().any(|n| n.starts_with(b"big.bin"))
+    });
+
+    in_vsftpd(
+        "head -c 67108864 /dev/zero > /home/dave/q/down.bin && chown dave /home/dave/q/down.bin",
+    );
+    let down = req(Direction::Download, b"/home/dave/q/down.bin", base.clone());
+    until(&q, down, "running", |_| {
+        q.get(down)
+            .unwrap()
+            .items
+            .first()
+            .is_some_and(|i| i.done >= 1 << 20)
+    });
+    q.cancel(down);
+    gone("the local part", &|| {
+        !base.join("down.bin").exists() && !base.join(format!("down.bin{PART}")).exists()
+    });
+
+    assert!(block(terminax_core::sftp::remove_tree(&*s, remote)).is_empty());
+    std::fs::remove_dir_all(&base).unwrap();
 }

@@ -1095,7 +1095,15 @@ impl FileSession for FtpSession {
 
     async fn mkdir(&self, path: &[u8]) -> FsResult<()> {
         let p = arg(path)?;
-        self.run_as(path, false, async |f| f.mkdir(&p).await).await
+        match self.run_as(path, false, async |f| f.mkdir(&p).await).await {
+            // vsftpd answers a bare "Create directory operation failed." for a folder that is
+            // already there: ask, so a folder uploaded again merges instead of failing.
+            Err(e) if matches!(e.reason, Reason::Other(_)) => match self.stat(path, false).await {
+                Ok(_) => Err(FsError::new(path, Reason::Exists)),
+                Err(_) => Err(e),
+            },
+            r => r,
+        }
     }
 
     async fn chmod(&self, path: &[u8], mode: u32) -> FsResult<()> {

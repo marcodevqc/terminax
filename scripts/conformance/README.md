@@ -59,8 +59,9 @@ Starts vsftpd (plain on 127.0.0.1:2121, explicit TLS on :2122, implicit TLS on :
 only) and ProFTPD (explicit TLS and `MLSD` on :2123) in containers (`scripts/conformance/ftp/`),
 runs `crates/terminax-core/tests/ftp_interop.rs` against them, then removes them. It covers
 listing (dot files, links, names that are not UTF-8), edits, anonymous and wrong-password logins,
-certificate trust (unknown, trusted, changed), and Transfer Queue round trips paused part-way in
-each direction, on each server. Both servers offer `EPSV`, which names no address; the `PASV` fallback (and that the address a `PASV` reply names is ignored, ADR 0010) is tested against a scripted server in `crates/terminax-core/src/ftp/tests.rs`. Without the script, `cargo test`
+certificate trust (unknown, trusted, changed), Transfer Queue round trips paused part-way in
+each direction on each server, an upload ProFTPD will not let resume (`APPE` refused), and cancel,
+conflicts and hostile names (`..\\`, drive letters, device names, escape codes) on vsftpd. Both servers offer `EPSV`, which names no address; the `PASV` fallback (and that the address a `PASV` reply names is ignored, ADR 0010) is tested against a scripted server in `crates/terminax-core/src/ftp/tests.rs`. Without the script, `cargo test`
 skips these tests.
 
 ## Telnet interop
