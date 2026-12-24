@@ -7,7 +7,7 @@ import { snippetsList, snippetsSave } from "@/lib/ipc";
 import { getHost } from "@/terminal/host";
 import { useStore } from "@/store";
 import { asks, fill, type Context, type Snippet } from "./model";
-import { isMacro, Recorder, replay, steps } from "./macro";
+import { fillSteps, isMacro, Recorder, replay, steps, type Step } from "./macro";
 
 type Snippets = {
   /** null while the Vault is locked. */
@@ -51,15 +51,21 @@ const activePane = () => {
 };
 
 function type(snippet: Snippet, paneId: string, ctx: Context, answers: Record<string, string>) {
-  if (isMacro(snippet.body)) void play(snippet, paneId, fill(snippet.body, answers, ctx));
+  if (isMacro(snippet.body)) void play(snippet, paneId, (text) => fill(text, answers, ctx));
   else getHost(paneId)?.paste(fill(snippet.body, answers, ctx), false, { enter: snippet.run });
 }
 
 let run = 0;
 /** Types a Macro's lines into its Pane only (never broadcast: its waits watch this Pane). */
-async function play(snippet: Snippet, paneId: string, filled: string) {
+async function play(snippet: Snippet, paneId: string, fillText: (text: string) => string) {
   const me = ++run;
-  const list = steps(filled);
+  let list: Step[];
+  try {
+    list = fillSteps(steps(snippet.body), fillText);
+  } catch (e) {
+    useSnippets.setState({ macroError: `${snippet.name}: ${e instanceof Error ? e.message : String(e)}` });
+    return;
+  }
   const at = (i: number, waiting: string | null) => useSnippets.setState({ playing: { paneId, name: snippet.name, at: i + 1, total: list.length, waiting } });
   useSnippets.setState({ macroError: null });
   try {

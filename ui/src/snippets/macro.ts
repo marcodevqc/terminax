@@ -13,9 +13,9 @@ export const isMacro = (body: string) => body.split("\n").some((l) => WAIT.test(
 
 export const waitLine = (text: string) => `{{wait:${text.replace(/\}\}/g, "} }").replace(/\n/g, " ")}}}`;
 
-/** The filled body as steps: each other line is typed with Enter after it. */
-export function steps(filled: string): Step[] {
-  return filled
+/** The body as steps, split before anything is filled: each other line is typed with Enter. */
+export function steps(body: string): Step[] {
+  return body
     .replace(/\n$/, "")
     .split("\n")
     .map((l) => {
@@ -23,6 +23,20 @@ export function steps(filled: string): Step[] {
       return w ? { wait: w[1]! } : { send: l };
     });
 }
+
+/** Each step filled by `fill`. A value that would add a line or a control key (a newline in
+ * an answer, a cwd from a hostile server) throws: replay skips the paste guard, so nothing
+ * filled may change which keys are pressed. Keys recorded in the body itself stay. */
+export function fillSteps(list: Step[], fill: (text: string) => string): Step[] {
+  return list.map((s) => {
+    const text = "send" in s ? s.send : s.wait;
+    const out = fill(text);
+    // Only the body's own keys: filling may add none.
+    if (controls(out) !== controls(text)) throw new Error("A value holds a line break or control key: not typed");
+    return "send" in s ? { send: out } : { wait: out };
+  });
+}
+const controls = (s: string) => s.match(/[\x00-\x08\x0a-\x1f\x7f]/g)?.length ?? 0;
 
 export type Io = {
   send: (line: string) => void;
@@ -54,14 +68,22 @@ export class Recorder {
 
   feed(data: string) {
     for (const c of data) {
-      if (c === "\r" || c === "\n") this.endLine();
+      if (c === "\r" || c === "\n") this.lines.push(this.judge());
       else if (c === "\x7f" || c === "\b") this.cur = this.cur.slice(0, -1);
+      // Ctrl+C abandons the line, Ctrl+U clears it, Ctrl+W drops a word: as the shell does.
+      else if (c === "\x03" || c === "\x15") this.reset();
+      else if (c === "\x17") this.cur = this.cur.replace(/\S+\s*$/, "");
       else if (c === "\x1b" || (c < " " && c !== "\t")) {
-        // Arrows, history and other editing keys: kept as typed, never judged a password.
+        // Arrows, history and other editing keys: kept as typed.
         this.raw = true;
         this.cur += c;
       } else this.cur += c;
     }
+  }
+
+  private reset() {
+    this.cur = "";
+    this.raw = false;
   }
 
   /** Adds a wait for `text` before the next line. */
@@ -69,19 +91,19 @@ export class Recorder {
     if (text) this.lines.push(waitLine(text));
   }
 
-  private endLine() {
+  /** The line being typed as it is saved: `{{password}}` when the terminal did not show what
+   * was typed (fails closed: with editing keys, their printable part must still show). */
+  private judge(): string {
     const typed = this.cur;
-    const shown = this.screen();
-    const secret = typed.trim() !== "" && !this.raw && !shown.includes(typed.trim());
-    this.lines.push(secret ? "{{password}}" : typed.replace(/\{\{/g, "{{{{"));
-    this.cur = "";
-    this.raw = false;
+    const printable = (this.raw ? plainText(typed) : typed).replace(/[\x00-\x1f\x7f]/g, "").trim();
+    const secret = printable !== "" && !this.screen().includes(printable);
+    this.reset();
+    return secret ? "{{password}}" : typed.replace(/\{\{/g, "{{{{");
   }
 
-  /** The Snippet body; an unfinished line is kept as typed. */
+  /** The Snippet body; an unfinished line is judged like a finished one. */
   body(): string {
-    const all = this.cur ? [...this.lines, this.cur] : this.lines;
-    return all.join("\n");
+    return (this.cur ? [...this.lines, this.judge()] : this.lines).join("\n");
   }
 }
 

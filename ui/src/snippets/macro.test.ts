@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { asks, fill } from "./model";
-import { isMacro, plainText, Recorder, replay, steps, waitLine, type Io } from "./macro";
+import { fillSteps, isMacro, plainText, Recorder, replay, steps, waitLine, type Io } from "./macro";
 
 describe("recording a macro", () => {
   it("keeps typed lines and turns an unechoed line into {{password}}", () => {
@@ -33,7 +33,7 @@ describe("replaying a macro", () => {
     const body = "ssh {{profile.host}}\n{{wait:password:}}\n{{password}}\n{{wait:$ }}\nuptime";
     expect(isMacro(body)).toBe(true);
     expect(asks(body, { "profile.host": "db" }).map((a) => a.name)).toEqual(["password"]);
-    const list = steps(fill(body, { password: "s3cret" }, { "profile.host": "db" }));
+    const list = fillSteps(steps(body), (t) => fill(t, { password: "s3cret" }, { "profile.host": "db" }));
     const log: string[] = [];
     const io: Io = { send: (l) => log.push(`send ${l}`), waitFor: async (t) => (log.push(`wait ${t}`), true), stopped: () => false };
     await replay(list, io);
@@ -54,5 +54,30 @@ describe("replaying a macro", () => {
     expect(plainText("\x1b[1mdeploy\x1b[0m@db's \x1b]0;t\x07password: ")).toBe("deploy@db's password: ");
     expect(steps(waitLine("a}}b\nc"))).toEqual([{ wait: "a} }b c" }]);
     expect(isMacro("echo {{wait}}")).toBe(false);
+  });
+});
+
+describe("macro safety", () => {
+  it("a filled value cannot add a line or a control key", () => {
+    const body = "echo {{msg}}\n{{wait:$ }}\nls";
+    const f = (answers: Record<string, string>) => fillSteps(steps(body), (t) => fill(t, answers, {}));
+    expect(f({ msg: "hi" })[0]).toEqual({ send: "echo hi" });
+    expect(() => f({ msg: "hi\nrm -rf ~" })).toThrow("line break");
+    expect(() => f({ msg: "x\x03" })).toThrow("control key");
+    // Keys recorded into the body itself (arrows) are still typed.
+    expect(fillSteps(steps("\x1b[A"), (t) => t)).toEqual([{ send: "\x1b[A" }]);
+    expect(() => fillSteps(steps("\x1b[A {{x}}"), (t) => t.replace("{{x}}", "\x1b[B"))).toThrow("control key");
+  });
+
+  it("fails closed: an unechoed line with editing keys, and an unfinished one, become {{password}}", () => {
+    const r = new Recorder(() => "Password: ");
+    r.feed("hun\x1b[Dter2\r");
+    r.feed("wrong\x15");
+    r.feed("left over");
+    expect(r.body()).toBe("{{password}}\n{{password}}");
+    const w = new Recorder(() => "$ ls -la");
+    w.feed("rm stuff\x17\x17ls -la\r");
+    w.feed("oops\x03");
+    expect(w.body()).toBe("ls -la");
   });
 });
