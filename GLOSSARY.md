@@ -28,6 +28,10 @@ _Avoid_: Tunnel, jump
 An SSH host a **Session** hops through to reach its target, set in the **Profile**. Unlike a **Proxy Route**, the hop is itself an SSH login.
 _Avoid_: Bastion, ProxyJump (outside SSH config import)
 
+**Port Forward**:
+A port that an SSH **Session** carries across its connection: local (a port here reaches a host beyond the server), remote (a port on the server reaches one here) or dynamic (a SOCKS5 port here, with the server making the connections). It lives only as long as its **Session**.
+_Avoid_: Tunnel (too vague), port mapping
+
 ## Workspace
 
 **Tab**:

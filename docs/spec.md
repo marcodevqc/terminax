@@ -101,4 +101,4 @@ ui/                    React, Tailwind v4, shadcn/ui, Motion, xterm.js
 | M5 | Proxy Routes (SOCKS5 and Tor), port forwarding, Broadcast Input, Burner Sessions, workspace restore | A Tor Profile connects; Burner leaves no files (checked by diffing the disk) |
 | M6 | Packaging, signing, updater, docs site | Signed installers on GitHub Releases |
 
-M1 to M4 are ticketed in `docs/tickets/`. Later milestones get ticketed when the one before lands.
+M1 to M5 are ticketed in `docs/tickets/`. Later milestones get ticketed when the one before lands.
