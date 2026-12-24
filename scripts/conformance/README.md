@@ -60,8 +60,7 @@ only) and ProFTPD (explicit TLS and `MLSD` on :2123) in containers (`scripts/con
 runs `crates/terminax-core/tests/ftp_interop.rs` against them, then removes them. It covers
 listing (dot files, links, names that are not UTF-8), edits, anonymous and wrong-password logins,
 certificate trust (unknown, trusted, changed), and Transfer Queue round trips paused part-way in
-each direction, on each server. The servers name their container address in `PASV` replies, so
-every transfer also proves that address is ignored (ADR 0010). Without the script, `cargo test`
+each direction, on each server. Both servers offer `EPSV`, which names no address; the `PASV` fallback (and that the address a `PASV` reply names is ignored, ADR 0010) is tested against a scripted server in `crates/terminax-core/src/ftp/tests.rs`. Without the script, `cargo test`
 skips these tests.
 
 ## Telnet interop

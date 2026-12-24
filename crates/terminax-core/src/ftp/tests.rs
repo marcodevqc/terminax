@@ -2,10 +2,13 @@ use super::*;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
 
-/// A scripted FTP server whose `PASV` reply names another host (10.255.255.1): the listing
-/// must still arrive, over a data connection to the control connection's address.
-#[test]
-fn a_pasv_reply_naming_another_host_is_not_followed() {
+/// A scripted FTP server that answers `EPSV` (`epsv`) or refuses it, and whose `PASV` reply
+/// names another host (10.255.255.1). Lists one file; returns the data connection's peer and
+/// the passive commands it was sent.
+/// The data connection's peer, and the passive commands the server was sent.
+type Seen = (Option<std::net::IpAddr>, Vec<String>);
+
+fn scripted(epsv: bool) -> (u16, tokio::task::JoinHandle<Seen>) {
     let rt = crate::ssh::runtime();
     let control = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
     let data = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
@@ -18,20 +21,24 @@ fn a_pasv_reply_naming_another_host_is_not_followed() {
         let (r, mut w) = s.into_split();
         let mut lines = BufReader::new(r).lines();
         w.write_all(b"220 scripted\r\n").await.unwrap();
-        let mut peer = None;
+        let (mut peer, mut passive) = (None, Vec::new());
         while let Ok(Some(l)) = lines.next_line().await {
-            let reply: &[u8] = match l.split(' ').next().unwrap() {
-                "USER" => b"331 password\r\n",
-                "PASS" => b"230 in\r\n",
-                "TYPE" | "CWD" => b"200 ok\r\n",
+            let verb = l.split(' ').next().unwrap().to_owned();
+            let reply = match verb.as_str() {
+                "USER" => "331 password\r\n".into(),
+                "PASS" => "230 in\r\n".into(),
+                "TYPE" | "CWD" => "200 ok\r\n".into(),
+                "EPSV" if epsv => {
+                    passive.push(verb);
+                    format!("229 Entering Extended Passive Mode (|||{dport}|)\r\n")
+                }
                 "PASV" => {
-                    let p = format!(
+                    passive.push(verb);
+                    format!(
                         "227 Entering Passive Mode (10,255,255,1,{},{})\r\n",
                         dport >> 8,
                         dport & 0xff
-                    );
-                    w.write_all(p.as_bytes()).await.unwrap();
-                    continue;
+                    )
                 }
                 "LIST" => {
                     w.write_all(b"150 here\r\n").await.unwrap();
@@ -41,15 +48,20 @@ fn a_pasv_reply_naming_another_host_is_not_followed() {
                         .await
                         .unwrap();
                     drop(d);
-                    b"226 done\r\n"
+                    "226 done\r\n".into()
                 }
                 "QUIT" => break,
-                _ => b"502 no\r\n",
+                _ => "502 no\r\n".into(),
             };
-            w.write_all(reply).await.unwrap();
+            w.write_all(reply.as_bytes()).await.unwrap();
         }
-        peer
+        (peer, passive)
     });
+    (port, server)
+}
+
+fn list_one(port: u16) {
+    let rt = crate::ssh::runtime();
     let s = rt
         .block_on(connect(Target {
             host: "127.0.0.1".into(),
@@ -64,9 +76,30 @@ fn a_pasv_reply_naming_another_host_is_not_followed() {
     rt.block_on(s.list(b"/", &mut |b| got.extend(b))).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].name, b"hello.txt");
-    drop(s);
-    let peer = rt.block_on(server).unwrap();
+}
+
+/// EPSV refused: PASV is used, and the host its reply names is not followed.
+#[test]
+fn a_pasv_reply_naming_another_host_is_not_followed() {
+    let (port, server) = scripted(false);
+    list_one(port);
+    let (peer, passive) = crate::ssh::runtime().block_on(server).unwrap();
     assert_eq!(peer.map(|p| p.to_string()).as_deref(), Some("127.0.0.1"));
+    assert_eq!(
+        passive,
+        ["PASV"],
+        "EPSV was refused once, then not asked again"
+    );
+}
+
+/// EPSV answered: it is used for data, PASV never sent.
+#[test]
+fn epsv_is_used_when_the_server_offers_it() {
+    let (port, server) = scripted(true);
+    list_one(port);
+    let (peer, passive) = crate::ssh::runtime().block_on(server).unwrap();
+    assert_eq!(peer.map(|p| p.to_string()).as_deref(), Some("127.0.0.1"));
+    assert_eq!(passive, ["EPSV", "EPSV"], "the probe, then the listing");
 }
 
 #[test]

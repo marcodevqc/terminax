@@ -2,14 +2,15 @@
 //!
 //! FTP runs one transfer per control connection, so a Session keeps a small pool: browsing
 //! borrows one for each command, and each open file holds one until it is closed. Names travel
-//! as bytes (a Latin-1 mapping is byte-for-byte). Only passive mode is used, and the address a
-//! `PASV` reply names is replaced by the control connection's (no FTP bounce).
+//! as bytes (a Latin-1 mapping is byte-for-byte). Only passive mode is used: `EPSV`, which names
+//! no address, or `PASV` for servers that refuse it, whose address is replaced by the control
+//! connection's (no FTP bounce).
 
 mod list;
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -164,6 +165,8 @@ struct Cfg {
     tls: Option<Arc<Pinned>>,
     /// For new pool connections; `None` once the Vault is locked, so no more can be made.
     password: Mutex<Option<Zeroizing<String>>>,
+    /// What the server answered to `EPSV` once: 0 not asked yet, 1 yes, 2 no (use `PASV`).
+    epsv: AtomicU8,
 }
 
 pub struct FtpSession {
@@ -446,7 +449,6 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
         },
     };
     let stream = tcp(&t.host, t.port).await.map_err(net)?;
-    let v6 = stream.peer_addr().is_ok_and(|a| a.is_ipv6());
     // A config per control connection, shared with its data connections: servers want each
     // data connection to resume its own control connection's TLS session, not another's.
     let tickets = cfg.tls.as_ref().map(|_| {
@@ -468,7 +470,7 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
             rustls::client::Resumption::store(tickets.clone().expect("FTPS has a store"));
         AsyncRustlsConnector::from(tokio_rustls::TlsConnector::from(Arc::new(config)))
     };
-    let mut ftp = match t.security {
+    let ftp = match t.security {
         Security::None => Raw::connect_with_stream(stream).await.map_err(other)?,
         Security::Explicit => Raw::connect_with_stream(stream)
             .await
@@ -488,15 +490,6 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
             f
         }
     };
-    // EPSV names only a port; over IPv4 PASV is the most widely supported, and the workaround
-    // swaps the address it names for the control connection's.
-    // shortcut: no EPSV over IPv4 and no PASV fallback over IPv6; add both if a server needs it.
-    if v6 {
-        ftp.set_mode(Mode::ExtendedPassive);
-    } else {
-        ftp.set_mode(Mode::Passive);
-        ftp.set_passive_nat_workaround(true);
-    }
     let mut ftp = ftp.passive_stream_builder(passive);
     let user = t.user.as_deref().unwrap_or("anonymous");
     let pass: &str = if t.user.is_some() {
@@ -510,6 +503,34 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
         },
         e => other(e),
     })?;
+    // EPSV names only a port, so the data connection always goes to the control connection's
+    // address (no FTP bounce possible); servers that refuse it get PASV, whose address the
+    // workaround swaps for the control connection's. Asked once per Session.
+    let epsv = match cfg.epsv.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => match ftp
+            .custom_command("EPSV", &[Status::ExtendedPassiveMode])
+            .await
+        {
+            Ok(_) => {
+                cfg.epsv.store(1, Ordering::Relaxed);
+                true
+            }
+            // A refusal is an answer; a dropped connection is not, and fails the next command.
+            Err(FtpError::UnexpectedResponse(_)) => {
+                cfg.epsv.store(2, Ordering::Relaxed);
+                false
+            }
+            Err(e) => return Err(other(e)),
+        },
+    };
+    if epsv {
+        ftp.set_mode(Mode::ExtendedPassive);
+    } else {
+        ftp.set_mode(Mode::Passive);
+        ftp.set_passive_nat_workaround(true);
+    }
     let feats = ftp.feat().await.unwrap_or_default();
     let has = |k: &str| feats.keys().any(|f| f.eq_ignore_ascii_case(k));
     if has("UTF8") {
@@ -544,6 +565,7 @@ pub async fn connect(mut target: Target) -> Result<FtpSession, Failure> {
         target,
         tls,
         password: Mutex::new(Some(password)),
+        epsv: AtomicU8::new(0),
     });
     let (ftp, feats) = tokio::time::timeout(TIMEOUT * 2, dial(&cfg))
         .await
