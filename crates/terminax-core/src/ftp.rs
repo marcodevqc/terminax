@@ -775,14 +775,19 @@ impl FileSession for FtpSession {
                 full[..cut].to_vec()
             };
             let mut found = None;
-            self.list(&parent, &mut |b| {
-                if found.is_none() {
-                    found = b.into_iter().find(|e| e.name == name);
-                }
-            })
-            .await?;
-            if let Some(e) = found {
-                return Ok(e);
+            let listed = self
+                .list(&parent, &mut |b| {
+                    if found.is_none() {
+                        found = b.into_iter().find(|e| e.name == name);
+                    }
+                })
+                .await;
+            match listed {
+                Ok(()) if found.is_some() => return Ok(found.unwrap()),
+                Err(e) if e.reason == Reason::ConnectionLost => return Err(e),
+                // A parent we may not list (write-only upload folders) says nothing about
+                // the name: ask about it directly rather than call it missing.
+                _ => {}
             }
             // Not listed (a server hiding dot files): a file if it has a size; anything else
             // is reported as Other, which is neither followed nor recursed into.

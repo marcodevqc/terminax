@@ -93,25 +93,45 @@ fn vsftpd_lists_and_edits_over_list() {
     removing_a_link_keeps_its_target(&s);
 }
 
+/// A shell command in the vsftpd container (FTP cannot make links).
+fn in_vsftpd(sh: &str) {
+    let out = std::process::Command::new("docker")
+        .args([
+            "compose",
+            "-f",
+            "../../scripts/conformance/ftp/compose.yaml",
+        ])
+        .args(["exec", "-T", "vsftpd", "sh", "-c", sh])
+        .output()
+        .expect("docker");
+    assert!(
+        out.status.success(),
+        "{sh}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// `remove_tree` on a link to a folder removes the link, never what is inside the folder.
 fn removing_a_link_keeps_its_target(s: &FtpSession) {
+    in_vsftpd(
+        "rm -f /home/dave/doomed && ln -s sub /home/dave/doomed && chown -h dave:dave /home/dave/doomed",
+    );
     let (d, keep) = (&b"/home/dave/keep"[..], &b"/home/dave/keep/precious"[..]);
     let _ = block(terminax_core::sftp::remove_tree(s, d));
     block(s.mkdir(d)).unwrap();
     let f = block(s.open_write(keep, true)).unwrap();
     block(s.close(f)).unwrap();
-    // The image has /home/dave/link -> sub; point a fresh look at it.
     assert_eq!(
-        block(s.stat(b"/home/dave/link", false)).unwrap().kind,
+        block(s.stat(b"/home/dave/doomed", false)).unwrap().kind,
         Kind::Link
     );
     assert_eq!(
-        block(s.stat(b"/home/dave/link", true)).unwrap().kind,
+        block(s.stat(b"/home/dave/doomed", true)).unwrap().kind,
         Kind::Dir
     );
     let f = block(s.open_write(b"/home/dave/sub/inside", true)).unwrap();
     block(s.close(f)).unwrap();
-    let left = block(terminax_core::sftp::remove_tree(s, b"/home/dave/link"));
+    let left = block(terminax_core::sftp::remove_tree(s, b"/home/dave/doomed"));
     // vsftpd will not DELE a link to a folder; either way the folder's contents survive.
     let _ = left;
     assert_eq!(
