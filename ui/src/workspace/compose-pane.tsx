@@ -28,8 +28,8 @@ export function ComposePane() {
   const open = useCompose((s) => s.open);
   const tab = useStore((s) => s.tabs.find((t) => t.id === s.activeTab));
   const paneId = tab?.kind === "terminal" ? tab.activePane : null;
-  const burner = useStore((s) => (paneId ? !!s.paneOpts[paneId]?.burner : false));
   const picked = useStore((s) => (tab ? s.broadcast[tab.id] : undefined));
+  const opts = useStore((s) => s.paneOpts);
   const chosen = tab?.kind === "terminal" && picked ? shown(picked, paneIds(tab.layout)) : [];
   const canBroadcast = !!paneId && !target(true, paneId, chosen).solo;
   const [text, setText] = useState("");
@@ -45,6 +45,8 @@ export function ComposePane() {
   if (!open || !paneId) return null;
   const to = target(toAll, paneId, chosen);
   const all = !to.solo;
+  // Every Pane the text reaches: one Burner among them keeps it out of the history.
+  const burner = (all ? chosen : [paneId]).some((p) => !!opts[p]?.burner);
 
   const send = () => {
     const host = getHost(paneId);
