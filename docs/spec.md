@@ -112,4 +112,4 @@ ui/                    React, Tailwind v4, shadcn/ui, Motion, xterm.js
 | M7 | Serial, X11 forwarding, RDP and VNC in a Tab | Each connects to a real device or server, through a Proxy Route where the protocol allows |
 | M8 | Packaging, signing, updater, docs site | Signed installers on GitHub Releases |
 
-M1 to M6 are ticketed in `docs/tickets/`. Later milestones get ticketed when the one before lands.
+M1 to M7 are ticketed in `docs/tickets/`. Later milestones get ticketed when the one before lands.
