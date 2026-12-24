@@ -17,6 +17,7 @@ import type { Config, Theme } from "@/theme/types";
 import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
 import { pasteLines, pastePayload, sanitizePaste } from "./paste";
 import { FOLLOW_LINES } from "@/files/model";
+import { isMouseReport } from "@/workspace/broadcast";
 
 export type PaneInfo = {
   cwd: string | null;
@@ -215,6 +216,7 @@ export class TermHost {
       }
       return true;
     });
+    for (const type of ["mousedown", "mouseup", "mousemove", "wheel"]) this.el.addEventListener(type, this.pointerEvent, { capture: true, passive: true });
     // Intercept native paste (context menu, middle click on Linux) to guard multi-line text.
     this.el.addEventListener(
       "paste",
@@ -515,14 +517,21 @@ export class TermHost {
    * replies (cursor and mouse reports, focus events) answer this Pane's output and must never
    * reach another Session. */
   private byUser = false;
+  /** A mouse or wheel event is being handled: what xterm sends for it (mouse reports, wheel
+   * as arrow keys, alt-click cursor moves) is about this Pane's screen, so it is not broadcast. */
+  private byPointer = false;
+  private pointerEvent = () => {
+    this.byPointer = true;
+    queueMicrotask(() => (this.byPointer = false));
+  };
 
   /** What xterm emits: to this Session, and when the user typed or pasted it, to each Pane it
    * is broadcast to. */
   private input(bytes: Uint8Array) {
-    const byUser = this.byUser;
+    const byUser = this.byUser && !this.byPointer;
     this.byUser = false;
     this.send(bytes);
-    if (byUser) for (const h of this.events.fanout()) h.send(bytes);
+    if (byUser && !isMouseReport(bytes)) for (const h of this.events.fanout()) h.send(bytes);
   }
 
   send(bytes: Uint8Array) {

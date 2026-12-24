@@ -26,3 +26,8 @@ export function pasteQuestion(lines: number, panes: number): string | null {
   if (panes <= 1) return `Paste ${lines} lines into this shell?`;
   return lines > 1 ? `Paste ${lines} lines into ${panes} Panes?` : null;
 }
+
+/** An SGR (1006) or urxvt (1015) mouse report: never broadcast, whatever xterm says made it. */
+export function isMouseReport(bytes: Uint8Array): boolean {
+  return /^\x1b\[<?\d+;\d+;\d+[Mm]$/.test(new TextDecoder().decode(bytes));
+}
