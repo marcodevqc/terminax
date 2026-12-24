@@ -17,7 +17,7 @@ use terminax_core::ssh::KnownHost;
 use terminax_core::vault::{Store, Vault};
 use zeroize::Zeroizing;
 
-type CmdResult<T> = Result<T, String>;
+pub(crate) type CmdResult<T> = Result<T, String>;
 
 #[derive(Default)]
 pub struct VaultState {
@@ -533,7 +533,7 @@ pub fn keys_list(state: State<'_, VaultState>) -> CmdResult<Vec<KeyEntry>> {
         .clone())
 }
 
-fn new_key_id() -> CmdResult<String> {
+pub(crate) fn new_key_id() -> CmdResult<String> {
     let mut b = [0u8; 12];
     getrandom::fill(&mut b).map_err(|e| e.to_string())?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
@@ -623,11 +623,11 @@ fn delete_key(state: &VaultState, id: &str) -> CmdResult<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use terminax_core::vault::KdfParams;
 
-    fn unlocked(name: &str) -> VaultState {
+    pub(crate) fn unlocked(name: &str) -> VaultState {
         let dir = std::env::temp_dir().join(format!("terminax-cmd-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

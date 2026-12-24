@@ -1,5 +1,5 @@
-import { memo, useDeferredValue, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
-import { ChevronRight, Plus, Search, SquareTerminal } from "lucide-react";
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { ChevronRight, Import, Plus, Search, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -115,6 +115,22 @@ function Tree({ profiles }: { profiles: Profile[] }) {
   const [error, setError] = useState<string | null>(null);
   const treeRef = useRef<HTMLUListElement>(null);
   const { openProfile, saveProfile } = useStore.getState();
+
+  // "Show this folder" after an import: open it, clear filters that would hide it, focus it.
+  const reveal = useStore((s) => s.reveal);
+  useEffect(() => {
+    if (reveal === null) return;
+    setQuery("");
+    setTag(null);
+    setCollapsed((c) => {
+      const n = new Set(c);
+      n.delete(reveal);
+      return n;
+    });
+    setFocusKey(`f:${reveal}`);
+    requestAnimationFrame(() => treeRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(`f:${reveal}`)}"]`)?.focus());
+    useStore.getState().revealFolder(null);
+  }, [reveal]);
 
   const deferredQuery = useDeferredValue(query);
   const tree = useMemo(() => buildTree(profiles, deferredQuery, tag), [profiles, deferredQuery, tag]);
@@ -301,9 +317,12 @@ function Tree({ profiles }: { profiles: Profile[] }) {
             {empty && (
               <div className="grid gap-[var(--space-xs)] px-[var(--space-xs)] pt-[var(--space-md)]">
                 <p className="text-muted-foreground">No Profiles yet. A Profile remembers a host, a user and how you log in.</p>
-                <div>
+                <div className="flex flex-wrap gap-[var(--space-2xs)]">
                   <Button size="sm" variant="outline" onClick={() => create()}>
                     <Plus aria-hidden /> New Profile
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => useStore.getState().setImporting(true)}>
+                    <Import aria-hidden /> Import…
                   </Button>
                 </div>
               </div>
@@ -327,9 +346,12 @@ function Tree({ profiles }: { profiles: Profile[] }) {
               <ContextMenuItem onSelect={() => open(menu, true)}>Open in split <ContextMenuShortcut>Ctrl+Enter</ContextMenuShortcut></ContextMenuItem>
             </>
           ) : (
-            <ContextMenuItem onSelect={() => create(menu ? folderOf(menu) : "")}>
-              New Profile{menu?.kind === "folder" ? ` in ${menu.name}` : ""}
-            </ContextMenuItem>
+            <>
+              <ContextMenuItem onSelect={() => create(menu ? folderOf(menu) : "")}>
+                New Profile{menu?.kind === "folder" ? ` in ${menu.name}` : ""}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => useStore.getState().setImporting(true)}>Import Profiles…</ContextMenuItem>
+            </>
           )}
         </ContextMenuContent>
       </ContextMenu>
@@ -359,14 +381,24 @@ function Header({ onNew }: { onNew?: () => void }) {
     <div className="flex h-9 shrink-0 items-center justify-between pr-[var(--space-2xs)] pl-[var(--space-sm)]">
       <h2 className="text-[length:var(--text-xs)] font-semibold tracking-[0.06em] text-muted-foreground uppercase">Profiles</h2>
       {onNew && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="New Profile" onClick={onNew}>
-              <Plus aria-hidden />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>New Profile</TooltipContent>
-        </Tooltip>
+        <div className="flex">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="Import Profiles" onClick={() => useStore.getState().setImporting(true)}>
+                <Import aria-hidden />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Import from PuTTY, ssh config or MobaXterm</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="New Profile" onClick={onNew}>
+                <Plus aria-hidden />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>New Profile</TooltipContent>
+          </Tooltip>
+        </div>
       )}
     </div>
   );

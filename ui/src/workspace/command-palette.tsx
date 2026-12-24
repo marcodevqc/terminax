@@ -49,6 +49,7 @@ function useEntries(): Entry[] {
       // The shortcut table, as Settings shows it; the palette's own entry would only close it.
       ...SHORTCUTS.filter((s) => s.label !== "Command palette").map((s): Entry => ({ id: `action:${s.keys}`, kind: "action", label: s.label, keys: s.keys, run: s.run })),
       { id: "action:vault", kind: "action", label: "Open the Vault", run: () => st().openVault() },
+      { id: "action:import", kind: "action", label: "Import Profiles from PuTTY, ssh config or MobaXterm…", run: () => st().setImporting(true) },
     ];
     const profileEntries = (profiles ?? []).map(
       (p): Entry => ({

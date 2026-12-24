@@ -1,6 +1,7 @@
 //! Thin Tauri layer: commands plus one raw byte channel per Session. Logic lives in terminax-core.
 
 mod ftp_cmd;
+mod import_cmd;
 mod sftp_cmd;
 mod ssh_cmd;
 mod transfer_cmd;
@@ -187,6 +188,7 @@ pub fn run() {
         .manage(ssh_cmd::Prompts::default())
         .manage(sftp_cmd::Sftps::default())
         .manage(transfer_cmd::Transfers::default())
+        .manage(import_cmd::Imports::default())
         .invoke_handler(tauri::generate_handler![
             session_open,
             session_write,
@@ -215,6 +217,8 @@ pub fn run() {
             ssh_cmd::ssh_prompt_answer,
             sftp_cmd::sftp_open,
             ftp_cmd::ftp_open,
+            import_cmd::import_preview,
+            import_cmd::import_apply,
             sftp_cmd::sftp_close,
             sftp_cmd::sftp_list,
             sftp_cmd::sftp_stat,

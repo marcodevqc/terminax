@@ -10,6 +10,7 @@ import { VaultView } from "@/vault/vault-view";
 import { useAutoLock } from "@/vault/use-auto-lock";
 import { Sidebar } from "@/profiles/sidebar";
 import { CommandPalette } from "@/workspace/command-palette";
+import { ImportDialog } from "@/profiles/import-dialog";
 import { TransferDrawer } from "@/files/transfer-drawer";
 import { useFiles } from "@/files/store";
 import { CloseGuard, useDesktopDrop } from "@/files/window";
@@ -60,6 +61,7 @@ export function App() {
         <StatusBar />
       </div>
       <CommandPalette />
+      <ImportDialog />
       <CloseGuard />
     </TooltipProvider>
   );

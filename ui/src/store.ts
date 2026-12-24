@@ -33,6 +33,12 @@ type State = {
   sidebar: boolean;
   /** Profile ids connected to, most recent first (from the Vault). */
   recent: string[];
+  /** The Import dialog is open (profiles/import-dialog.tsx). */
+  importing: boolean;
+  setImporting: (on: boolean) => void;
+  /** A folder the sidebar should open and focus, then clear. */
+  reveal: string | null;
+  revealFolder: (name: string | null) => void;
   palette: boolean;
 
   init: () => Promise<void>;
@@ -148,6 +154,10 @@ export const useStore = create<State>((set, get) => {
     paneProfiles: {},
     sidebar: true,
     recent: [],
+    importing: false,
+    setImporting: (importing) => set({ importing }),
+    reveal: null,
+    revealFolder: (reveal) => set({ reveal }),
     palette: false,
 
     async init() {
