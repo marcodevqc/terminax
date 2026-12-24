@@ -800,9 +800,14 @@ mod forwards {
         let (c, fw, rx, _) = session(&f);
         let (lp, dp) = (free_port(), free_port());
         let a = fw.add(fwd(ForwardKind::Local, lp, 9)).unwrap();
-        let b = fw.add(fwd(ForwardKind::Dynamic, dp, 0)).unwrap();
-        until(&rx, a, |s| *s == State::Listening);
-        until(&rx, b, |s| *s == State::Listening);
+        fw.add(fwd(ForwardKind::Dynamic, dp, 0)).unwrap();
+        // Both at once: `until` drops other forwards' statuses, and b may report first.
+        let end = Instant::now() + Duration::from_secs(5);
+        while !fw.list().iter().all(|s| s.state == State::Listening) {
+            assert!(Instant::now() < end, "both forwards listen");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(rx);
         fw.stop(a);
         assert_eq!(fw.list()[0].state, State::Stopped);
         // Aborted tasks drop their listeners on the runtime's next turn.
