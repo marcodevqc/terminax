@@ -46,7 +46,7 @@ export type HostEvents = {
   info: (info: Partial<PaneInfo>) => void;
   activity: () => void;
   bell: () => void;
-  pasteRequest: (text: string) => void; // multi-line paste waiting for confirmation
+  pasteRequest: (req: PasteRequest) => void; // multi-line paste waiting for confirmation
   /** Whether this Pane is the one the user is working in; focus is never taken otherwise. */
   isActive: () => boolean;
   /** An SSH Session just logged in. */
@@ -82,6 +82,10 @@ export function xtermTheme(t: Theme, rule: string): ITheme {
 
 const ACK_BATCH = 64 * 1024;
 const enc = new TextEncoder();
+
+export type PasteOpts = { enter?: boolean; solo?: boolean };
+/** A multi-line paste waiting for the paste guard, with the options it was made with. */
+export type PasteRequest = { text: string } & PasteOpts;
 
 export class TermHost {
   readonly term: Terminal;
@@ -234,35 +238,29 @@ export class TermHost {
     if (text) this.paste(text);
   }
 
-  /** Paste sanitized text, asking first when it holds more than one line. */
-  paste(text: string, confirmed = false) {
+  /** Paste sanitized text, asking first when it holds more than one line. The options travel
+   * with this paste (through the guard's question too), never as state another paste could
+   * pick up: `enter` presses Enter after it (a Snippet set to run), `solo` keeps it to this
+   * Pane while Broadcast Input is on (compose). */
+  paste(text: string, confirmed = false, opts: PasteOpts = {}) {
     const clean = sanitizePaste(text);
-    if (!clean) return void (this.enterAfter = false);
-    if (pasteLines(clean).length > 1 && !confirmed) return this.events.pasteRequest(clean);
+    if (!clean) return;
+    if (pasteLines(clean).length > 1 && !confirmed) return this.events.pasteRequest({ text: clean, ...opts });
     // A paste is the user's even when a click (the context menu, middle button) started it.
     this.pasting = true;
+    this.solo = !!opts.solo;
     try {
       this.term.paste(pastePayload(clean));
       // After the paste, not inside it: a bracketed paste never runs its own newline.
-      if (this.enterAfter) this.term.input("\r");
+      if (opts.enter) this.term.input("\r");
     } finally {
       this.pasting = false;
-      this.enterAfter = false;
+      this.solo = false;
     }
     this.term.focus();
   }
 
-  /** The paste guard was cancelled: nothing lands, and no Enter follows later. */
-  dropPaste() {
-    this.enterAfter = false;
-    this.focus();
-  }
 
-  /** A Snippet's text: pasted (asked first when multi-line), then Enter if it says run. */
-  typeSnippet(text: string, run: boolean) {
-    this.enterAfter = run;
-    this.paste(text);
-  }
 
   copySelection() {
     if (this.term.hasSelection()) void writeClipboard(this.term.getSelection());
@@ -529,8 +527,9 @@ export class TermHost {
   }
 
   /** This Pane and the Panes its input is broadcast to. */
-  receivers() {
-    return 1 + this.events.fanout().length;
+  /** How many Panes a paste reaches: one when it is `solo`. */
+  receivers(solo = false) {
+    return solo ? 1 : 1 + this.events.fanout().length;
   }
 
   /** xterm says the data it emits next was typed or pasted. Only that is broadcast: its own
@@ -538,8 +537,8 @@ export class TermHost {
    * reach another Session. */
   private byUser = false;
   private pasting = false;
-  /** Press Enter once the pending paste lands (a Snippet set to run). */
-  private enterAfter = false;
+  /** The paste landing now is to stay in this Pane (PasteOpts.solo). */
+  private solo = false;
 
   /** What xterm emits: to this Session, and when the user typed or pasted it, to each Pane it
    * is broadcast to. */
@@ -549,7 +548,7 @@ export class TermHost {
     const byUser = this.byUser && (this.pasting || !(window.event instanceof MouseEvent));
     this.byUser = false;
     this.send(bytes);
-    if (byUser && !isMouseReport(bytes)) for (const h of this.events.fanout()) h.send(bytes);
+    if (byUser && !this.solo && !isMouseReport(bytes)) for (const h of this.events.fanout()) h.send(bytes);
   }
 
   send(bytes: Uint8Array) {

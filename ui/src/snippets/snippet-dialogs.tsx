@@ -7,18 +7,19 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useStore } from "@/store";
-import { asks, MAX_BODY, type Snippet } from "./model";
-import { paneContext, useSnippets } from "./store";
+import { asks, MAX_BODY, paneFilled, type Context, type Snippet } from "./model";
+import { useSnippets } from "./store";
 
-function RunForm({ snippet, paneId }: { snippet: Snippet; paneId: string }) {
+function RunForm({ snippet, ctx }: { snippet: Snippet; ctx: Context }) {
   const id = useId();
-  const vars = asks(snippet.body, paneContext(paneId));
+  const vars = asks(snippet.body, ctx);
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(vars.map((v) => [v.name, v.default ?? ""])));
   const [missing, setMissing] = useState<string | null>(null);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    // A variable with no default must be answered; one with a default may be emptied on purpose.
-    const empty = vars.find((v) => v.default === null && !values[v.name]);
+    // A variable with no default must be answered, and a Pane value always; another one with a
+    // default may be emptied on purpose.
+    const empty = vars.find((v) => (v.default === null || paneFilled(v.name)) && !values[v.name]);
     if (empty) return setMissing(empty.name);
     useSnippets.getState().finish(values);
   };
@@ -66,12 +67,12 @@ export function SnippetRun() {
         <DialogHeader>
           <DialogTitle className="text-[length:var(--text-lg)]">{running.snippet.name}</DialogTitle>
           <DialogDescription>
-            {asks(running.snippet.body, paneContext(running.paneId)).some((v) => v.name === "cwd" || v.name.startsWith("profile."))
+            {asks(running.snippet.body, running.ctx).some((v) => paneFilled(v.name) && v.default !== null)
               ? "Fill in the values. One came from the Pane with characters a shell could run: check it before it is typed."
               : "Fill in the values."}
           </DialogDescription>
         </DialogHeader>
-        <RunForm snippet={running.snippet} paneId={running.paneId} />
+        <RunForm snippet={running.snippet} ctx={running.ctx} />
       </DialogContent>
     </Dialog>
   );

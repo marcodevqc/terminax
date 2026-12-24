@@ -13,6 +13,7 @@ import { CommandPalette } from "@/workspace/command-palette";
 import { ImportDialog } from "@/profiles/import-dialog";
 import { QuickConnect } from "@/profiles/quick-connect";
 import { SnippetBar } from "@/snippets/button-bar";
+import { ComposePane } from "@/workspace/compose-pane";
 import { SnippetEditor, SnippetRun } from "@/snippets/snippet-dialogs";
 import { startSnippets } from "@/snippets/store";
 import { startWorkspace } from "@/workspace/persist";
@@ -75,6 +76,7 @@ export function App() {
                 </section>
               ))}
             </div>
+            <ComposePane />
           </main>
         </div>
         <StatusBar />

@@ -14,8 +14,9 @@ type Snippets = {
   error: string | null;
   /** The editor is open on this Snippet (a new one has an id no saved Snippet has). */
   editing: Snippet | null;
-  /** Waiting for its variables before it is typed into `paneId`. */
-  running: { snippet: Snippet; paneId: string } | null;
+  /** Waiting for its variables before it is typed into `paneId`; `ctx` is the Pane's values when
+   * it was run, so the form shows and the text uses the same ones even if the Pane's change. */
+  running: { snippet: Snippet; paneId: string; ctx: Context } | null;
   save: (list: Snippet[]) => Promise<boolean>;
   edit: (s: Snippet | null) => void;
   run: (s: Snippet, paneId?: string) => void;
@@ -38,8 +39,8 @@ const activePane = () => {
   return tab?.kind === "terminal" ? tab.activePane : null;
 };
 
-function type(snippet: Snippet, paneId: string, answers: Record<string, string>) {
-  getHost(paneId)?.typeSnippet(fill(snippet.body, answers, paneContext(paneId)), snippet.run);
+function type(snippet: Snippet, paneId: string, ctx: Context, answers: Record<string, string>) {
+  getHost(paneId)?.paste(fill(snippet.body, answers, ctx), false, { enter: snippet.run });
 }
 
 export const useSnippets = create<Snippets>((set, get) => ({
@@ -64,14 +65,15 @@ export const useSnippets = create<Snippets>((set, get) => ({
   run(snippet, paneId) {
     const id = paneId ?? activePane();
     if (!id) return;
-    if (asks(snippet.body, paneContext(id)).length) set({ running: { snippet, paneId: id } });
-    else type(snippet, id, {});
+    const ctx = paneContext(id);
+    if (asks(snippet.body, ctx).length) set({ running: { snippet, paneId: id, ctx } });
+    else type(snippet, id, ctx, {});
   },
 
   finish(answers) {
     const r = get().running;
     set({ running: null });
-    if (r && answers) type(r.snippet, r.paneId, answers);
+    if (r && answers) type(r.snippet, r.paneId, r.ctx, answers);
     else if (r) getHost(r.paneId)?.focus();
   },
 }));

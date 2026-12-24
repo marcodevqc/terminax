@@ -4,7 +4,7 @@ import { isFtp, type Profile } from "@/profiles/model";
 import { toggle, toggleAll } from "@/workspace/broadcast";
 import { applyChrome, deriveChrome, type Chrome } from "@/theme/chrome";
 import { DEFAULT_CONFIG, type Config, type Theme } from "@/theme/types";
-import { allHosts, disposeHost, getHost, type PaneInfo } from "@/terminal/host";
+import { allHosts, disposeHost, getHost, type PaneInfo, type PasteRequest } from "@/terminal/host";
 import { useFiles } from "@/files/store";
 import { close, neighbor, pane, paneIds, resize, split, type Dir, type Direction, type LayoutNode } from "@/workspace/layout";
 
@@ -23,7 +23,7 @@ type State = {
   tabs: Tab[];
   activeTab: string;
   panes: Record<string, Partial<PaneInfo>>;
-  pasteRequests: Record<string, string>;
+  pasteRequests: Record<string, PasteRequest>;
   bells: Record<string, number>;
   hud: boolean;
   vault: VaultStatus | null;
@@ -71,7 +71,7 @@ type State = {
   setPaneInfo: (paneId: string, info: Partial<PaneInfo>) => void;
   markActivity: (paneId: string) => void;
   ringBell: (paneId: string) => void;
-  requestPaste: (paneId: string, text: string | null) => void;
+  requestPaste: (paneId: string, req: PasteRequest | null) => void;
   updateConfig: (fn: (c: Config) => void) => void;
   importTheme: (file: File) => Promise<Theme>;
   deleteTheme: (id: string) => Promise<void>;
@@ -306,10 +306,10 @@ export const useStore = create<State>((set, get) => {
       set((s) => ({ bells: { ...s.bells, [paneId]: (s.bells[paneId] ?? 0) + 1 } }));
     },
 
-    requestPaste(paneId, text) {
+    requestPaste(paneId, req) {
       set((s) => {
         const { [paneId]: _old, ...rest } = s.pasteRequests;
-        return { pasteRequests: text === null ? rest : { ...rest, [paneId]: text } };
+        return { pasteRequests: req === null ? rest : { ...rest, [paneId]: req } };
       });
     },
 

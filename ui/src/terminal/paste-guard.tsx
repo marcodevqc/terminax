@@ -1,22 +1,23 @@
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { useStore } from "@/store";
-import { getHost } from "./host";
+import { getHost, type PasteRequest } from "./host";
 import { pasteLines } from "./paste";
 import { pasteQuestion } from "@/workspace/broadcast";
 
 /** Asks before a multi-line paste, since each line may run as a command. Cancel has focus. */
-export function PasteGuard({ paneId, text }: { paneId: string; text: string }) {
+export function PasteGuard({ paneId, req }: { paneId: string; req: PasteRequest }) {
+  const { text, ...opts } = req;
   const cancel = useRef<HTMLButtonElement>(null);
   // `text` arrives already sanitized by TermHost.paste.
   const lines = pasteLines(text);
-  const panes = getHost(paneId)?.receivers() ?? 1;
+  const panes = getHost(paneId)?.receivers(opts.solo) ?? 1;
   const preview = lines.slice(0, 3).map((l) => (l.length > 80 ? l.slice(0, 80) + "…" : l));
   const done = (paste: boolean) => {
     useStore.getState().requestPaste(paneId, null);
     const host = getHost(paneId);
-    if (paste) host?.paste(text, true);
-    else host?.dropPaste();
+    if (paste) host?.paste(text, true, opts);
+    else host?.focus();
   };
 
   useEffect(() => cancel.current?.focus(), []);

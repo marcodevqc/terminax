@@ -14,7 +14,7 @@ describe("Snippet variables", () => {
   });
 
   it("asks only for what the Pane cannot fill, once each, in order", () => {
-    expect(asks("scp {{file}} {{profile.user}}@{{profile.host}}:{{dest:/tmp}} && ls {{file}}")).toEqual([
+    expect(asks("scp {{file}} {{profile.user}}@{{profile.host}}:{{dest:/tmp}} && ls {{file}}", { "profile.user": "deploy", "profile.host": "web-1" })).toEqual([
       { name: "file", default: null },
       { name: "dest", default: "/tmp" },
     ]);
@@ -58,13 +58,19 @@ describe("Pane values are not trusted blindly", () => {
     for (const bad of ["/tmp; rm -rf ~", "/x$(id)", "/x`id`", "/a\nb", "/a b"]) {
       const c = { ...ctx, cwd: bad };
       expect(asks("cd {{cwd}}", c)).toEqual([{ name: "cwd", default: bad }]);
-      expect(fill("cd {{cwd}}", {}, c)).toBe("cd ");
+      expect(() => fill("cd {{cwd}}", {}, c)).toThrow();
       expect(fill("cd {{cwd}}", { cwd: "/srv" }, c)).toBe("cd /srv");
     }
     expect(asks("ssh {{profile.host}}", { ...ctx, "profile.host": "h;reboot" })).toEqual([{ name: "profile.host", default: "h;reboot" }]);
   });
   it("plain values fill silently", () => {
     expect(asks("cd {{cwd}} && ls ~/x-1_2.txt", ctx)).toEqual([]);
+  });
+
+  it("a Pane value the Pane does not have is asked for, never typed as nothing", () => {
+    expect(asks("cd {{cwd}} && rm -rf *", {})).toEqual([{ name: "cwd", default: null }]);
+    expect(asks("ssh {{profile.host:localhost}}", {})).toEqual([]);
+    expect(() => fill("cd {{cwd}} && rm -rf *", {}, {})).toThrow();
   });
 });
 

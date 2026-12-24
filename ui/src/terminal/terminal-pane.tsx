@@ -42,7 +42,7 @@ function makeHost(paneId: string): TermHost {
       if (bell === "sound") beep();
       else if (bell === "visual") useStore.getState().ringBell(paneId);
     },
-    pasteRequest: (text) => useStore.getState().requestPaste(paneId, text),
+    pasteRequest: (req) => useStore.getState().requestPaste(paneId, req),
     isActive: () => {
       const st = useStore.getState();
       const tab = st.tabs.find((t) => t.id === st.activeTab);
@@ -126,7 +126,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
       </div>
       {stats && !ssh && !exited && <StatsStrip paneId={paneId} visible={visible} />}
       {findOpen && <FindBar paneId={paneId} onClose={() => (setFindOpen(false), host()?.focus())} />}
-      {pending !== undefined && <PasteGuard paneId={paneId} text={pending} />}
+      {pending !== undefined && <PasteGuard paneId={paneId} req={pending} />}
       {/* Inactive Panes recede so the focused one is obvious; this layer never takes input. */}
       <div
         aria-hidden

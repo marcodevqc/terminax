@@ -33,6 +33,9 @@ const NAME = /^[A-Za-z_][\w.-]*$/;
 // asked for instead, pre-filled, so the user sees it before it is typed.
 const PLAIN = /^[\w@%+=:,./~-]+$/;
 
+/** A name the Pane fills by itself: it must never be typed empty. */
+export const paneFilled = (name: string) => FILLED.has(name);
+
 /** The Pane's value for `name` when it is safe to type unseen. */
 function trusted(name: string, ctx: Context): string | undefined {
   const v = FILLED.has(name) ? ctx[name as keyof Context] : undefined;
@@ -83,15 +86,26 @@ export function asks(body: string, ctx: Context = {}): Ask[] {
   for (const p of parse(body)) {
     if (!("name" in p) || seen.has(p.name)) continue;
     if (!FILLED.has(p.name)) seen.set(p.name, { name: p.name, default: p.default });
-    else if (trusted(p.name, ctx) === undefined && ctx[p.name as keyof Context] !== undefined) seen.set(p.name, { name: p.name, default: ctx[p.name as keyof Context]! });
+    else if (trusted(p.name, ctx) === undefined) {
+      const v = ctx[p.name as keyof Context];
+      // Untrusted: asked, shown pre-filled. Missing: asked unless the Snippet has a default.
+      if (v !== undefined) seen.set(p.name, { name: p.name, default: v });
+      else if (p.default === null) seen.set(p.name, { name: p.name, default: null });
+    }
   }
   return [...seen.values()];
 }
 
-/** The text to type: answers first, then the Pane's own values, then each default. */
+/** The text to type: answers first, then the Pane's own values, then each default. Throws on
+ * a Pane value with none of these: typed as nothing it could change what the command does. */
 export function fill(body: string, answers: Record<string, string>, ctx: Context): string {
   return parse(body)
-    .map((p) => ("text" in p ? p.text : (answers[p.name] ?? trusted(p.name, ctx) ?? p.default ?? "")))
+    .map((p) => {
+      if ("text" in p) return p.text;
+      const v = answers[p.name] ?? trusted(p.name, ctx) ?? p.default ?? "";
+      if (!v && FILLED.has(p.name)) throw new Error(`No value for {{${p.name}}}`);
+      return v;
+    })
     .join("");
 }
 
