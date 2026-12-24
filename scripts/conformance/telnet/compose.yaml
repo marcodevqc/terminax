@@ -1,0 +1,7 @@
+# The Telnet interop suite's server, bound to 127.0.0.1 only.
+name: terminax-telnet-interop
+services:
+  telnetd:
+    build: { context: ../../.., dockerfile: scripts/conformance/telnet/Dockerfile }
+    image: terminax-telnet-interop
+    ports: ["127.0.0.1:2323:23"]

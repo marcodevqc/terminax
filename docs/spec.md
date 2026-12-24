@@ -29,7 +29,7 @@ One free, GPLv3 desktop app for Linux and Windows that does local shell, SSH, SF
 - SSH: password, keys, keyboard-interactive and agent logins (ssh-agent, Pageant); jump hosts; local, remote and dynamic port forwarding.
 - SFTP through the File Panel and Transfer Queue.
 - FTP and FTPS (explicit and implicit) in the File Panel.
-- Telnet, with a plaintext warning on every connect.
+- Telnet, with a plaintext warning on connect until the user turns it off for that Profile (it comes back when the Profile changes); plain FTP the same.
 
 **Workspace**
 - Tabs, Panes split horizontally and vertically, drag to resize.

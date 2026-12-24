@@ -84,6 +84,16 @@ jobs:
       - name: FTP interop suite (vsftpd and ProFTPD in containers)
         run: scripts/conformance/ftp-interop.sh
 
+  telnet-interop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Telnet interop suite (busybox telnetd in a container)
+        run: scripts/conformance/telnet-interop.sh
+
   licenses:
     runs-on: ubuntu-24.04
     steps:

@@ -63,3 +63,25 @@ certificate trust (unknown, trusted, changed), and Transfer Queue round trips pa
 each direction, on each server. The servers name their container address in `PASV` replies, so
 every transfer also proves that address is ignored (ADR 0010). Without the script, `cargo test`
 skips these tests.
+
+## Telnet interop
+
+```sh
+scripts/conformance/telnet-interop.sh
+```
+
+Starts busybox `telnetd` in a container (`scripts/conformance/telnet/`, 127.0.0.1:2323), runs
+`crates/terminax-core/tests/telnet_interop.rs` against it, then removes it. It logs in with a
+password, checks that the window size (NAWS) reached the shell before it started and again
+after a resize, that 0xFF goes through unharmed in both directions, and that `exit` ends the
+Session. Without the script, `cargo test` skips it.
+
+## Server Stats
+
+The SSH interop suite also runs Server Stats against its OpenSSH container
+(`server_stats_match_the_server_and_leave_nothing_behind`): memory, load and a 40 MB burst over
+SFTP must match the container's own `/proc` within 5%, the sampling loop must cost under 1% of
+one core, nothing new may appear on the server's disk, and the loop must end with its channel.
+Samples captured from Debian, Alpine (busybox `df`) and Rocky Linux containers are parser
+fixtures in `crates/terminax-core/src/stats/fixtures/`; capture a new one with
+`docker run --rm <image> sh -c '<stats::SCRIPT with "while :" replaced by "for i in 1 2">'`.
