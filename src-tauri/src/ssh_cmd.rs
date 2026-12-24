@@ -343,6 +343,36 @@ pub async fn ssh_open(
     })
 }
 
+/// Whether Profile `id` may be reached over Telnet at `host:port` now. The server the warning
+/// named, and consent given for it: as for plain FTP, enforced here, so a stale or skipped
+/// warning never sends keystrokes in the clear.
+fn telnet_allowed(
+    profiles: &[profile::Profile],
+    id: &str,
+    host: &str,
+    port: u16,
+    accept_plain: bool,
+) -> Result<(), Failure> {
+    let p = profiles
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| other("This Profile no longer exists"))?;
+    if p.protocol != profile::Protocol::Telnet {
+        return Err(other("This Profile does not use Telnet"));
+    }
+    if (p.host.as_str(), p.port) != (host, port) {
+        return Err(other(
+            "This Profile changed: close the Tab and open it again",
+        ));
+    }
+    if !p.plain_ok && !accept_plain {
+        return Err(other(
+            "Telnet is not encrypted: accept the warning to connect",
+        ));
+    }
+    Ok(())
+}
+
 /// Open a Telnet Session for Profile `profile_id` (ADR 0011) at the `host` and `port` the
 /// plaintext warning named, once accepted (`accept_plain`) or turned off for the Profile.
 /// Nothing from the Vault but the address is used.
@@ -365,27 +395,7 @@ pub async fn telnet_open(
         let v = open
             .as_ref()
             .ok_or_else(|| other("Unlock the Vault to connect"))?;
-        let p = v
-            .store
-            .profiles
-            .iter()
-            .find(|p| p.id == profile_id)
-            .ok_or_else(|| other("This Profile no longer exists"))?;
-        if p.protocol != profile::Protocol::Telnet {
-            return Err(other("This Profile does not use Telnet"));
-        }
-        // The server the warning named, and consent given for it: as for plain FTP, enforced
-        // here, so a stale or skipped warning never sends keystrokes in the clear.
-        if (p.host.as_str(), p.port) != (host.as_str(), port) {
-            return Err(other(
-                "This Profile changed: close the Tab and open it again",
-            ));
-        }
-        if !p.plain_ok && !accept_plain {
-            return Err(other(
-                "Telnet is not encrypted: accept the warning to connect",
-            ));
-        }
+        telnet_allowed(&v.store.profiles, &profile_id, &host, port, accept_plain)?;
         prompts.watch()
     };
     let events = move |e| {
@@ -455,6 +465,48 @@ fn already_trusted(known: &[KnownHost], host: &str, port: u16, key: &str) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn telnet_connects_only_where_and_as_the_warning_said() {
+        let t: profile::Profile = serde_json::from_value(serde_json::json!({
+            "id": "t", "name": "T", "protocol": "telnet", "host": "h", "port": 23, "logins": [],
+        }))
+        .unwrap();
+        let ok = |p: &profile::Profile, host, port, accept| {
+            telnet_allowed(std::slice::from_ref(p), "t", host, port, accept)
+                .map_err(|e| e.to_string())
+        };
+        assert!(
+            ok(&t, "h", 23, false)
+                .unwrap_err()
+                .contains("not encrypted"),
+            "no consent, none given"
+        );
+        assert!(ok(&t, "h", 23, true).is_ok(), "accepted just now");
+        assert!(
+            ok(&t, "other", 23, true).unwrap_err().contains("changed"),
+            "the Profile moved"
+        );
+        assert!(ok(&t, "h", 2323, true).unwrap_err().contains("changed"));
+        let kept = profile::Profile {
+            plain_ok: true,
+            ..t.clone()
+        };
+        assert!(
+            ok(&kept, "h", 23, false).is_ok(),
+            "turned off for this Profile"
+        );
+        let ssh = profile::Profile {
+            protocol: profile::Protocol::Ssh,
+            ..t.clone()
+        };
+        assert!(
+            ok(&ssh, "h", 23, true)
+                .unwrap_err()
+                .contains("does not use Telnet")
+        );
+        assert!(telnet_allowed(&[], "t", "h", 23, true).is_err());
+    }
 
     #[test]
     fn a_certificate_and_a_host_key_are_trusted_separately() {
