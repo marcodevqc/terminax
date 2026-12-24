@@ -89,9 +89,27 @@ fn connect(
     agent: Option<std::path::PathBuf>,
     prompter: Prompter,
 ) -> (Result<Connected, Failure>, Receiver<Event>) {
+    connect_via(Default::default(), hops, agent, prompter)
+}
+
+/// The SOCKS5 proxy of scripts/conformance/socks: port 1080 open, 1081 with a login.
+fn socks(login: Option<&str>) -> terminax_core::net::Via {
+    terminax_core::net::Via::Socks5 {
+        host: "127.0.0.1".into(),
+        port: if login.is_some() { 1081 } else { 1080 },
+        login: login.map(|pw| ("proxyuser".into(), Zeroizing::new(pw.into()))),
+    }
+}
+
+fn connect_via(
+    route: terminax_core::net::Via,
+    hops: Vec<Hop>,
+    agent: Option<std::path::PathBuf>,
+    prompter: Prompter,
+) -> (Result<Connected, Failure>, Receiver<Event>) {
     let (tx, rx) = mpsc::channel();
     let opts = Options {
-        route: Default::default(),
+        route,
         hops,
         agent_socket: agent,
         prompter,
@@ -1158,4 +1176,29 @@ mod forwards {
             "{reply:?}"
         );
     }
+}
+
+/// SSH and SFTP through a SOCKS5 proxy, without and with a login; a wrong proxy password
+/// never reaches the server (ADR 0013).
+#[test]
+fn through_a_socks5_proxy() {
+    if !enabled() {
+        return;
+    }
+    for proxy in [socks(None), socks(Some("proxy-pw"))] {
+        let mut h = alice(&[Login::Password]);
+        h.password = Some(Zeroizing::new(PASSWORD.into()));
+        let (c, rx) = up(connect_via(proxy, vec![h], None, no_prompts()));
+        let s = sftp_on(&c);
+        assert!(
+            !list(&s, b"/").unwrap().is_empty(),
+            "SFTP lists through the proxy"
+        );
+        drop(s);
+        shell_works(c, rx);
+    }
+    let mut h = alice(&[Login::Password]);
+    h.password = Some(Zeroizing::new(PASSWORD.into()));
+    let r = connect_via(socks(Some("wrong")), vec![h], None, no_prompts()).0;
+    assert!(r.is_err(), "a wrong proxy password must fail");
 }

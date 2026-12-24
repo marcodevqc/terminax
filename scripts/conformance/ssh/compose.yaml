@@ -2,6 +2,9 @@
 # by name on the private network). Bound to 127.0.0.1 only. `web` is reachable only on that
 # network, for the dynamic port forward test.
 name: terminax-ssh-interop
+# The SOCKS5 proxy each suite also runs its Sessions through (M5-09).
+include:
+  - ../socks/compose.yaml
 services:
   target:
     build: { context: ../../.., dockerfile: scripts/conformance/ssh/Dockerfile }

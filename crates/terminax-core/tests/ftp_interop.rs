@@ -613,3 +613,35 @@ fn transfers_cancel_ask_and_keep_hostile_names_local() {
     assert!(block(terminax_core::sftp::remove_tree(&*s, remote)).is_empty());
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+/// FTP through a SOCKS5 proxy, control and data connections both, in the clear and over TLS,
+/// without and with a proxy login (ADR 0013).
+#[test]
+fn through_a_socks5_proxy() {
+    if !enabled() {
+        return;
+    }
+    for (port, security) in [(PLAIN, Security::None), (EXPLICIT, Security::Explicit)] {
+        for login in [None, Some("proxy-pw")] {
+            let via = terminax_core::net::Via::Socks5 {
+                host: "127.0.0.1".into(),
+                port: if login.is_some() { 1081 } else { 1080 },
+                login: login.map(|pw| ("proxyuser".into(), Zeroizing::new(pw.into()))),
+            };
+            let mut t = target(port, security, Some("dave"), None);
+            t.via = via.clone();
+            let s = match block(ftp::connect(t)) {
+                Ok(s) => s,
+                Err(Failure::UnknownHost { key, .. }) => {
+                    let mut t = target(port, security, Some("dave"), Some(key));
+                    t.via = via;
+                    block(ftp::connect(t)).unwrap()
+                }
+                Err(e) => panic!("{e}"),
+            };
+            // A listing needs a data connection, which goes through the proxy too.
+            let v = list(&s, b"/home/dave").unwrap();
+            assert!(!v.is_empty(), "{port} {login:?}: empty listing");
+        }
+    }
+}

@@ -47,6 +47,7 @@ _Avoid_: SFTP browser, explorer
 
 **Broadcast Input**:
 A mode in which keystrokes typed in one **Pane** are sent to several chosen **Panes** at once.
+Only what the user types or pastes is sent on; mouse input and the terminal's own replies stay in their **Pane**.
 _Avoid_: MultiExec, sync input
 
 **Server Stats**:

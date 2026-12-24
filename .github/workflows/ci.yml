@@ -71,7 +71,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: SSH interop suite (OpenSSH in containers)
+      - name: SSH interop suite (OpenSSH in containers, direct and through SOCKS5)
         run: scripts/conformance/ssh-interop.sh
 
   ftp-interop:
@@ -81,7 +81,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: FTP interop suite (vsftpd and ProFTPD in containers)
+      - name: FTP interop suite (vsftpd and ProFTPD in containers, direct and through SOCKS5)
         run: scripts/conformance/ftp-interop.sh
 
   telnet-interop:
@@ -91,7 +91,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Telnet interop suite (busybox telnetd in a container)
+      - name: Telnet interop suite (busybox telnetd in a container, direct and through SOCKS5)
         run: scripts/conformance/telnet-interop.sh
 
   licenses:

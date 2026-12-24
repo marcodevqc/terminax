@@ -55,6 +55,37 @@ Systems: Windows 11, Linux Wayland, Linux X11. Renderers: WebGL and DOM.
 - [ ] `~/.ssh/config` with `Include` and `ProxyJump`: hosts and Jump Hosts come across, `Match` blocks are listed as ignored
 - [ ] The imported Profiles connect
 
+## Proxy Routes and Tor (Linux and Windows 11)
+- [ ] A Profile through a SOCKS5 proxy with a password connects; the password is asked for once and can be saved in the Vault
+- [ ] A proxy that refuses shows "This Session goes through …" and the proxy's reason
+- [ ] A Tor Profile connects with Tor built in: the progress bar moves through its phases, then the shell opens
+- [ ] A Tor Profile connects through your own Tor service (127.0.0.1:9050)
+- [ ] An `.onion` host connects only over Tor; the Profile dialog says so
+- [ ] "Open through Tor" from the sidebar and the palette routes that one Session only
+
+## Port forwarding (Linux and Windows 11)
+- [ ] A Profile's `-L`, `-R` and `-D` forwards start after login; the status bar counts them
+- [ ] A local port already in use shows as failed with its reason, and the Session still opens
+- [ ] Stop, Start, Remove and "Add for this Session" work from the status bar popover
+- [ ] "Listen on all interfaces" warns before it is saved
+
+## Broadcast Input (Linux and Windows 11)
+- [ ] Ctrl+Shift+A marks every Pane in the Tab; typing goes to all of them; the badge and status bar say how many
+- [ ] Clicking a Pane's Broadcast badge leaves it out
+- [ ] A multi-line paste asks once, naming how many Panes receive it
+- [ ] Mouse clicks and scrolling in vim or htop (mouse on) reach only the Pane under the pointer
+
+## Burner Sessions (Linux and Windows 11)
+- [ ] `scripts/conformance/burner-diff.sh` around a Burner SSH Session with SFTP prints `Nothing new or changed.`
+- [ ] The Burner trust prompt never offers to save; the Tab, Pane and status bar say Burner
+- [ ] A Burner quick connect needs the Vault unlocked and never uses a saved password
+- [ ] A Burner Session is not in history, its Transfers are not offered for resume, and it is not restored
+
+## Workspace restore (Linux and Windows 11)
+- [ ] Quit with split Tabs, an SSH Pane and a File Panel open; after unlock the layout returns, local shells in their folders, the SSH Pane waiting on Reconnect
+- [ ] "Reconnect all" in a Tab with several remote Panes; a deleted Profile's Pane says so and offers Close
+- [ ] Turning "Restore my workspace on restart" off clears the saved layout
+
 ## Gates
 - [ ] CI green on Linux and Windows
 - [ ] `cargo audit`, `pnpm audit --prod`, `cargo deny check`, `gitleaks detect` clean

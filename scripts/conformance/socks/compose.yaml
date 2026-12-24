@@ -1,0 +1,6 @@
+# A SOCKS5 proxy for the interop suites (ADR 0013). On the host network so it reaches the
+# servers' 127.0.0.1 ports and FTP passive data ports; it listens on 127.0.0.1 only.
+services:
+  socks:
+    build: .
+    network_mode: host

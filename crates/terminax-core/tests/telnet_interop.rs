@@ -165,3 +165,38 @@ fn login_window_size_resize_and_exit() {
         }
     }
 }
+
+/// Telnet through a SOCKS5 proxy with a login (ADR 0013).
+#[test]
+fn through_a_socks5_proxy() {
+    if std::env::var_os("TERMINAX_INTEROP").is_none() {
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    let via = terminax_core::net::Via::Socks5 {
+        host: "127.0.0.1".into(),
+        port: 1081,
+        login: Some((
+            "proxyuser".into(),
+            zeroize::Zeroizing::new("proxy-pw".into()),
+        )),
+    };
+    let size = Size { cols: 80, rows: 24 };
+    let mut s = ssh::runtime()
+        .block_on(telnet::connect(
+            &via,
+            "127.0.0.1",
+            2323,
+            size,
+            Arc::new(Flow::default()),
+            move |e| drop(tx.send(e)),
+        ))
+        .expect("connect through the proxy");
+    let mut out = String::new();
+    until(&rx, &mut out, "login: ");
+    s.write(b"alice\r").unwrap();
+    until(&rx, &mut out, "Password: ");
+    s.write(b"interop-pw\r").unwrap();
+    s.write(b"echo V$((6*7))\r").unwrap();
+    until(&rx, &mut out, "V42");
+}

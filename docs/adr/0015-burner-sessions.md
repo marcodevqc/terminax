@@ -5,4 +5,5 @@ A Burner Session is opened from a Profile ("Open as Burner") or from a host type
 ## Consequences
 
 - Every place that saves (history, Known Hosts, unfinished Transfers, workspace restore) takes the Session's Burner flag, and each has a test that a Burner Session leaves it unchanged.
+- A Burner quick connect (a typed host, no Profile) still needs the Vault unlocked, because the Known Hosts it checks live there. It gets its own Profile id, so it can never pick up a saved Profile's password or key.
 - The M5 exit check snapshots the app's config, data and cache folders and the home folder before and after a Burner Session, and finds no new or changed file (`scripts/conformance/burner-diff.sh`).
