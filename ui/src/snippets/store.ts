@@ -7,6 +7,7 @@ import { snippetsList, snippetsSave } from "@/lib/ipc";
 import { getHost } from "@/terminal/host";
 import { useStore } from "@/store";
 import { asks, fill, type Context, type Snippet } from "./model";
+import { isMacro, Recorder, replay, steps } from "./macro";
 
 type Snippets = {
   /** null while the Vault is locked. */
@@ -21,6 +22,16 @@ type Snippets = {
   edit: (s: Snippet | null) => void;
   run: (s: Snippet, paneId?: string) => void;
   finish: (answers: Record<string, string> | null) => void;
+  /** A Macro being recorded from a Pane's keys (M6-07). */
+  recording: { paneId: string; lines: number } | null;
+  record: (paneId: string) => void;
+  /** Wait for what the cursor's line shows now before the next recorded line. */
+  addWait: () => void;
+  stopRecording: () => void;
+  /** A Macro being replayed, and why the last one stopped early. */
+  playing: { paneId: string; name: string; at: number; total: number; waiting: string | null } | null;
+  macroError: string | null;
+  stopMacro: () => void;
 };
 
 export const newSnippet = (body = ""): Snippet => ({ id: crypto.randomUUID(), name: "", body, tags: [], profiles: [], run: false, pinned: true });
@@ -40,7 +51,30 @@ const activePane = () => {
 };
 
 function type(snippet: Snippet, paneId: string, ctx: Context, answers: Record<string, string>) {
-  getHost(paneId)?.paste(fill(snippet.body, answers, ctx), false, { enter: snippet.run });
+  if (isMacro(snippet.body)) void play(snippet, paneId, fill(snippet.body, answers, ctx));
+  else getHost(paneId)?.paste(fill(snippet.body, answers, ctx), false, { enter: snippet.run });
+}
+
+let run = 0;
+/** Types a Macro's lines into its Pane only (never broadcast: its waits watch this Pane). */
+async function play(snippet: Snippet, paneId: string, filled: string) {
+  const me = ++run;
+  const list = steps(filled);
+  const at = (i: number, waiting: string | null) => useSnippets.setState({ playing: { paneId, name: snippet.name, at: i + 1, total: list.length, waiting } });
+  useSnippets.setState({ macroError: null });
+  try {
+    await replay(list, {
+      // Already seen in the editor and asked for in the run form: no paste guard per line.
+      send: (line) => getHost(paneId)?.paste(line, true, { enter: true, solo: true }),
+      waitFor: (text, ms) => getHost(paneId)?.waitFor(text, ms) ?? Promise.resolve(false),
+      stopped: () => run !== me || !getHost(paneId),
+      progress: (i, s) => at(i, "wait" in s ? s.wait : null),
+    });
+  } catch (e) {
+    if (run === me) useSnippets.setState({ macroError: `${snippet.name}: ${e instanceof Error ? e.message : String(e)}` });
+  } finally {
+    if (run === me) useSnippets.setState({ playing: null });
+  }
 }
 
 export const useSnippets = create<Snippets>((set, get) => ({
@@ -48,6 +82,50 @@ export const useSnippets = create<Snippets>((set, get) => ({
   error: null,
   editing: null,
   running: null,
+  recording: null,
+  playing: null,
+  macroError: null,
+
+  record(paneId) {
+    const host = getHost(paneId);
+    if (!host) return;
+    get().stopRecording();
+    const rec = new Recorder(() => host.cursorLine());
+    const feed = rec.feed.bind(rec);
+    // Count lines as they finish, for the status bar.
+    rec.feed = (d) => {
+      feed(d);
+      set({ recording: { paneId, lines: rec.lines.length } });
+    };
+    host.recorder = rec;
+    set({ recording: { paneId, lines: 0 } });
+  },
+
+  addWait() {
+    const r = get().recording;
+    const host = r && getHost(r.paneId);
+    const text = host?.cursorLine().trim().slice(-40);
+    if (!r || !host?.recorder || !text) return;
+    host.recorder.wait(text);
+    set({ recording: { ...r, lines: host.recorder.lines.length } });
+  },
+
+  stopRecording() {
+    const r = get().recording;
+    if (!r) return;
+    const host = getHost(r.paneId);
+    const body = host?.recorder?.body() ?? "";
+    if (host) host.recorder = null;
+    set({ recording: null });
+    // Without a wait it is typed as one paste, each line with its Enter; waits can be added in
+    // the editor as {{wait:text}} lines.
+    if (body.trim()) set({ editing: { ...newSnippet(body), name: "Recorded Macro", pinned: false, run: true } });
+  },
+
+  stopMacro() {
+    run++;
+    set({ playing: null });
+  },
 
   async save(list) {
     try {
@@ -83,7 +161,11 @@ export function startSnippets() {
   useStore.subscribe((s, prev) => {
     const open = !!s.vault?.unlocked;
     if (open === !!prev.vault?.unlocked) return;
-    if (!open) return useSnippets.setState({ list: null, editing: null, running: null });
+    if (!open) {
+      useSnippets.getState().stopRecording();
+      useSnippets.getState().stopMacro();
+      return useSnippets.setState({ list: null, editing: null, running: null, recording: null });
+    }
     snippetsList()
       .then((list) => useSnippets.setState({ list, error: null }))
       .catch((e) => useSnippets.setState({ error: String(e) }));

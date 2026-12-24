@@ -37,6 +37,8 @@ function RunForm({ snippet, ctx }: { snippet: Snippet; ctx: Context }) {
             onChange={(e) => (setValues({ ...values, [v.name]: e.target.value }), setMissing(null))}
             spellCheck={false}
             autoComplete="off"
+            // A recorded password prompt, or anything named like one: not shown as typed.
+            type={/pass(word|phrase)|secret|token/i.test(v.name) ? "password" : "text"}
             className="h-10 font-mono"
             aria-invalid={missing === v.name ? true : undefined}
             aria-describedby={missing === v.name ? `${id}-err` : undefined}
@@ -125,7 +127,7 @@ function EditForm({ start }: { start: Snippet }) {
           aria-describedby={`${id}-body-hint`}
         />
         <p id={`${id}-body-hint`} className="text-muted-foreground">
-          <span className="font-mono">{"{{name}}"}</span> asks when it runs, <span className="font-mono">{"{{name:default}}"}</span> pre-fills it; <span className="font-mono">{"{{profile.host}}"}</span>, <span className="font-mono">{"{{profile.user}}"}</span> and <span className="font-mono">{"{{cwd}}"}</span> come from the Pane.
+          <span className="font-mono">{"{{name}}"}</span> asks when it runs, <span className="font-mono">{"{{name:default}}"}</span> pre-fills it; <span className="font-mono">{"{{profile.host}}"}</span>, <span className="font-mono">{"{{profile.user}}"}</span> and <span className="font-mono">{"{{cwd}}"}</span> come from the Pane. A line <span className="font-mono">{"{{wait:text}}"}</span> makes it a Macro: each line is typed with Enter, and it waits up to 15 s for that text first.
         </p>
       </div>
       <div className="grid gap-[var(--space-3xs)]">

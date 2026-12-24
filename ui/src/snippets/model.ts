@@ -67,8 +67,9 @@ export function parse(body: string): Part[] {
     const inner = close < 0 ? null : body.slice(open + 2, close);
     const colon = inner?.indexOf(":") ?? -1;
     const name = inner === null ? "" : colon < 0 ? inner : inner.slice(0, colon);
-    if (inner === null || !NAME.test(name)) {
-      // Not a variable: keep the braces as typed (awk, jq and shells use them).
+    if (inner === null || !NAME.test(name) || (name === "wait" && colon > 0)) {
+      // Not a variable: keep the braces as typed (awk, jq and shells use them). A Macro's
+      // `{{wait:text}}` stays too: replay reads it (macro.ts), and variables in it are filled.
       text("{{");
       i = open + 2;
       continue;

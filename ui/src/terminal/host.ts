@@ -20,6 +20,7 @@ import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
 import { pasteLines, pastePayload, sanitizePaste } from "./paste";
 import { FOLLOW_LINES } from "@/files/model";
 import { isMouseReport } from "@/workspace/broadcast";
+import { plainText, type Recorder } from "@/snippets/macro";
 
 export type PaneInfo = {
   cwd: string | null;
@@ -87,6 +88,7 @@ export function xtermTheme(t: Theme, rule: string): ITheme {
 
 const ACK_BATCH = 64 * 1024;
 const enc = new TextEncoder();
+const keys = new TextDecoder();
 
 /** `auto`: typed by a trigger, not the user: it never takes focus from where they are working. */
 export type PasteOpts = { enter?: boolean; solo?: boolean; auto?: boolean };
@@ -475,6 +477,7 @@ export class TermHost {
   private onEvent(e: SessionEvent) {
     if (e.kind === "data") {
       this.events.activity();
+      if (this.watchers.size) this.watch(e.bytes);
       const n = e.bytes.length;
       // Ack only once xterm has parsed the bytes: that is what keeps the UI responsive.
       this.term.write(e.bytes, () => {
@@ -559,7 +562,47 @@ export class TermHost {
     const byUser = this.byUser && (this.pasting || !(window.event instanceof MouseEvent));
     this.byUser = false;
     this.send(bytes);
+    if (byUser && !isMouseReport(bytes)) this.recorder?.feed(keys.decode(bytes));
     if (byUser && !this.solo && !isMouseReport(bytes)) for (const h of this.events.fanout()) h.send(bytes);
+  }
+
+  /** A Macro being recorded from this Pane's keys (M6-07). */
+  recorder: Recorder | null = null;
+
+  /** The line under the cursor, as shown: whether typed text echoed. */
+  cursorLine(): string {
+    const b = this.term.buffer.active;
+    return b.getLine(b.baseY + b.cursorY)?.translateToString(true) ?? "";
+  }
+
+  private watchers = new Set<{ seen: string; text: string; done: (ok: boolean) => void }>();
+  private shown = new TextDecoder();
+
+  /** Resolves true once `text` appears in output that arrives after the call, false after `ms`
+   * or when the Pane closes. */
+  waitFor(text: string, ms: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const w = {
+        seen: "",
+        text,
+        done: (ok: boolean) => {
+          clearTimeout(timer);
+          this.watchers.delete(w);
+          resolve(ok);
+        },
+      };
+      const timer = setTimeout(() => w.done(false), ms);
+      this.watchers.add(w);
+    });
+  }
+
+  private watch(bytes: Uint8Array) {
+    const text = plainText(this.shown.decode(bytes, { stream: true }));
+    for (const w of [...this.watchers]) {
+      // Kept to what a match could still span.
+      w.seen = (w.seen + text).slice(-(w.text.length + 4096));
+      if (w.seen.includes(w.text)) w.done(true);
+    }
   }
 
   send(bytes: Uint8Array) {
@@ -596,6 +639,8 @@ export class TermHost {
 
   dispose() {
     this.disposed = true;
+    for (const w of [...this.watchers]) w.done(false);
+    this.recorder = null;
     if (this.promptId !== null) void sshPromptAnswer(this.promptId, null);
     cancelAnimationFrame(this.resizeFrame);
     if (this.ackTimer !== null) clearTimeout(this.ackTimer);

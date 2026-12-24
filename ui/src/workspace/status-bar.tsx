@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSnippets } from "@/snippets/store";
 import { fileName, useLogs } from "@/terminal/logs";
 import { useShallow } from "zustand/react/shallow";
 import { describe, useEdits } from "@/files/edits";
@@ -57,6 +58,10 @@ export function StatusBar() {
   const editing = useEdits(useShallow((s) => Object.values(s.list).filter((e) => e.pane === paneId)));
   const editNote = describe(editing);
   const log = useLogs((s) => (paneId ? s.on[paneId] : undefined));
+  const recording = useSnippets((s) => s.recording);
+  const playing = useSnippets((s) => s.playing);
+  const macroError = useSnippets((s) => s.macroError);
+  const mini = "rounded-[var(--radius-sm)] px-1 text-foreground underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-[var(--color-focus)]";
   const logError = useLogs((s) => (paneId && s.error?.pane === paneId ? s.error.text : null));
   const profiles = useStore((s) => s.profiles);
   const via = profile ? routeLabel(sessionRoute(profile, profiles, opts?.torOnce)) : null;
@@ -102,6 +107,40 @@ export function StatusBar() {
       {logError && (
         <div role="alert" className={`${seg} text-[var(--color-error)]`}>
           Not logging: {logError}
+        </div>
+      )}
+      {recording && (
+        <div className={`${seg} gap-[var(--space-2xs)] text-[var(--color-error)]`}>
+          <span aria-live="polite">
+            Recording Macro · {recording.lines} {recording.lines === 1 ? "line" : "lines"}
+          </span>
+          <button type="button" className={mini} title="Before the next line, wait for the text the cursor's line shows now" onClick={() => useSnippets.getState().addWait()}>
+            Wait for this
+          </button>
+          <button type="button" className={mini} onClick={() => useSnippets.getState().stopRecording()}>
+            Stop
+          </button>
+        </div>
+      )}
+      {playing && (
+        <div className={`${seg} gap-[var(--space-2xs)] text-[var(--color-accent)]`}>
+          <span aria-live="polite" className="max-w-[24rem] truncate">
+            {playing.name} {playing.at}/{playing.total}
+            {playing.waiting ? `, waiting for “${playing.waiting}”` : ""}
+          </span>
+          <button type="button" className={mini} onClick={() => useSnippets.getState().stopMacro()}>
+            Stop
+          </button>
+        </div>
+      )}
+      {macroError && (
+        <div role="alert" className={`${seg} gap-[var(--space-2xs)] text-[var(--color-error)]`}>
+          <span className="max-w-[28rem] truncate" title={macroError}>
+            Macro stopped. {macroError}
+          </span>
+          <button type="button" className={mini} aria-label="Dismiss" onClick={() => useSnippets.setState({ macroError: null })}>
+            ×
+          </button>
         </div>
       )}
       {editNote && (

@@ -83,6 +83,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
   const pending = useStore((s) => s.pasteRequests[paneId]);
   const exited = useStore((s) => s.panes[paneId]?.exited ?? false);
   const logging = useLogs((s) => !!s.on[paneId]);
+  const recording = useSnippets((s) => s.recording?.paneId === paneId);
   const ssh = useStore((s) => s.panes[paneId]?.ssh ?? null);
   const profile = useStore((s) => s.paneProfiles[paneId]);
   const stats = useStore((s) => statsOn(s.config, s.paneProfiles[paneId]));
@@ -201,6 +202,9 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
             Broadcast to all Panes in this Tab <ContextMenuShortcut>Ctrl+Shift+A</ContextMenuShortcut>
           </ContextMenuItem>
         )}
+        <ContextMenuItem disabled={!recording && exited} onSelect={() => (recording ? useSnippets.getState().stopRecording() : useSnippets.getState().record(paneId))}>
+          {recording ? "Stop recording the Macro" : "Record a Macro"}
+        </ContextMenuItem>
         <ContextMenuItem disabled={!logging && (exited || !!useStore.getState().paneOpts[paneId]?.burner)} onSelect={() => (logging ? void stopLog(paneId) : useLogs.setState({ asking: paneId }))}>
           {logging ? "Stop logging this Session" : "Log this Session…"}
         </ContextMenuItem>
