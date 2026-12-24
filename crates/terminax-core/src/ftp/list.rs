@@ -48,8 +48,11 @@ fn num<T: std::str::FromStr>(b: &[u8]) -> Option<T> {
 }
 
 /// A name we can join to the folder's path without leaving it.
-fn usable(name: &[u8]) -> bool {
-    !name.is_empty() && name != b"." && name != b".." && !name.contains(&b'/') && !name.contains(&0)
+pub(super) fn usable(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name != b"."
+        && name != b".."
+        && !name.iter().any(|c| matches!(c, b'/' | b'\r' | b'\n' | 0))
 }
 
 fn plain(line: &[u8]) -> Entry {

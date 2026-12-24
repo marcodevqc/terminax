@@ -282,12 +282,20 @@ impl suppaftp::Encoding for Latin1 {
     }
 }
 
-fn text(b: &[u8]) -> String {
-    Latin1.decode(b)
+/// A path as an FTP command argument. A line break would end the command and start another
+/// the server runs as ours, so a name holding one (typed, or from a hostile listing) is refused.
+fn arg(path: &[u8]) -> FsResult<String> {
+    if path.iter().any(|c| matches!(c, b'\r' | b'\n' | 0)) {
+        return Err(FsError::new(
+            path,
+            Reason::Other("FTP cannot use a name with a line break in it".into()),
+        ));
+    }
+    Ok(Latin1.decode(path))
 }
 
 fn bytes(s: &str) -> Vec<u8> {
-    // Only ever called on strings made by `text` or the Latin-1 decoder: every char fits a byte.
+    // Only ever called on strings made by `arg` or the Latin-1 decoder: every char fits a byte.
     s.chars()
         .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
         .collect()
@@ -624,7 +632,7 @@ impl FtpSession {
 
     /// What `path` is, following links: MLST, or SIZE for files and CWD for folders.
     async fn stat_followed(&self, path: &[u8], name: Vec<u8>) -> FsResult<Entry> {
-        let p = text(path);
+        let p = arg(path)?;
         if self.feats.mlst {
             let line = self.run(path, async |f| f.mlst(Some(&p)).await).await?;
             let mut e = list::mlsd(bytes(line.trim_start()).as_slice()).ok_or_else(|| {
@@ -759,7 +767,7 @@ impl FileSession for FtpSession {
     type File = FtpFile;
 
     async fn list(&self, dir: &[u8], batch: &mut (dyn FnMut(Vec<Entry>) + Send)) -> FsResult<()> {
-        let d = text(dir);
+        let d = arg(dir)?;
         let entries = if self.feats.mlst {
             let lines = self.run(dir, async |f| f.mlsd(Some(&d)).await).await?;
             list::parse_mlsd(&lines.iter().map(|l| bytes(l)).collect::<Vec<_>>())
@@ -859,7 +867,7 @@ impl FileSession for FtpSession {
             }
             0
         } else {
-            let p = text(path);
+            let p = arg(path)?;
             self.run(path, async |f| f.size(&p).await).await? as u64
         };
         Ok(FtpFile::new(
@@ -882,7 +890,7 @@ impl FileSession for FtpSession {
                     drop(s);
                 }
                 let ftp = st.ftp.as_mut().ok_or_else(|| lost(&file.path))?;
-                let p = text(&file.path);
+                let p = arg(&file.path)?;
                 ftp.resume_transfer(offset as usize)
                     .await
                     .map_err(|e| fail(&file.path, e))?;
@@ -926,7 +934,7 @@ impl FileSession for FtpSession {
                 return Ok(data);
             }
             if st.stream.is_none() {
-                let p = text(&file.path);
+                let p = arg(&file.path)?;
                 let ftp = st.ftp.as_mut().ok_or_else(|| lost(&file.path))?;
                 // shortcut: a server that refuses APPE (ProFTPD without AllowStoreRestart) fails a
                 // resumed upload with its own words; restarting it from zero would need the engine.
@@ -958,9 +966,12 @@ impl FileSession for FtpSession {
             && st.broken.is_none()
             && let Some(ftp) = st.ftp.as_mut()
         {
-            match ftp.put_with_stream(text(&file.path)).await {
-                Ok(s) => st.stream = Some(s),
-                Err(e) => r = Err(fail(&file.path, e)),
+            match arg(&file.path) {
+                Err(e) => r = Err(e),
+                Ok(p) => match ftp.put_with_stream(p).await {
+                    Ok(s) => st.stream = Some(s),
+                    Err(e) => r = Err(fail(&file.path, e)),
+                },
             }
         }
         if let Some(s) = st.stream.take() {
@@ -991,28 +1002,28 @@ impl FileSession for FtpSession {
         if !overwrite && self.exists(to).await? {
             return Err(FsError::new(to, Reason::Exists));
         }
-        let (a, b) = (text(from), text(to));
+        let (a, b) = (arg(from)?, arg(to)?);
         self.run_as(from, false, async |f| f.rename(&a, &b).await)
             .await
     }
 
     async fn remove_file(&self, path: &[u8]) -> FsResult<()> {
-        let p = text(path);
+        let p = arg(path)?;
         self.run(path, async |f| f.rm(&p).await).await
     }
 
     async fn remove_dir(&self, path: &[u8]) -> FsResult<()> {
-        let p = text(path);
+        let p = arg(path)?;
         self.run(path, async |f| f.rmdir(&p).await).await
     }
 
     async fn mkdir(&self, path: &[u8]) -> FsResult<()> {
-        let p = text(path);
+        let p = arg(path)?;
         self.run_as(path, false, async |f| f.mkdir(&p).await).await
     }
 
     async fn chmod(&self, path: &[u8], mode: u32) -> FsResult<()> {
-        let cmd = format!("CHMOD {:o} {}", mode & 0o7777, text(path));
+        let cmd = format!("CHMOD {:o} {}", mode & 0o7777, arg(path)?);
         self.run_as(path, false, async |f| f.site(&cmd).await.map(|_| ()))
             .await
             .map_err(|e| match e.reason {
@@ -1029,7 +1040,7 @@ impl FileSession for FtpSession {
         if !self.feats.mfmt {
             return Ok(());
         }
-        let cmd = format!("MFMT {} {}", mfmt_time(mtime), text(path));
+        let cmd = format!("MFMT {} {}", mfmt_time(mtime), arg(path)?);
         self.run_as(path, false, async |f| {
             f.custom_command(&cmd, &[Status::File]).await.map(|_| ())
         })

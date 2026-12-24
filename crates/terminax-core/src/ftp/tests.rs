@@ -117,3 +117,12 @@ fn bare_refusals_mean_missing_only_for_lookups() {
         Reason::ConnectionLost
     );
 }
+
+#[test]
+fn a_name_with_a_line_break_never_reaches_the_server() {
+    for bad in [&b"a\r\nDELE important"[..], b"a\nb", b"a\rb", b"a\0b"] {
+        assert!(arg(bad).is_err(), "{bad:?}");
+        assert!(!list::usable(bad), "{bad:?}");
+    }
+    assert_eq!(arg(b"caf\xe9 & more").unwrap(), "café & more");
+}
