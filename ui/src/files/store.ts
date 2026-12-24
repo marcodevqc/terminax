@@ -47,6 +47,16 @@ export function sftpFor(pane: string, session: number): Promise<{ id: number; ho
   return opened;
 }
 
+/** An FTP Pane's File Session, opened by its own login (files/ftp-pane.tsx): the File Panel
+ * finds it through `sftpFor` under the same key, and its Transfers attach to it. */
+export function adoptFs(pane: string, s: { id: number; home: string }) {
+  const have = sftps.get(pane);
+  if (have && have.session !== s.id) void have.opened.then((o) => sftpClose(o.id), () => {});
+  const opened = transferAttach(pane, s.id).then(() => s);
+  sftps.set(pane, { session: s.id, opened });
+  return opened;
+}
+
 const paneLabel = (pane: string) => {
   const p = useStore.getState().paneProfiles[pane];
   return { session: p ? p.name : "Session", profile: p?.id ?? null };

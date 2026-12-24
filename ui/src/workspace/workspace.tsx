@@ -2,6 +2,8 @@ import { Fragment, useRef } from "react";
 import { useStore, type TerminalTab } from "@/store";
 import { TerminalPane } from "@/terminal/terminal-pane";
 import { FilePanel } from "@/files/file-panel";
+import { FtpPane } from "@/files/ftp-pane";
+import { isFtp } from "@/profiles/model";
 import { useFiles } from "@/files/store";
 import { paneIds, type LayoutNode, type SplitNode } from "./layout";
 
@@ -73,7 +75,9 @@ function Divider({ split, index }: { split: SplitNode; index: number }) {
 /** A Pane, and its File Panel beside it when open. */
 function PaneSlot({ id, tab, visible, multi }: { id: string; tab: TerminalTab; visible: boolean; multi: boolean }) {
   const files = useFiles((s) => s.open[id] ?? false);
+  const ftp = useStore((s) => isFtp(s.paneProfiles[id]?.protocol ?? "ssh"));
   const active = tab.activePane === id;
+  if (ftp) return <FtpPane paneId={id} active={active && visible} />;
   return (
     <div className="flex h-full w-full min-w-0">
       <div className="relative min-w-0 flex-1">

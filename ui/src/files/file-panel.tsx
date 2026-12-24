@@ -6,7 +6,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { writeClipboard } from "@/lib/clipboard";
 import { useStore } from "@/store";
-import { getHost } from "@/terminal/host";
+import { getHost, remote } from "@/terminal/host";
 import { DeleteDialog, PermissionsDialog } from "./file-dialogs";
 import { fsError, pickLocal, sftpChmod, sftpList, sftpMkdir, sftpRemove, sftpRemoveTree, sftpRename, sftpStat, type FsError } from "./ipc";
 import { breadcrumbs, folderHint, FOLLOW_LINES, formatDate, formatMode, formatSize, joinPath, parentPath, sortEntries, typeahead, visible, type Entry, type FollowShell, type SortKey } from "./model";
@@ -139,7 +139,8 @@ function FollowOffer({ paneId, onClose }: { paneId: string; onClose: () => void 
 /** `path` is fixed when the dialog opens: the panel may move on underneath it. */
 type Dialog = { kind: "delete" | "permissions"; entry: Entry; path: string } | null;
 
-export function FilePanel({ paneId, active }: { paneId: string; active: boolean }) {
+/** `full`: the whole Pane, for FTP, which has no terminal beside it. */
+export function FilePanel({ paneId, active, full = false }: { paneId: string; active: boolean; full?: boolean }) {
   const session = useStore((s) => s.panes[paneId]?.session ?? null);
   const settled = useStore((s) => s.panes[paneId]?.settled ?? false);
   const exited = useStore((s) => s.panes[paneId]?.exited ?? false);
@@ -168,6 +169,8 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
   const [creating, setCreating] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [offer, setOffer] = useState(false);
+  /** Why Permissions is unavailable on this server, once it refused. */
+  const [noChmod, setNoChmod] = useState<string | null>(null);
   const [scroll, setScroll] = useState(0);
   const [viewH, setViewH] = useState(400);
   const grid = useRef<HTMLDivElement>(null);
@@ -266,7 +269,7 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
 
   // No OSC 7 a moment after login: offer to set it up.
   // No OSC 7 by the first prompt (which is what sends it): offer to set it up.
-  useEffect(() => setOffer(session !== null && settled && !profile?.follow), [session, settled, profile?.follow]);
+  useEffect(() => setOffer(!full && session !== null && settled && !profile?.follow), [full, session, settled, profile?.follow]);
 
   useEffect(() => {
     const el = grid.current;
@@ -392,7 +395,7 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
   else if (exited || openError?.kind === "connection-lost" || listError?.kind === "connection-lost")
     body = (
       <Message title="The connection was lost">
-        <button type="button" className={`${linkBtn} mx-auto`} onClick={() => void getHost(paneId)?.connectSsh()}>
+        <button type="button" className={`${linkBtn} mx-auto`} onClick={() => void remote(paneId)?.connectSsh()}>
           Reconnect
         </button>
       </Message>
@@ -528,7 +531,9 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
                 <ContextMenuItem onSelect={() => setRenaming(current.name)}>
                   Rename <ContextMenuShortcut>F2</ContextMenuShortcut>
                 </ContextMenuItem>
-                <ContextMenuItem onSelect={() => ask("permissions", current)}>Permissions…</ContextMenuItem>
+                <ContextMenuItem disabled={noChmod !== null} title={noChmod ?? undefined} onSelect={() => ask("permissions", current)}>
+                  Permissions…
+                </ContextMenuItem>
                 <ContextMenuItem onSelect={() => void writeClipboard(pathOf(current))}>Copy path</ContextMenuItem>
                 <ContextMenuItem variant="destructive" onSelect={() => ask("delete", current)}>
                   Delete… <ContextMenuShortcut>Delete</ContextMenuShortcut>
@@ -553,8 +558,12 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
 
   return (
     <>
-      <ResizeHandle width={width} setWidth={setWidth} />
-      <aside aria-label="Files" className="@container flex h-full min-w-0 shrink-0 flex-col bg-card text-[length:var(--text-sm)]" style={{ width }}>
+      {!full && <ResizeHandle width={width} setWidth={setWidth} />}
+      <aside
+        aria-label="Files"
+        className={`@container flex h-full min-w-0 flex-col bg-card text-[length:var(--text-sm)] ${full ? "flex-1" : "shrink-0"}`}
+        style={full ? undefined : { width }}
+      >
         <div className="flex h-9 shrink-0 items-center gap-[var(--space-2xs)] border-b border-border px-[var(--space-2xs)]">
           <IconButton label="Up one folder" keys="Backspace" onClick={() => path && go(parentPath(path), true)} disabled={!sftp || !path || path === "/"}>
             <ArrowUp className="size-3.5" aria-hidden />
@@ -592,7 +601,12 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
               </nav>
             )}
           </div>
-          <IconButton label={follow ? "Following the shell" : "Jump to the shell's folder"} pressed={follow && !!hint} onClick={() => (setFollow(true), hint && hint !== path && go(hint, false))} disabled={!sftp || !hint}>
+          <IconButton
+            label={full ? "FTP has no shell to follow" : follow ? "Following the shell" : "Jump to the shell's folder"}
+            pressed={!full && follow && !!hint}
+            onClick={() => (setFollow(true), hint && hint !== path && go(hint, false))}
+            disabled={full || !sftp || !hint}
+          >
             <LocateFixed className="size-3.5" aria-hidden />
           </IconButton>
           <IconButton label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => updateConfig((c) => void (c.files.show_hidden = !c.files.show_hidden))}>
@@ -604,7 +618,12 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
           <IconButton label="Refresh" onClick={refresh} disabled={!sftp || path === null}>
             <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden />
           </IconButton>
-          <IconButton label="Close the File Panel" keys="Ctrl+Shift+J" onClick={() => files.toggle(paneId)}>
+          <IconButton
+            label={full ? "The files are this Tab: close the Tab to disconnect" : "Close the File Panel"}
+            keys={full ? undefined : "Ctrl+Shift+J"}
+            onClick={() => files.toggle(paneId)}
+            disabled={full}
+          >
             <X className="size-3.5" aria-hidden />
           </IconButton>
         </div>
@@ -652,7 +671,10 @@ export function FilePanel({ paneId, active }: { paneId: string; active: boolean 
             try {
               await sftpChmod(sftp.id, dialog.path, mode);
             } catch (e) {
-              throw new Error(fsError(e).message);
+              const err = fsError(e);
+              // FTP servers may refuse SITE CHMOD outright: say so on the menu item from now on.
+              if (err.kind === "other" && /does not let Terminax change permissions/.test(err.message)) setNoChmod(err.message);
+              throw new Error(err.message);
             }
             refresh();
           }}

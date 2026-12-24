@@ -10,7 +10,8 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use terminax_core::sftp::{SftpSession, path_from_ui};
+use terminax_core::remote::Remote;
+use terminax_core::sftp::path_from_ui;
 use terminax_core::transfer::{
     Direction, Event, Queue, Request, Resolve, State as TState, Transfer, View,
 };
@@ -28,7 +29,7 @@ struct Pending {
 }
 
 pub struct Transfers {
-    queue: Queue<SftpSession>,
+    queue: Queue<Remote>,
     sink: Sink,
 }
 

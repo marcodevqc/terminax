@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
+use terminax_core::remote::Remote;
 use terminax_core::sftp::{
-    self, Entry, FileSession, FsError, FsResult, Reason, SftpSession, path_from_ui, path_to_ui,
+    self, Entry, FileSession, FsError, FsResult, Reason, path_from_ui, path_to_ui,
 };
 use terminax_core::ssh;
 
@@ -20,12 +21,13 @@ use crate::Sessions;
 #[derive(Default)]
 pub struct Sftps {
     next: AtomicU32,
-    /// By SFTP id: the SSH Session it rides on, the SFTP Session, and the server it reaches.
+    /// By id: the SSH Session an SFTP Session rides on (0 for FTP, which has none), the File
+    /// Session, and the server it reaches.
     pub(crate) live: Mutex<HashMap<u32, Live>>,
 }
 
-/// (SSH Session id, SFTP Session, `user@host:port`)
-pub(crate) type Live = (u32, Arc<SftpSession>, String);
+/// (SSH Session id or 0, File Session, `user@host:port` or `ftp://user@host:port`)
+pub(crate) type Live = (u32, Arc<Remote>, String);
 
 impl Sftps {
     /// Forget every SFTP Session on `session` (it is closing).
@@ -33,7 +35,13 @@ impl Sftps {
         self.live.lock().unwrap().retain(|_, (s, ..)| *s != session);
     }
 
-    fn get(&self, id: u32) -> FsResult<Arc<SftpSession>> {
+    pub(crate) fn add(&self, live: Live) -> u32 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        self.live.lock().unwrap().insert(id, live);
+        id
+    }
+
+    fn get(&self, id: u32) -> FsResult<Arc<Remote>> {
         self.live
             .lock()
             .unwrap()
@@ -55,9 +63,9 @@ async fn on_ssh<T: Send + 'static>(
 
 #[derive(Serialize)]
 pub struct Opened {
-    id: u32,
+    pub(crate) id: u32,
     /// Where the server puts us: the home folder.
-    home: String,
+    pub(crate) home: String,
 }
 
 #[tauri::command]
@@ -83,12 +91,7 @@ pub async fn sftp_open(
     if !sessions.links.lock().unwrap().contains_key(&session_id) {
         return Err(FsError::new(b"", Reason::ConnectionLost));
     }
-    let id = sftps.next.fetch_add(1, Ordering::Relaxed) + 1;
-    sftps
-        .live
-        .lock()
-        .unwrap()
-        .insert(id, (session_id, Arc::new(s), dest));
+    let id = sftps.add((session_id, Arc::new(Remote::Sftp(s)), dest));
     Ok(Opened {
         id,
         home: path_to_ui(&home),

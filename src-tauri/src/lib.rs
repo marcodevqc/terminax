@@ -1,5 +1,6 @@
 //! Thin Tauri layer: commands plus one raw byte channel per Session. Logic lives in terminax-core.
 
+mod ftp_cmd;
 mod sftp_cmd;
 mod ssh_cmd;
 mod transfer_cmd;
@@ -213,6 +214,7 @@ pub fn run() {
             ssh_cmd::known_host_trust,
             ssh_cmd::ssh_prompt_answer,
             sftp_cmd::sftp_open,
+            ftp_cmd::ftp_open,
             sftp_cmd::sftp_close,
             sftp_cmd::sftp_list,
             sftp_cmd::sftp_stat,

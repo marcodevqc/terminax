@@ -1,0 +1,186 @@
+//! Opening an FTP or FTPS Profile (ADR 0010): a File Session of its own, with no terminal.
+//! Once open it is used through the same commands as an SFTP Session (`sftp_cmd`), and its
+//! Transfers go through the same queue.
+
+use std::sync::Arc;
+
+use tauri::State;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use terminax_core::ftp::{self, Security, Target};
+use terminax_core::profile::{Login, Protocol};
+use terminax_core::remote::Remote;
+use terminax_core::sftp::{FileSession, path_to_ui};
+use terminax_core::ssh::{self, Failure, Field, Prompt};
+use zeroize::Zeroizing;
+
+use crate::sftp_cmd::{Opened, Sftps};
+use crate::ssh_cmd::{PendingKeys, Prompts, other, pending_key};
+use crate::vault_cmd::{VaultState, password_key, remember_connection, save_secret};
+
+/// Wrong passwords before the login gives up.
+const TRIES: usize = 3;
+
+#[tauri::command]
+pub async fn ftp_open(
+    sftps: State<'_, Sftps>,
+    vault: State<'_, VaultState>,
+    pending: State<'_, PendingKeys>,
+    prompts: State<'_, Prompts>,
+    profile_id: String,
+    on_event: Channel<InvokeResponseBody>,
+) -> Result<Opened, Failure> {
+    // Everything from one look at the Vault, under its lock (see `Prompts::watch`).
+    let (p, saved, known, (epoch, mut locked)) = {
+        let open = vault.open.lock().unwrap();
+        let v = open
+            .as_ref()
+            .ok_or_else(|| other("Unlock the Vault to connect"))?;
+        let p = v
+            .store
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .cloned()
+            .ok_or_else(|| other("This Profile no longer exists"))?;
+        if !p.protocol.is_ftp() {
+            return Err(other("This Profile does not use FTP"));
+        }
+        let saved = v
+            .store
+            .secrets
+            .get(&password_key(&p.id))
+            .map(|s| Zeroizing::new(s.clone()));
+        let known = v
+            .store
+            .known_hosts
+            .iter()
+            .find(|k| k.host == p.host && k.port == p.port && k.is_tls())
+            .map(|k| k.key.clone());
+        (p, saved, known, prompts.watch())
+    };
+    let security = match p.protocol {
+        Protocol::FtpsExplicit => Security::Explicit,
+        Protocol::FtpsImplicit => Security::Implicit,
+        _ => Security::None,
+    };
+    let anonymous = p.logins.contains(&Login::Anonymous);
+    let ask = prompts.prompter(on_event, epoch);
+    let hop = format!("{}@{}", p.user, p.host);
+
+    let mut password = saved;
+    let mut error = None;
+    let mut save = false;
+    let mut session = None;
+    for _ in 0..TRIES {
+        let pw = match (&password, anonymous) {
+            (_, true) => Zeroizing::new(String::new()),
+            (Some(pw), _) => pw.clone(),
+            (None, _) => {
+                let a = ask(Prompt {
+                    hop: hop.clone(),
+                    title: format!("Password for {hop}"),
+                    instructions: String::new(),
+                    fields: vec![Field {
+                        label: "Password".into(),
+                        echo: false,
+                    }],
+                    offer_save: true,
+                    error: error.take(),
+                })
+                .await
+                .ok_or(Failure::Cancelled)?;
+                save = a.save;
+                a.values.into_iter().next().unwrap_or_default()
+            }
+        };
+        let target = Target {
+            host: p.host.clone(),
+            port: p.port,
+            security,
+            user: (!anonymous).then(|| p.user.clone()),
+            password: pw.clone(),
+            known: known.clone(),
+        };
+        let mut task = ssh::runtime().spawn(ftp::connect(target));
+        // Locking the Vault drops the login and the password it holds, whatever step it is at.
+        let r = tokio::select! {
+            r = &mut task => r.map_err(|e| other(e.to_string()))?,
+            _ = locked.changed() => {
+                task.abort();
+                return Err(Failure::Cancelled);
+            }
+        };
+        match r {
+            Ok(s) => {
+                session = Some((s, pw));
+                break;
+            }
+            Err(Failure::AuthFailed { detail }) if !anonymous => {
+                error = Some(if password.is_some() {
+                    "The saved password was not accepted".to_string()
+                } else {
+                    format!("Not accepted: {detail}")
+                });
+                password = None;
+            }
+            Err(f) => {
+                if let Failure::UnknownHost {
+                    host,
+                    port,
+                    key,
+                    fingerprint,
+                    ..
+                } = &f
+                {
+                    pending
+                        .0
+                        .lock()
+                        .unwrap()
+                        .insert(pending_key(host, *port, fingerprint), key.clone());
+                }
+                return Err(f);
+            }
+        }
+    }
+    let (s, pw) = session.ok_or_else(|| Failure::AuthFailed {
+        detail: error.unwrap_or_else(|| "the password was not accepted".into()),
+    })?;
+    if save {
+        // Only if the Profile still points where this password was just accepted.
+        let _ = save_secret(&vault, password_key(&p.id), &pw, |e| {
+            e.profiles.iter().any(|q| {
+                q.id == p.id
+                    && q.protocol == p.protocol
+                    && q.host == p.host
+                    && q.port == p.port
+                    && q.user == p.user
+            })
+        });
+    }
+    let home = ssh::runtime()
+        .spawn(async move {
+            let home = s.realpath(b".").await;
+            (s, home)
+        })
+        .await
+        .map_err(|e| other(e.to_string()))?;
+    let (s, home) = (home.0, home.1.map_err(|e| other(e.to_string()))?);
+    // The Session is up even if this fails; it only orders the command palette.
+    let _ = remember_connection(&vault, &profile_id);
+    let scheme = match security {
+        Security::None => "ftp",
+        _ => "ftps",
+    };
+    let user = if anonymous { "anonymous" } else { &p.user };
+    let dest = format!("{scheme}://{user}@{}:{}", p.host, p.port);
+    // Under the Vault's lock: a lock that came after the login finished still wins.
+    let _open = vault.open.lock().unwrap();
+    if *locked.borrow() != epoch {
+        return Err(Failure::Cancelled);
+    }
+    let id = sftps.add((0, Arc::new(Remote::Ftp(s)), dest));
+    Ok(Opened {
+        id,
+        home: path_to_ui(&home),
+    })
+}

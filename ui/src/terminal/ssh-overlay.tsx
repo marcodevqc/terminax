@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { knownHostTrust, profileSetPlainOk, profilesList, type SshState } from "@/lib/ipc";
 import { PROTOCOLS, type Profile } from "@/profiles/model";
 import { useStore } from "@/store";
-import { getHost } from "./host";
+import { remote } from "./host";
 
 /** Whether the hop that answered is a Jump Host rather than the destination. */
 const isJump = (s: { host: string; port: number }, p: Profile) => s.host !== p.host || s.port !== p.port;
@@ -43,7 +43,7 @@ function PromptForm({ paneId, s, active }: { paneId: string; s: Extract<SshState
   }, [active]);
   // Passwords and passphrases are never empty; a server's own questions may accept an empty answer.
   const ready = !prompt.offerSave || values.every(Boolean);
-  const answer = (a: { values: string[]; save: boolean } | null) => getHost(paneId)?.answerPrompt(s.id, a);
+  const answer = (a: { values: string[]; save: boolean } | null) => remote(paneId)?.answerPrompt(s.id, a);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (ready) answer({ values, save: prompt.offerSave && save });
@@ -112,7 +112,7 @@ function TrustPrompt({ paneId, profile, s, active }: { paneId: string; profile: 
   const trust = async () => {
     try {
       await knownHostTrust(s.host, s.port, s.fingerprint);
-      await getHost(paneId)?.connectSsh();
+      await remote(paneId)?.connectSsh();
     } catch (e) {
       setError(String(e));
     }
@@ -124,7 +124,9 @@ function TrustPrompt({ paneId, profile, s, active }: { paneId: string; profile: 
         <div className="grid gap-[var(--space-2xs)]">
           <h2 className="font-semibold text-foreground">First connection to {s.host}</h2>
           {isJump(s, profile) && <p className="text-[var(--color-ink-2)]">It is a Jump Host on the way to {profile.host}.</p>}
-          <p className="text-[var(--color-ink-2)]">Terminax has not seen this server before. Compare the fingerprint with the one its administrator gives you, then trust it.</p>
+          <p className="text-[var(--color-ink-2)]">
+            Terminax has not seen this server{s.keyType === "TLS certificate" ? "'s TLS certificate" : ""} before. Compare the fingerprint with the one its administrator gives you, then trust it.
+          </p>
         </div>
       </div>
       <dl className="m-0 grid gap-[var(--space-sm)] rounded-[var(--radius-sm)] bg-background p-[var(--space-sm)]">
@@ -156,17 +158,17 @@ function PlainWarning({ paneId, profile, active }: { paneId: string; profile: Pr
         .then(async () => useStore.setState({ profiles: await profilesList() }))
         .catch(() => {});
     }
-    getHost(paneId)?.connectPlain();
+    remote(paneId)?.connectPlain();
   };
   return (
     <Card label="Not encrypted">
       <div className="flex items-start gap-[var(--space-sm)]">
         <ShieldAlert className="mt-0.5 size-5 shrink-0 text-[var(--color-accent)]" aria-hidden />
         <div className="grid gap-[var(--space-2xs)]">
-          <h2 className="font-semibold text-foreground">Telnet is not encrypted</h2>
+          <h2 className="font-semibold text-foreground">{profile.protocol === "telnet" ? "Telnet" : "FTP"} is not encrypted</h2>
           <p className="text-[var(--color-ink-2)]">
             Anyone on the network path to <span className="font-mono text-foreground">{address(profile)}</span> can read everything in this Session, including the
-            password you type. Use SSH when the device offers it.
+            password you type. {profile.protocol === "telnet" ? "Use SSH when the device offers it." : "Use FTPS or SFTP when the server offers it."}
           </p>
         </div>
       </div>
@@ -190,7 +192,9 @@ function ChangedHost({ paneId, profile, s, active }: { paneId: string; profile: 
     <div role="alert" className="absolute inset-0 z-[var(--z-raised)] overflow-y-auto bg-background p-[var(--space-xl)]">
       <div className="grid max-w-[44rem] gap-[var(--space-md)]">
         <ShieldAlert className="size-7 text-[var(--color-error)]" aria-hidden />
-        <h2 className="text-[length:var(--text-lg)] font-semibold text-foreground">The host key of {s.host} has changed</h2>
+        <h2 className="text-[length:var(--text-lg)] font-semibold text-foreground">
+          The {s.keyType === "TLS certificate" ? "TLS certificate" : "host key"} of {s.host} has changed
+        </h2>
         {isJump(s, profile) && <p className="text-[var(--color-ink-2)]">It is a Jump Host on the way to {profile.host}, so the whole connection is blocked.</p>}
         <p className="text-[var(--color-ink-2)]">
           The server answered with a different key than the one you trusted. Either it was reinstalled or its key was replaced, or someone between you and it is
@@ -246,7 +250,7 @@ export function SshOverlay({ paneId, profile, state, active }: { paneId: string;
             </p>
           </div>
           <div className="flex gap-[var(--space-xs)]">
-            <Button ref={retryRef} onClick={() => void getHost(paneId)?.connectSsh()}>
+            <Button ref={retryRef} onClick={() => void remote(paneId)?.connectSsh()}>
               Retry
             </Button>
             <Button variant="outline" onClick={() => useStore.getState().closePane(paneId)}>

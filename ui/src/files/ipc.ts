@@ -3,7 +3,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open as pickNative } from "@tauri-apps/plugin-dialog";
-import { inTauri } from "@/lib/ipc";
+import { inTauri, type SshPrompt } from "@/lib/ipc";
 import { joinPath, parentPath, type Entry } from "./model";
 
 export type FsError = { kind: "permission-denied" | "not-found" | "exists" | "connection-lost" | "no-sftp" | "other"; path: string; message: string };
@@ -46,6 +46,15 @@ export async function pickDownloadFolder(last: string | null): Promise<string | 
   if (!inTauri) return "/home/demo/Downloads";
   const p = await pickNative({ directory: true, defaultPath: last ?? undefined, title: "Download to" });
   return typeof p === "string" ? p : null;
+}
+
+/** Log in to an FTP or FTPS Profile; password questions arrive on `onPrompt`. Once open it is
+ * used like an SFTP Session (same id space and commands). */
+export async function ftpOpen(profileId: string, onPrompt: (id: number, prompt: SshPrompt) => void): Promise<{ id: number; home: string }> {
+  if (!inTauri) return demoFs.open();
+  const ch = new Channel<{ prompt: { id: number; prompt: SshPrompt } }>();
+  ch.onmessage = (m) => "prompt" in m && onPrompt(m.prompt.id, m.prompt.prompt);
+  return invoke<{ id: number; home: string }>("ftp_open", { profileId, onEvent: ch });
 }
 
 export const sftpOpen = (sessionId: number) => (inTauri ? invoke<{ id: number; home: string }>("sftp_open", { sessionId }) : demoFs.open());

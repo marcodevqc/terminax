@@ -16,7 +16,7 @@ use terminax_core::keys;
 use terminax_core::profile::{self, Login, Profile};
 use terminax_core::session::{Event, Size};
 use terminax_core::ssh::{
-    self, Answer, Failure, Hop, KeyMaterial, KnownHost, Options, Prompter, Save, Target,
+    self, Answer, Failure, Hop, KeyMaterial, KnownHost, Options, Prompter, Save, TLS_PREFIX, Target,
 };
 use terminax_core::telnet;
 use tokio::sync::{oneshot, watch};
@@ -31,9 +31,9 @@ use crate::vault_cmd::{
 /// stores exactly the key the server presented with the fingerprint the user saw, never a key
 /// the UI supplies, and a later connection presenting another key cannot take its place.
 #[derive(Default)]
-pub struct PendingKeys(Mutex<HashMap<String, String>>);
+pub struct PendingKeys(pub(crate) Mutex<HashMap<String, String>>);
 
-fn pending_key(host: &str, port: u16, fingerprint: &str) -> String {
+pub(crate) fn pending_key(host: &str, port: u16, fingerprint: &str) -> String {
     format!("{host}:{port} {fingerprint}")
 }
 
@@ -63,13 +63,13 @@ impl Prompts {
     }
 
     /// The current epoch and a receiver that wakes when it changes; take both under the Vault's lock.
-    fn watch(&self) -> (u64, watch::Receiver<u64>) {
+    pub(crate) fn watch(&self) -> (u64, watch::Receiver<u64>) {
         let rx = self.0.epoch.subscribe();
         let epoch = *rx.borrow();
         (epoch, rx)
     }
 
-    fn prompter(&self, ch: Channel<InvokeResponseBody>, epoch: u64) -> Prompter {
+    pub(crate) fn prompter(&self, ch: Channel<InvokeResponseBody>, epoch: u64) -> Prompter {
         let me = self.clone();
         Arc::new(move |p: ssh::Prompt| {
             let me = me.clone();
@@ -116,7 +116,7 @@ pub fn ssh_prompt_answer(prompts: State<'_, Prompts>, id: u64, answer: Option<An
     }
 }
 
-fn other(reason: impl Into<String>) -> Failure {
+pub(crate) fn other(reason: impl Into<String>) -> Failure {
     Failure::Other {
         reason: reason.into(),
     }
@@ -418,10 +418,7 @@ pub fn known_host_trust(
         .remove(&pending_key(&host, port, &fingerprint))
         .ok_or("The host presented a different key; connect again")?;
     edit_vault(&vault, |e| {
-        if e.known_hosts
-            .iter()
-            .any(|k| k.host == host && k.port == port && !k.is_tls())
-        {
+        if already_trusted(e.known_hosts, &host, port, &key) {
             return Err("This host already has a different trusted key".into());
         }
         e.known_hosts.push(KnownHost { host, port, key });
@@ -429,9 +426,60 @@ pub fn known_host_trust(
     })
 }
 
+/// Whether `host:port` already has a trusted key of the same kind as `key`. An FTPS
+/// certificate and an SSH host key at one address are separate entries.
+fn already_trusted(known: &[KnownHost], host: &str, port: u16, key: &str) -> bool {
+    let tls = key.starts_with(TLS_PREFIX);
+    known
+        .iter()
+        .any(|k| k.host == host && k.port == port && k.is_tls() == tls)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_certificate_and_a_host_key_are_trusted_separately() {
+        let ssh_key = KnownHost {
+            host: "h".into(),
+            port: 21,
+            key: "ssh-ed25519 AAAA".into(),
+        };
+        let cert = format!("{TLS_PREFIX}ab12");
+        assert!(!already_trusted(
+            std::slice::from_ref(&ssh_key),
+            "h",
+            21,
+            &cert
+        ));
+        assert!(already_trusted(
+            std::slice::from_ref(&ssh_key),
+            "h",
+            21,
+            "ssh-rsa BBBB"
+        ));
+        let both = [
+            ssh_key,
+            KnownHost {
+                host: "h".into(),
+                port: 21,
+                key: cert,
+            },
+        ];
+        assert!(already_trusted(
+            &both,
+            "h",
+            21,
+            &format!("{TLS_PREFIX}cd34")
+        ));
+        assert!(!already_trusted(
+            &both,
+            "h",
+            22,
+            &format!("{TLS_PREFIX}cd34")
+        ));
+    }
 
     fn prompt() -> ssh::Prompt {
         ssh::Prompt {

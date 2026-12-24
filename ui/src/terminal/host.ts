@@ -534,6 +534,18 @@ export function getHost(paneId: string): TermHost | undefined {
   return hosts.get(paneId);
 }
 
+/** What a connect overlay drives: a terminal's TermHost, or an FTP Pane's connector. */
+export type Remote = {
+  connectSsh(): void | Promise<void>;
+  connectPlain(): void;
+  answerPrompt(id: number, answer: { values: string[]; save: boolean } | null): void;
+};
+
+/** FTP Panes, which have no terminal (files/ftp-pane.tsx). */
+export const remotes = new Map<string, Remote>();
+
+export const remote = (paneId: string): Remote | undefined => hosts.get(paneId) ?? remotes.get(paneId);
+
 export function createHost(paneId: string, make: () => TermHost): TermHost {
   let h = hosts.get(paneId);
   if (!h) {

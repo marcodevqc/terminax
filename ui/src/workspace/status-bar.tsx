@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { homeDir } from "@tauri-apps/api/path";
 import { inTauri } from "@/lib/ipc";
-import { LOGINS } from "@/profiles/model";
+import { LOGINS, protocolTag } from "@/profiles/model";
 import { activeTheme, useStore } from "@/store";
 import { prettyPath } from "@/terminal/shell-integration";
 import { TransferSummary } from "@/files/transfer-drawer";
@@ -57,6 +57,11 @@ export function StatusBar() {
           </span>
         ) : (
           <span className={profile ? "truncate font-mono" : undefined}>{profile ? `${profile.user ? `${profile.user}@` : ""}${profile.host}:${profile.port}` : "Local shell"}</span>
+        )}
+        {profile && profile.protocol && profile.protocol !== "ssh" && (
+          <span className={profile.protocol.startsWith("ftps") ? undefined : "text-foreground"} title={profile.protocol.startsWith("ftps") ? "Encrypted with TLS" : "Not encrypted: anyone on the network path can read this Session"}>
+            {protocolTag(profile.protocol)} · {profile.protocol.startsWith("ftps") ? "encrypted" : "not encrypted"}
+          </span>
         )}
         {info?.login && !info.exited && <span title="How this Session logged in">{LOGINS.find(([l]) => l === info.login)?.[1].toLowerCase()}</span>}
         {info?.exited && <span className="text-foreground">ended{info.exitCode !== null && info.exitCode !== undefined ? `, code ${info.exitCode}` : ""}</span>}
