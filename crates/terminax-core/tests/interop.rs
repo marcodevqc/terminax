@@ -927,8 +927,25 @@ fn server_stats_match_the_server_and_leave_nothing_behind() {
     assert!(counted > 40e6, "the burst went elsewhere: {counted}");
     within("received bytes", summed, counted, 0.05);
 
-    // The loop's cost on the server: its own and its children's CPU time over 20 s.
-    let pid = in_target("pgrep -o -f '[@]@NOTLINUX'").trim().to_owned();
+    // Disks come from their own loop: the container's bind mounts, fresh.
+    let disks = loop {
+        let (st, _) = next_stats(&rx);
+        if !st.disks.is_empty() {
+            break st;
+        }
+    };
+    assert!(!disks.disks_stale);
+    assert!(
+        disks.disks.iter().any(|d| d.mount.starts_with("/etc/")),
+        "{:?}",
+        disks.disks
+    );
+
+    // The loops' cost on the server: their own and their children's CPU time over 20 s.
+    let pids = [
+        in_target("pgrep -o -f '[@]@NOTLINUX'").trim().to_owned(),
+        in_target("pgrep -o -f '[@]@D; df'").trim().to_owned(),
+    ];
     let cpu = |pid: &str| -> f64 {
         let stat = in_target(&format!("cat /proc/{pid}/stat"));
         let after_name = &stat[stat.rfind(')').unwrap() + 2..];
@@ -939,28 +956,61 @@ fn server_stats_match_the_server_and_leave_nothing_behind() {
         // utime, stime, cutime, cstime are fields 14-17, here 11-14 (from the state field on).
         f[11] + f[12] + f[13] + f[14]
     };
-    let (c0, w0) = (cpu(&pid), Instant::now());
+    let total = || pids.iter().map(|p| cpu(p)).sum::<f64>();
+    let (c0, w0) = (total(), Instant::now());
     std::thread::sleep(Duration::from_secs(20));
     let ticks: f64 = in_target("getconf CLK_TCK").trim().parse().unwrap();
-    let share = (cpu(&pid) - c0) / ticks / w0.elapsed().as_secs_f64();
-    eprintln!("Server Stats loop: {:.3}% of one core", share * 100.0);
+    let share = (total() - c0) / ticks / w0.elapsed().as_secs_f64();
+    eprintln!("Server Stats loops: {:.3}% of one core", share * 100.0);
     assert!(share < 0.01, "{:.2}% of a core", share * 100.0);
 
     // Nothing written on the server: no file newer than the mark outside /proc, /sys, /run, /dev
     // and the logs (sshd records the login there). Other tests running alongside write alice's
     // shell history and carol's transfers.
-    let _ = stop.send(());
     let newer = in_target(
         "find / -xdev \\( -path /proc -o -path /sys -o -path /run -o -path /dev -o -path /var/log \\) \
          -prune -o -path /home/carol -prune -o -newer /tmp/.stats-mark ! -name .bash_history -print 2>/dev/null; rm -f /tmp/.stats-mark",
     );
     assert_eq!(newer.trim(), "", "files appeared on the server");
-    // The loop stops with the channel. (`[@]` keeps pgrep from matching its own `sh -c`.)
-    std::thread::sleep(Duration::from_secs(3));
-    assert!(
-        in_target("pgrep -f '[@]@NOTLINUX' || true")
-            .trim()
-            .is_empty(),
-        "the loop outlived its channel"
-    );
+
+    // A hung df (a dead network mount): the other figures keep coming, the disks are kept and
+    // marked stale, and they are fresh again once df answers.
+    in_target("touch /tmp/df-hang");
+    let start = Instant::now();
+    let stale = loop {
+        let (st, _) = next_stats(&rx);
+        if st.disks_stale {
+            break st;
+        }
+        assert!(
+            start.elapsed() < stats::DF_STALL + Duration::from_secs(15),
+            "never stale"
+        );
+    };
+    assert!(start.elapsed() >= stats::DF_STALL - Duration::from_secs(10));
+    assert_eq!(stale.disks, disks.disks, "the last figures, kept");
+    assert!(stale.mem.total > 0, "the other figures still come");
+    in_target("rm -f /tmp/df-hang");
+    let start = Instant::now();
+    while next_stats(&rx).0.disks_stale {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "never fresh again"
+        );
+    }
+
+    // Both loops stop with their channels, at their next write: within one sleep (10 s for
+    // disks). (`[@]` keeps pgrep from matching its own `sh -c`.)
+    let _ = stop.send(());
+    let start = Instant::now();
+    while !in_target("pgrep -f '[@]@NOTLINUX|[@]@D; df' || true")
+        .trim()
+        .is_empty()
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "a loop outlived its channel"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }

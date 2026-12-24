@@ -1,6 +1,6 @@
 //! Server Stats (ADR 0012): CPU, memory, load, network and disk figures of the host an SSH
-//! Session is connected to, from one `exec` channel on the same connection that runs a fixed,
-//! read-only `sh` loop. Everything the server sends is untrusted: lines and samples are capped,
+//! Session is connected to, from `exec` channels on the same connection that run fixed,
+//! read-only `sh` loops (disks on their own, see [`DF_SCRIPT`]). Everything the server sends is untrusted: lines and samples are capped,
 //! every number is checked, and anything unexpected is skipped.
 
 #[cfg(test)]
@@ -17,12 +17,18 @@ use crate::ssh::Link;
 /// The loop, run by `sh` whatever the user's login shell is. A constant: nothing in it comes
 /// from the user or the server. One line, no single quotes inside, so every shell passes it
 /// through unchanged.
-// shortcut: a hung network mount blocks `df` and so the whole sample (reported as stalled);
-// time-box `df` if that shows up in practice.
 pub const SCRIPT: &str = "sh -c 'case $(uname -s) in Linux) ;; *) echo @@NOTLINUX; exit 0;; esac; \
 while :; do echo @@S; grep ^cpu /proc/stat; echo @@M; cat /proc/meminfo; echo @@L; \
-cat /proc/loadavg; echo @@U; cat /proc/uptime; echo @@N; cat /proc/net/dev; echo @@D; \
-df -P -k 2>/dev/null; echo @@E; sleep 2; done'";
+cat /proc/loadavg; echo @@U; cat /proc/uptime; echo @@N; cat /proc/net/dev; echo @@E; \
+sleep 2; done'";
+
+/// Disks, on a channel of their own and less often: `df` blocks on a hung network mount, which
+/// must not stop the other figures. The same rules as [`SCRIPT`].
+pub const DF_SCRIPT: &str = "sh -c 'case $(uname -s) in Linux) ;; *) exit 0;; esac; \
+while :; do echo @@S; echo @@D; df -P -k 2>/dev/null; echo @@E; sleep 10; done'";
+
+/// Disk figures older than this are marked [`Stats::disks_stale`].
+pub const DF_STALL: Duration = Duration::from_secs(30);
 
 /// A sample larger than this is dropped.
 pub const MAX_SAMPLE: usize = 256 << 10;
@@ -62,6 +68,8 @@ pub struct Stats {
     pub net_tx: f64,
     pub ifaces: Vec<Iface>,
     pub disks: Vec<Disk>,
+    /// `df` has not answered for [`DF_STALL`]: `disks` are the last figures it gave.
+    pub disks_stale: bool,
 }
 
 /// Bytes.
@@ -130,6 +138,8 @@ pub struct Reader {
     meminfo: MemInfo,
     prev: Option<(Sample, Instant)>,
     pub not_linux: bool,
+    /// Reads [`DF_SCRIPT`]: each sample is its disks alone, with no previous one to wait for.
+    disks_only: bool,
 }
 
 /// The `/proc/meminfo` fields used, in kB.
@@ -145,6 +155,14 @@ struct MemInfo {
 }
 
 impl Reader {
+    /// For [`DF_SCRIPT`]'s output.
+    pub fn disks() -> Self {
+        Reader {
+            disks_only: true,
+            ..Reader::default()
+        }
+    }
+
     pub fn feed(&mut self, data: &[u8], now: Instant) -> Vec<Event> {
         let mut out = Vec::new();
         for &b in data {
@@ -217,6 +235,12 @@ impl Reader {
 
     /// Figures from the change since the previous sample; the first one only sets the base.
     fn finish(&mut self, cur: Sample, now: Instant) -> Option<Event> {
+        if self.disks_only {
+            return Some(Event::Stats(Stats {
+                disks: cur.disks.into_iter().map(|(_, d)| d).collect(),
+                ..Stats::default()
+            }));
+        }
         let (prev, then) = self.prev.replace((cur.clone(), now))?;
         // Our own clock, unless samples arrived bunched up (after a stall): then the server's.
         let mut secs = now.saturating_duration_since(then).as_secs_f64();
@@ -257,6 +281,7 @@ impl Reader {
             net_tx,
             ifaces,
             disks: cur.disks.into_iter().map(|(_, d)| d).collect(),
+            disks_stale: false,
         }))
     }
 }
@@ -415,43 +440,72 @@ fn disk_line(s: &mut Sample, line: &str) {
 
 /// Run the loop on `link` until `stop` fires or the channel ends, sending events to `emit`.
 pub async fn run(link: Link, mut stop: oneshot::Receiver<()>, mut emit: impl FnMut(Event)) {
-    let Ok(ch) = link.0.channel_open_session().await else {
+    let Ok(mut ch) = link.0.channel_open_session().await else {
         return emit(Event::Ended);
     };
-    let mut ch = ch;
     if ch.exec(true, SCRIPT).await.is_err() {
         return emit(Event::Ended);
     }
-    let mut reader = Reader::default();
-    let mut stalled = false;
+    // Without it (a server's MaxSessions, say) the other figures still come, with no disks.
+    let mut df = match link.0.channel_open_session().await {
+        Ok(c) if c.exec(true, DF_SCRIPT).await.is_ok() => Some(c),
+        _ => None,
+    };
+    let df_ok = df.is_some();
+    let (mut reader, mut df_reader) = (Reader::default(), Reader::disks());
+    let (mut disks, mut df_last) = (Vec::new(), Instant::now());
+    let (mut last, mut stalled) = (Instant::now(), false);
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let close = async |ch: russh::Channel<russh::client::Msg>, df: Option<russh::Channel<_>>| {
+        let _ = ch.close().await;
+        if let Some(d) = df {
+            let _ = d.close().await;
+        }
+    };
     loop {
-        let msg = tokio::select! {
-            _ = &mut stop => {
-                let _ = ch.close().await;
-                return;
-            }
-            m = tokio::time::timeout(STALL, ch.wait()) => m,
-        };
-        match msg {
-            Err(_) => {
-                if !stalled {
+        tokio::select! {
+            _ = &mut stop => return close(ch, df).await,
+            m = ch.wait() => match m {
+                Some(ChannelMsg::Data { data }) => {
+                    let now = Instant::now();
+                    (last, stalled) = (now, false);
+                    for e in reader.feed(&data, now) {
+                        emit(match e {
+                            Event::Stats(mut s) => {
+                                s.disks = disks.clone();
+                                s.disks_stale = df_ok && now - df_last > DF_STALL;
+                                Event::Stats(s)
+                            }
+                            e => e,
+                        });
+                    }
+                }
+                None | Some(ChannelMsg::Close) => {
+                    if !reader.not_linux {
+                        emit(Event::Ended);
+                    }
+                    return close(ch, df).await;
+                }
+                Some(_) => {}
+            },
+            m = async { df.as_mut().unwrap().wait().await }, if df.is_some() => match m {
+                Some(ChannelMsg::Data { data }) => {
+                    for e in df_reader.feed(&data, Instant::now()) {
+                        if let Event::Stats(s) = e {
+                            (disks, df_last) = (s.disks, Instant::now());
+                        }
+                    }
+                }
+                // Gone: the disks left go stale.
+                None | Some(ChannelMsg::Close) => df = None,
+                Some(_) => {}
+            },
+            _ = tick.tick() => {
+                if !stalled && last.elapsed() > STALL {
                     stalled = true;
                     emit(Event::Stalled);
                 }
             }
-            Ok(Some(ChannelMsg::Data { data })) => {
-                stalled = false;
-                for e in reader.feed(&data, Instant::now()) {
-                    emit(e);
-                }
-            }
-            Ok(None) | Ok(Some(ChannelMsg::Close)) => {
-                if !reader.not_linux {
-                    emit(Event::Ended);
-                }
-                return;
-            }
-            Ok(Some(_)) => {}
         }
     }
 }

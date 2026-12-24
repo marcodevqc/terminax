@@ -24,6 +24,10 @@ RUN for u in alice carol; do \
 COPY scripts/conformance/ssh/google_authenticator /home/bob/.google_authenticator
 RUN chown bob:bob /home/bob/.google_authenticator && chmod 400 /home/bob/.google_authenticator
 
+# df hangs while /tmp/df-hang exists, as it does on a hung network mount (the Server Stats test).
+RUN printf '#!/bin/sh\nwhile [ -e /tmp/df-hang ]; do sleep 1; done\nexec /usr/bin/df "$@"\n' \
+      > /usr/local/bin/df && chmod 755 /usr/local/bin/df
+
 COPY scripts/conformance/ssh/sshd_config /etc/ssh/sshd_config
 COPY scripts/conformance/ssh/pam-sshd /etc/pam.d/sshd
 

@@ -92,7 +92,7 @@ function summary(s: Stats): string {
     `memory ${usedOf(s.mem.used, s.mem.total)}${hi(mem)}`,
     `load ${s.load[0].toFixed(2)}`,
     `down ${rate(s.netRx)}, up ${rate(s.netTx)}`,
-    d ? `disk ${d.mount} ${Math.round(percent(d.used, d.size))}% used${hi(percent(d.used, d.size))}` : null,
+    d ? `disk ${d.mount} ${Math.round(percent(d.used, d.size))}% used${hi(percent(d.used, d.size))}${s.disksStale ? " (not updated)" : ""}` : null,
   ]
     .filter(Boolean)
     .join(", ");
@@ -175,7 +175,10 @@ function Details({ s, at, stalled }: { s: Stats; at: Date; stalled: boolean }) {
 
       {s.disks.length > 0 && (
         <Section title="Disks">
-          <ul className="flex flex-col gap-[var(--space-xs)]">
+          {s.disksStale && (
+            <p className="text-[var(--color-ink)]">Not updated: the disk check has not answered for 30 seconds, often a network mount that hangs. These are its last figures.</p>
+          )}
+          <ul className={`flex flex-col gap-[var(--space-xs)] ${s.disksStale ? "[&_.font-mono]:text-muted-foreground" : ""}`}>
             {s.disks.map((d) => (
               <li key={d.mount} className="flex flex-col gap-[2px]">
                 <div className={row}>
@@ -275,7 +278,8 @@ export function StatsStrip({ paneId, visible }: { paneId: string; visible: boole
                 {disk.mount}
               </span>
               <High on={diskPct >= HIGH} />
-              <span className={diskPct >= HIGH ? warn : "text-foreground"}>{usedOf(disk.used, disk.size)}</span>
+              <span className={s.disksStale ? "text-muted-foreground" : diskPct >= HIGH ? warn : "text-foreground"}>{usedOf(disk.used, disk.size)}</span>
+              {s.disksStale && <span className="font-sans text-[var(--color-ink)]">not updated</span>}
             </span>
           )}
           {state.stalled && <span className={`${seg} font-sans text-[var(--color-ink)]`}>no data for 10 s</span>}

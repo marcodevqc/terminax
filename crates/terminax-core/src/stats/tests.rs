@@ -174,10 +174,34 @@ fn bunched_samples_use_the_servers_clock() {
 }
 
 #[test]
-fn the_script_is_one_line_without_single_quotes_inside() {
-    let inner = SCRIPT
-        .strip_prefix("sh -c '")
-        .and_then(|s| s.strip_suffix('\''))
-        .unwrap();
-    assert!(!inner.contains('\'') && !inner.contains('\n') && !inner.contains('!'));
+fn the_scripts_are_one_line_without_single_quotes_inside() {
+    for script in [SCRIPT, DF_SCRIPT] {
+        let inner = script
+            .strip_prefix("sh -c '")
+            .and_then(|s| s.strip_suffix('\''))
+            .unwrap();
+        assert!(!inner.contains('\'') && !inner.contains('\n') && !inner.contains('!'));
+    }
+    assert!(
+        !SCRIPT.contains("df"),
+        "df must not hold up the other figures"
+    );
+}
+
+/// The disk loop's output gives its disks at once: there is no difference to wait for.
+#[test]
+fn disks_come_from_their_own_loop_on_the_first_sample() {
+    let out = "@@S\n@@D\nFilesystem 1024-blocks Used Available Capacity Mounted on\n\
+               tmpfs 1600000 2000 1598000 1% /run\n\
+               /dev/nvme0n1p2 488000000 244000000 219000000 53% /\n\
+               /dev/sdb1 100 50 50 50% /mnt/My Disk\n@@E\n";
+    let mut r = Reader::disks();
+    let got = r.feed(out.as_bytes(), Instant::now());
+    let [Event::Stats(s)] = &got[..] else {
+        panic!("{got:?}")
+    };
+    let mounts: Vec<_> = s.disks.iter().map(|d| d.mount.as_str()).collect();
+    assert_eq!(mounts, ["/", "/mnt/My Disk"]);
+    assert_eq!(s.disks[0].used, 244_000_000 * 1024);
+    assert!(!s.disks_stale && s.mem.total == 0, "disks alone");
 }

@@ -18,6 +18,8 @@ export type Stats = {
   netTx: number;
   ifaces: { name: string; rx: number; tx: number }[];
   disks: { mount: string; used: number; size: number }[];
+  /** `df` has not answered for 30 s (a hung network mount): `disks` are its last figures. */
+  disksStale: boolean;
 };
 
 export type StatsEvent = ({ kind: "stats" } & Stats) | { kind: "notLinux" } | { kind: "stalled" } | { kind: "ended" };
@@ -97,7 +99,7 @@ export const useWindowShown = () =>
   );
 
 // The browser preview's server. `?stats=worst` shows the largest figures the strip must fit;
-// `?stats=notlinux`, `stalled` and `ended` show those states.
+// `?stats=notlinux`, `stalled`, `ended` and `dfstale` (disks not updated) show those states.
 
 const demo = (() => {
   const runs = new Map<number, { emit: (e: StatsEvent) => void; timer: number | null; t: number }>();
@@ -120,6 +122,7 @@ const demo = (() => {
           { mount: "/", used: 900 * GB, size: 980 * GB },
           { mount: "/srv/data/a mount point with spaces/and a very long path that keeps going", used: 380 * 1024 * GB, size: 400 * 1024 * GB },
         ],
+        disksStale: true,
       };
     return {
       cpu: 12 + 30 * wave(0, 5),
@@ -138,6 +141,7 @@ const demo = (() => {
         { mount: "/", used: 61 * GB, size: 98 * GB },
         { mount: "/boot/efi", used: 0.006 * GB, size: 0.5 * GB },
       ],
+      disksStale: mode === "dfstale",
     };
   };
   const tick = (id: number) => {
@@ -156,7 +160,7 @@ const demo = (() => {
       runs.set(id, { emit, timer: null, t: 0 });
       // Fill the sparklines at once, as if the Pane had been open a minute.
       const r = runs.get(id)!;
-      if (!mode || mode === "worst") for (; r.t < HISTORY - 1; ) emit({ kind: "stats", ...sample(r.t++) });
+      if (!mode || mode === "worst" || mode === "dfstale") for (; r.t < HISTORY - 1; ) emit({ kind: "stats", ...sample(r.t++) });
       tick(id);
       return Promise.resolve();
     },
