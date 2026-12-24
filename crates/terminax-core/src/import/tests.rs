@@ -45,7 +45,17 @@ fn putty_sessions_from_a_reg_export() {
         [Login::Key, Login::Password],
         "TryAgent=0 leaves out the agent"
     );
-    assert!(web.notes[0].contains("SOCKS 5 proxy (socks.example.net:1080)"));
+    assert_eq!(
+        web.route,
+        crate::profile::Route::Socks5 {
+            host: "socks.example.net".into(),
+            port: 1080,
+            user: "ann".into(),
+            own_tor: false,
+        },
+        "PuTTY's SOCKS 5 proxy is the Profile's route"
+    );
+    assert!(web.notes.is_empty(), "{:?}", web.notes);
 
     let sw = named(&plan, "switch");
     assert_eq!(
@@ -350,4 +360,22 @@ fn huge_inputs_stay_quick_and_capped() {
         "took {:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn a_proxy_command_is_never_imported_and_says_so() {
+    let plan = config(
+        "Host a\n HostName h\n ProxyCommand nc -X 5 %h %p\nHost b\n HostName k\n ProxyCommand none\n",
+        &[],
+    );
+    let a = named(&plan, "a");
+    assert_eq!(a.route, crate::profile::Route::Direct);
+    assert!(
+        a.notes
+            .iter()
+            .any(|n| n.contains("ProxyCommand is not imported")),
+        "{:?}",
+        a.notes
+    );
+    assert!(named(&plan, "b").notes.is_empty(), "`none` is no command");
 }

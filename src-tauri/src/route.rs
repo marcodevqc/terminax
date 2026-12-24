@@ -5,12 +5,46 @@ use std::sync::Arc;
 
 use tauri::ipc::{Channel, InvokeResponseBody};
 use terminax_core::net::Via;
-use terminax_core::profile::{Profile, Route, proxy_password_key};
+use terminax_core::profile::{Profile, Route};
 use terminax_core::ssh::{Failure, Field, Prompt, Prompter};
 use terminax_core::vault::Store;
 use zeroize::Zeroizing;
 
 use crate::vault_cmd::{VaultState, save_secret};
+
+/// How the UI asks a Session to open, beyond the Profile.
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OpenOpts {
+    /// Through Tor this once, whatever the Profile's own route says.
+    pub tor_once: bool,
+    /// A Burner Session (ADR 0015): it saves nothing and leaves no history.
+    pub burner: bool,
+    /// A Burner quick connect's host, never saved; used instead of a Vault Profile.
+    pub adhoc: Option<Profile>,
+}
+
+impl OpenOpts {
+    /// The quick-connect Profile, checked as a saved one would be. Only a Burner Session may
+    /// have one, and it goes to its host alone: no Jump Host, no key from the Vault.
+    pub(crate) fn adhoc(
+        &self,
+        protocol: terminax_core::profile::Protocol,
+    ) -> Result<Option<Profile>, Failure> {
+        let Some(p) = &self.adhoc else {
+            return Ok(None);
+        };
+        let no = |m: &str| Failure::Other { reason: m.into() };
+        if !self.burner {
+            return Err(no("Only a Burner Session connects without a Profile"));
+        }
+        if p.protocol != protocol || p.jump.is_some() || p.key.is_some() || !p.forwards.is_empty() {
+            return Err(no("A quick connect goes straight to its host"));
+        }
+        p.validate().map_err(|e| no(&crate::ssh_cmd::reason(e)))?;
+        Ok(Some(p.clone()))
+    }
+}
 
 /// The app's Tor client, which touches no file until a Tor route is dialled.
 pub struct TorState(pub terminax_tor::Tor);
@@ -24,17 +58,18 @@ pub(crate) struct Plan {
 
 /// `tor_once` sends this one Session through Tor, whatever the Profile's own route says.
 pub(crate) fn plan(store: &Store, p: &Profile, tor_once: bool) -> Plan {
+    let route = if tor_once {
+        Route::Tor
+    } else {
+        p.route.clone()
+    };
     Plan {
         profile: p.id.clone(),
-        route: if tor_once {
-            Route::Tor
-        } else {
-            p.route.clone()
-        },
-        saved: store
-            .secrets
-            .get(&proxy_password_key(&p.id))
+        saved: route
+            .password_key(&p.id)
+            .and_then(|k| store.secrets.get(&k))
             .map(|s| Zeroizing::new(s.clone())),
+        route,
     }
 }
 
@@ -115,8 +150,8 @@ pub(crate) async fn via(
 
 /// Once the proxy accepted it: only if the Profile still uses that proxy and user.
 pub(crate) fn keep(vault: &VaultState, plan: &Plan, k: Option<Keep>) {
-    if let Some(Keep(pw)) = k {
-        let _ = save_secret(vault, proxy_password_key(&plan.profile), &pw, |e| {
+    if let (Some(Keep(pw)), Some(key)) = (k, plan.route.password_key(&plan.profile)) {
+        let _ = save_secret(vault, key, &pw, |e| {
             e.profiles
                 .iter()
                 .any(|q| q.id == plan.profile && q.route == plan.route)

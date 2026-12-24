@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use tauri::{AppHandle, Manager, State};
 use terminax_core::Error;
 use terminax_core::profile::Profile;
+use terminax_core::workspace::Workspace;
 
 use terminax_core::keys::{self, KeyEntry};
 use terminax_core::profile;
@@ -311,6 +312,7 @@ pub fn edit_vault<R>(
         history,
         transfers,
         secrets,
+        workspace: _,
     } = &mut v.store;
     let mut e = Edit {
         profiles,
@@ -404,6 +406,12 @@ fn save_profile(state: &VaultState, mut profile: Profile) -> CmdResult<bool> {
                     e.transfers
                         .retain(|t| t.profile.as_deref() != Some(profile.id.as_str()));
                 }
+                // A proxy password goes only to the proxy and user it was saved for.
+                if p.route != profile.route
+                    && let Some(k) = p.route.password_key(&p.id)
+                {
+                    e.secrets.remove(&k);
+                }
                 *p = profile;
             }
             None => e.profiles.push(profile),
@@ -464,6 +472,14 @@ pub fn profile_delete(
 ) -> CmdResult<()> {
     transfers.cancel_profile(&id);
     edit_vault(&state, |e| {
+        if let Some(k) = e
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.route.password_key(&p.id))
+        {
+            e.secrets.remove(&k);
+        }
         e.profiles.retain(|p| p.id != id);
         for p in e
             .profiles
@@ -477,6 +493,44 @@ pub fn profile_delete(
         e.transfers
             .retain(|t| t.profile.as_deref() != Some(id.as_str()));
         Ok(())
+    })
+}
+
+/// The layout saved for restoring (ADR 0016), or `None`.
+#[tauri::command]
+pub fn workspace_load(state: State<'_, VaultState>) -> CmdResult<Option<Workspace>> {
+    let open = state.open.lock().unwrap();
+    Ok(open
+        .as_ref()
+        .ok_or("Unlock the Vault first")?
+        .store
+        .workspace
+        .clone())
+}
+
+#[tauri::command]
+pub fn workspace_save(state: State<'_, VaultState>, workspace: Option<Workspace>) -> CmdResult<()> {
+    save_workspace(&state, workspace)
+}
+
+/// Keep `w` (`None` clears it). The same layout again writes nothing, so opening a Burner Pane,
+/// which the UI leaves out, never changes the Vault file.
+fn save_workspace(state: &VaultState, w: Option<Workspace>) -> CmdResult<()> {
+    if let Some(w) = &w {
+        w.validate().map_err(|e| e.to_string())?;
+    }
+    let mut open = state.open.lock().unwrap();
+    if state.changing.load(Ordering::SeqCst) {
+        return Err("The master password is being changed; try again in a moment".into());
+    }
+    let v = open.as_mut().ok_or("Unlock the Vault first")?;
+    if v.store.workspace == w {
+        return Ok(());
+    }
+    let before = std::mem::replace(&mut v.store.workspace, w);
+    v.save().map_err(|e| {
+        v.store.workspace = before;
+        e.to_string()
     })
 }
 
@@ -641,6 +695,44 @@ pub(crate) mod tests {
         *state.open.lock().unwrap() =
             Some(Vault::create_with(&dir.join("vault.bin"), "pw", fast).unwrap());
         state
+    }
+
+    #[test]
+    fn the_same_workspace_again_writes_nothing() {
+        let state = unlocked("workspace-same");
+        let file = std::env::temp_dir()
+            .join(format!(
+                "terminax-cmd-{}-workspace-same",
+                std::process::id()
+            ))
+            .join("vault.bin");
+        let w: Workspace = serde_json::from_value(serde_json::json!({
+            "tabs": [{"layout": {"type": "pane", "id": "a"}, "activePane": "a"}],
+            "activeTab": 0,
+        }))
+        .unwrap();
+        save_workspace(&state, Some(w.clone())).unwrap();
+        let saved = std::fs::read(&file).unwrap();
+        save_workspace(&state, Some(w)).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), saved, "not rewritten");
+        save_workspace(&state, None).unwrap();
+        assert!(
+            state
+                .open
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .store
+                .workspace
+                .is_none()
+        );
+        let bad: Workspace = serde_json::from_value(serde_json::json!({
+            "tabs": [{"layout": {"type": "pane", "id": "a"}, "activePane": "gone"}],
+            "activeTab": 0,
+        }))
+        .unwrap();
+        assert!(save_workspace(&state, Some(bad)).is_err());
     }
 
     fn secrets(s: &VaultState) -> BTreeMap<String, String> {

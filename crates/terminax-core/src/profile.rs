@@ -150,7 +150,7 @@ impl Forward {
 pub enum Route {
     #[default]
     Direct,
-    /// The password, if any, is the Vault secret [`proxy_password_key`].
+    /// The password, if any, is the Vault secret [`Route::password_key`].
     #[serde(rename_all = "camelCase")]
     Socks5 {
         host: String,
@@ -166,9 +166,17 @@ pub enum Route {
     Tor,
 }
 
-/// The Vault secret holding Profile `id`'s SOCKS5 password.
-pub fn proxy_password_key(id: &str) -> String {
-    format!("proxy-password:{id}")
+impl Route {
+    /// The Vault secret holding Profile `id`'s SOCKS5 password, for this proxy and user only:
+    /// a saved password never goes to another proxy. `None` when the route has no login.
+    pub fn password_key(&self, id: &str) -> Option<String> {
+        match self {
+            Route::Socks5 {
+                host, port, user, ..
+            } if !user.is_empty() => Some(format!("proxy-password:{id}:{host}:{port}:{user}")),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -564,6 +572,26 @@ mod tests {
             user: String::new(),
             own_tor: false,
         }
+    }
+
+    #[test]
+    fn a_proxy_password_belongs_to_one_proxy_and_user() {
+        let with = |host: &str, user: &str| Route::Socks5 {
+            host: host.into(),
+            port: 1080,
+            user: user.into(),
+            own_tor: false,
+        };
+        let a = with("p1", "u").password_key("x").unwrap();
+        assert_ne!(Some(a.clone()), with("p2", "u").password_key("x"));
+        assert_ne!(Some(a.clone()), with("p1", "v").password_key("x"));
+        assert_ne!(Some(a), with("p1", "u").password_key("y"));
+        assert_eq!(
+            with("p1", "").password_key("x"),
+            None,
+            "no login, no secret"
+        );
+        assert_eq!(Route::Tor.password_key("x"), None);
     }
 
     #[test]

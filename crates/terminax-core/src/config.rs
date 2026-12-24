@@ -46,12 +46,15 @@ impl Default for Files {
 pub struct VaultSettings {
     /// Lock after this many idle minutes; 0 never auto-locks.
     pub auto_lock_minutes: u32,
+    /// Bring the Tabs back after a restart (ADR 0016).
+    pub restore_workspace: bool,
 }
 
 impl Default for VaultSettings {
     fn default() -> Self {
         Self {
             auto_lock_minutes: 15,
+            restore_workspace: true,
         }
     }
 }

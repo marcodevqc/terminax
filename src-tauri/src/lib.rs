@@ -33,6 +33,8 @@ pub(crate) struct Sessions {
     pub(crate) links: Mutex<HashMap<u32, (terminax_core::ssh::Link, String)>>,
     /// SSH Sessions' Port Forwards; dropping them closes their listeners.
     pub(crate) forwards: Mutex<HashMap<u32, Arc<terminax_core::ssh::forward::Forwards>>>,
+    /// Burner Sessions (ADR 0015) and Burner FTP File Sessions: nothing about them is kept.
+    pub(crate) burner: Mutex<std::collections::HashSet<u32>>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -120,6 +122,7 @@ fn session_close(
     stats.stop(id);
     sessions.links.lock().unwrap().remove(&id);
     sessions.forwards.lock().unwrap().remove(&id);
+    sessions.burner.lock().unwrap().remove(&id);
     sftps.drop_session(id);
     if let Some(mut s) = sessions.live.lock().unwrap().remove(&id) {
         s.close();
@@ -196,6 +199,7 @@ pub fn run() {
         .manage(Sessions::default())
         .manage(vault_cmd::VaultState::default())
         .manage(ssh_cmd::PendingKeys::default())
+        .manage(ssh_cmd::BurnerKeys::default())
         .manage(ssh_cmd::Prompts::default())
         .manage(sftp_cmd::Sftps::default())
         .manage(transfer_cmd::Transfers::default())
@@ -226,6 +230,8 @@ pub fn run() {
             vault_cmd::vault_change_password,
             vault_cmd::vault_set_keychain,
             vault_cmd::profiles_list,
+            vault_cmd::workspace_load,
+            vault_cmd::workspace_save,
             ssh_cmd::telnet_open,
             vault_cmd::profile_save,
             vault_cmd::profile_set_plain_ok,

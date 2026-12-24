@@ -14,9 +14,9 @@ use terminax_core::ssh::{self, Failure, Field, Prompt};
 use zeroize::Zeroizing;
 
 use crate::Sessions;
-use crate::route::{self, TorState};
+use crate::route::{self, OpenOpts, TorState};
 use crate::sftp_cmd::{Opened, Sftps};
-use crate::ssh_cmd::{PendingKeys, Prompts, other, pending_key};
+use crate::ssh_cmd::{BurnerKeys, PendingKeys, Prompts, other, pending_key};
 use crate::vault_cmd::{VaultState, password_key, remember_connection, save_secret};
 
 /// Wrong passwords before the login gives up.
@@ -38,9 +38,12 @@ pub async fn ftp_open(
     host: String,
     port: u16,
     accept_plain: bool,
-    tor_once: Option<bool>,
+    burner_keys: State<'_, BurnerKeys>,
+    opts: Option<OpenOpts>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Opened, Failure> {
+    let opts = opts.unwrap_or_default();
+    let burner = opts.burner;
     // Everything from one look at the Vault, under its lock (see `Prompts::watch`).
     let (p, saved, known, plan, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
@@ -78,8 +81,14 @@ pub async fn ftp_open(
             .known_hosts
             .iter()
             .find(|k| k.host == p.host && k.port == p.port && k.is_tls())
-            .map(|k| k.key.clone());
-        let plan = route::plan(&v.store, &p, tor_once.unwrap_or(false));
+            .cloned()
+            .or_else(|| {
+                burner
+                    .then(|| burner_keys.find(&p.host, p.port, true))
+                    .flatten()
+            })
+            .map(|k| k.key);
+        let plan = route::plan(&v.store, &p, opts.tor_once);
         (p, saved, known, plan, prompts.watch())
     };
     let security = match p.protocol {
@@ -88,8 +97,8 @@ pub async fn ftp_open(
         _ => Security::None,
     };
     let anonymous = p.logins.contains(&Login::Anonymous);
-    let ask = prompts.prompter(on_event.clone(), epoch);
-    let (via, keep) = route::via(&plan, &tor, &ask, true, &on_event).await?;
+    let ask = prompts.prompter(on_event.clone(), epoch, !burner);
+    let (via, keep) = route::via(&plan, &tor, &ask, !burner, &on_event).await?;
     let hop = format!("{}@{}", p.user, p.host);
 
     let mut password = saved;
@@ -171,7 +180,7 @@ pub async fn ftp_open(
     let (s, pw) = session.ok_or_else(|| Failure::AuthFailed {
         detail: error.unwrap_or_else(|| "the password was not accepted".into()),
     })?;
-    if save {
+    if save && !burner {
         // Only if the Profile still points where this password was just accepted.
         let _ = save_secret(&vault, password_key(&p.id), &pw, |e| {
             e.profiles.iter().any(|q| {
@@ -183,7 +192,11 @@ pub async fn ftp_open(
             })
         });
     }
-    route::keep(&vault, &plan, keep);
+    if burner {
+        burner_keys.forget(&p.host, p.port);
+    } else {
+        route::keep(&vault, &plan, keep);
+    }
     let home = ssh::runtime()
         .spawn(async move {
             let home = s.realpath(b".").await;
@@ -193,7 +206,9 @@ pub async fn ftp_open(
         .map_err(|e| other(e.to_string()))?;
     let (s, home) = (home.0, home.1.map_err(|e| other(e.to_string()))?);
     // The Session is up even if this fails; it only orders the command palette.
-    let _ = remember_connection(&vault, &profile_id);
+    if !burner {
+        let _ = remember_connection(&vault, &profile_id);
+    }
     let scheme = match security {
         Security::None => "ftp",
         _ => "ftps",
@@ -207,6 +222,9 @@ pub async fn ftp_open(
     }
     let no_chmod = (s.can_chmod() == Some(false)).then_some(ftp::NO_CHMOD);
     let id = sftps.add(&sessions, (0, Arc::new(Remote::Ftp(s)), dest));
+    if burner {
+        sessions.burner.lock().unwrap().insert(id);
+    }
     Ok(Opened {
         id,
         home: path_to_ui(&home),

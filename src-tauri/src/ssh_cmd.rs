@@ -24,10 +24,34 @@ use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::Sessions;
-use crate::route::{self, TorState};
+use crate::route::{self, OpenOpts, TorState};
 use crate::vault_cmd::{
     VaultState, edit_vault, password_key, read_key_file, remember_connection, save_secret,
 };
+use terminax_core::vault::Store;
+
+/// Known Hosts a Burner Session trusted (ADR 0015): in memory, kept only until its connection
+/// is made, never in the Vault.
+#[derive(Default)]
+pub struct BurnerKeys(Mutex<Vec<KnownHost>>);
+
+impl BurnerKeys {
+    pub(crate) fn find(&self, host: &str, port: u16, tls: bool) -> Option<KnownHost> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|k| k.host == host && k.port == port && k.is_tls() == tls)
+            .cloned()
+    }
+
+    pub(crate) fn forget(&self, host: &str, port: u16) {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|k| !(k.host == host && k.port == port));
+    }
+}
 
 /// Host keys shown in a "Trust this host?" prompt, by host, port and fingerprint. Trusting
 /// stores exactly the key the server presented with the fingerprint the user saw, never a key
@@ -71,9 +95,16 @@ impl Prompts {
         (epoch, rx)
     }
 
-    pub(crate) fn prompter(&self, ch: Channel<InvokeResponseBody>, epoch: u64) -> Prompter {
+    /// `offer_save` false hides every "Save in the Vault" choice (Burner Sessions).
+    pub(crate) fn prompter(
+        &self,
+        ch: Channel<InvokeResponseBody>,
+        epoch: u64,
+        offer_save: bool,
+    ) -> Prompter {
         let me = self.clone();
-        Arc::new(move |p: ssh::Prompt| {
+        Arc::new(move |mut p: ssh::Prompt| {
+            p.offer_save &= offer_save;
             let me = me.clone();
             let ch = ch.clone();
             Box::pin(async move {
@@ -156,30 +187,41 @@ pub async fn ssh_open(
     pending: State<'_, PendingKeys>,
     prompts: State<'_, Prompts>,
     tor: State<'_, TorState>,
+    burner_keys: State<'_, BurnerKeys>,
     profile_id: String,
     cols: u16,
     rows: u16,
-    tor_once: Option<bool>,
+    opts: Option<OpenOpts>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Opened, Failure> {
+    let opts = opts.unwrap_or_default();
+    let burner = opts.burner;
+    let adhoc = opts.adhoc(profile::Protocol::Ssh)?;
+    let profile_id = adhoc.as_ref().map_or(profile_id, |p| p.id.clone());
     // Everything comes from one look at the Vault, under its lock (see `Prompts::watch`).
     let (loaded, plan, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
-        let v = open
-            .as_ref()
-            .ok_or_else(|| other("Unlock the Vault to connect"))?;
-        let chain = profile::chain(&v.store.profiles, &profile_id).map_err(|e| other(reason(e)))?;
+        // A quick connect needs nothing from a locked Vault.
+        let empty = Store::default();
+        let store = match (open.as_ref(), &adhoc) {
+            (Some(v), _) => &v.store,
+            (None, Some(_)) => &empty,
+            (None, None) => return Err(other("Unlock the Vault to connect")),
+        };
+        let all = adhoc.clone().map(|p| vec![p]);
+        let all = all.as_deref().unwrap_or(&store.profiles);
+        let chain = profile::chain(all, &profile_id).map_err(|e| other(reason(e)))?;
         if chain[0].protocol != profile::Protocol::Ssh {
             return Err(other("This Profile does not use SSH"));
         }
-        // The destination's route carries the first hop (ADR 0013).
-        let plan = route::plan(&v.store, chain[0], tor_once.unwrap_or(false));
-        let secret = |name: String| {
-            v.store
-                .secrets
-                .get(&name)
-                .map(|s| Zeroizing::new(s.clone()))
+        // The route carries the first hop (ADR 0013): the destination's, or if it goes direct,
+        // the outermost Jump Host's own, so a Jump Host set to a proxy is never reached around it.
+        let first = match &chain[0].route {
+            profile::Route::Direct => *chain.last().expect("a chain has its destination"),
+            _ => chain[0],
         };
+        let plan = route::plan(store, first, opts.tor_once);
+        let secret = |name: String| store.secrets.get(&name).map(|s| Zeroizing::new(s.clone()));
         let loaded: Vec<Loaded> = chain
             .into_iter()
             .rev() // outermost Jump Host first
@@ -187,15 +229,19 @@ pub async fn ssh_open(
                 let key = p
                     .key
                     .as_ref()
-                    .and_then(|k| v.store.keys.iter().find(|e| &e.id == k))
+                    .and_then(|k| store.keys.iter().find(|e| &e.id == k))
                     .cloned();
                 Loaded {
-                    known: v
-                        .store
+                    known: store
                         .known_hosts
                         .iter()
                         .find(|k| k.host == p.host && k.port == p.port && !k.is_tls())
-                        .cloned(),
+                        .cloned()
+                        .or_else(|| {
+                            burner
+                                .then(|| burner_keys.find(&p.host, p.port, false))
+                                .flatten()
+                        }),
                     saved: secret(password_key(&p.id)),
                     key_text: key.as_ref().and_then(|e| secret(keys::secret_name(&e.id))),
                     passphrase: key
@@ -245,8 +291,8 @@ pub async fn ssh_open(
         profiles.push(l.profile);
     }
 
-    let prompter = prompts.prompter(on_event.clone(), epoch);
-    let (via, keep) = route::via(&plan, &tor, &prompter, true, &on_event).await?;
+    let prompter = prompts.prompter(on_event.clone(), epoch, !burner);
+    let (via, keep) = route::via(&plan, &tor, &prompter, !burner, &on_event).await?;
     let opts = Options {
         route: via,
         hops,
@@ -302,7 +348,9 @@ pub async fn ssh_open(
         }
     };
     // The Session is up either way; a failed save only means being asked again next time.
-    for (hop, save) in connected.saves {
+    // A Burner Session saves nothing (ADR 0015).
+    let saves = if burner { vec![] } else { connected.saves };
+    for (hop, save) in saves {
         let p = &profiles[hop];
         let _ = match save {
             // Only if the Profile still points where this password was just accepted.
@@ -322,9 +370,16 @@ pub async fn ssh_open(
             }
         };
     }
-    route::keep(&vault, &plan, keep);
-    // The Session is up even if this fails; it only orders the command palette.
-    let _ = remember_connection(&vault, &profile_id);
+    if burner {
+        // Trusted for this connection only: forgotten now that it is made.
+        for p in &profiles {
+            burner_keys.forget(&p.host, p.port);
+        }
+    } else {
+        route::keep(&vault, &plan, keep);
+        // The Session is up even if this fails; it only orders the command palette.
+        let _ = remember_connection(&vault, &profile_id);
+    }
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
     {
         // Under the Vault's lock: a lock that came after the login finished still wins.
@@ -368,6 +423,9 @@ pub async fn ssh_open(
             .lock()
             .unwrap()
             .insert(id, Box::new(connected.session));
+        if burner {
+            sessions.burner.lock().unwrap().insert(id);
+        }
     }
     Ok(Opened {
         id,
@@ -421,22 +479,29 @@ pub async fn telnet_open(
     accept_plain: bool,
     cols: u16,
     rows: u16,
-    tor_once: Option<bool>,
+    opts: Option<OpenOpts>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<u32, Failure> {
+    let opts = opts.unwrap_or_default();
+    let burner = opts.burner;
+    let adhoc = opts.adhoc(profile::Protocol::Telnet)?;
+    let profile_id = adhoc.as_ref().map_or(profile_id, |p| p.id.clone());
     let (plan, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
-        let v = open
-            .as_ref()
-            .ok_or_else(|| other("Unlock the Vault to connect"))?;
-        let p = telnet_allowed(&v.store.profiles, &profile_id, &host, port, accept_plain)?;
-        (
-            route::plan(&v.store, p, tor_once.unwrap_or(false)),
-            prompts.watch(),
-        )
+        // A quick connect needs nothing from a locked Vault.
+        let empty = Store::default();
+        let store = match (open.as_ref(), &adhoc) {
+            (Some(v), _) => &v.store,
+            (None, Some(_)) => &empty,
+            (None, None) => return Err(other("Unlock the Vault to connect")),
+        };
+        let all = adhoc.clone().map(|p| vec![p]);
+        let all = all.as_deref().unwrap_or(&store.profiles);
+        let p = telnet_allowed(all, &profile_id, &host, port, accept_plain)?;
+        (route::plan(store, p, opts.tor_once), prompts.watch())
     };
-    let prompter = prompts.prompter(on_event.clone(), epoch);
-    let (via, keep) = route::via(&plan, &tor, &prompter, true, &on_event).await?;
+    let prompter = prompts.prompter(on_event.clone(), epoch, !burner);
+    let (via, keep) = route::via(&plan, &tor, &prompter, !burner, &on_event).await?;
     let events = move |e| {
         let _ = match e {
             Event::Data(d) => on_event.send(InvokeResponseBody::Raw(d)),
@@ -456,8 +521,10 @@ pub async fn telnet_open(
             return Err(Failure::Cancelled);
         }
     };
-    route::keep(&vault, &plan, keep);
-    let _ = remember_connection(&vault, &profile_id);
+    if !burner {
+        route::keep(&vault, &plan, keep);
+        let _ = remember_connection(&vault, &profile_id);
+    }
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
     // Under the Vault's lock: a lock that came while connecting still wins (as for SSH).
     let _open = vault.open.lock().unwrap();
@@ -465,6 +532,9 @@ pub async fn telnet_open(
         return Err(Failure::Cancelled);
     }
     sessions.live.lock().unwrap().insert(id, Box::new(session));
+    if burner {
+        sessions.burner.lock().unwrap().insert(id);
+    }
     Ok(id)
 }
 
@@ -527,17 +597,49 @@ pub fn forward_list(
 pub fn known_host_trust(
     vault: State<'_, VaultState>,
     pending: State<'_, PendingKeys>,
+    burner_keys: State<'_, BurnerKeys>,
     host: String,
     port: u16,
     fingerprint: String,
+    burner: Option<bool>,
+) -> Result<(), String> {
+    trust(
+        &vault,
+        &pending,
+        &burner_keys,
+        host,
+        port,
+        &fingerprint,
+        burner.unwrap_or(false),
+    )
+}
+
+fn trust(
+    vault: &VaultState,
+    pending: &PendingKeys,
+    burner_keys: &BurnerKeys,
+    host: String,
+    port: u16,
+    fingerprint: &str,
+    burner: bool,
 ) -> Result<(), String> {
     let key = pending
         .0
         .lock()
         .unwrap()
-        .remove(&pending_key(&host, port, &fingerprint))
+        .remove(&pending_key(&host, port, fingerprint))
         .ok_or("The host presented a different key; connect again")?;
-    edit_vault(&vault, |e| {
+    if burner {
+        // In memory only (ADR 0015). A host already trusted in the Vault never gets here: its
+        // changed key is refused before any prompt.
+        burner_keys
+            .0
+            .lock()
+            .unwrap()
+            .push(KnownHost { host, port, key });
+        return Ok(());
+    }
+    edit_vault(vault, |e| {
         if already_trusted(e.known_hosts, &host, port, &key) {
             return Err("This host already has a different trusted key".into());
         }
@@ -603,6 +705,111 @@ mod tests {
     }
 
     #[test]
+    fn a_burner_trust_stays_in_memory_and_the_vault_file_is_untouched() {
+        let vault = crate::vault_cmd::tests::unlocked("burner-trust");
+        let file = std::env::temp_dir()
+            .join(format!("terminax-cmd-{}-burner-trust", std::process::id()))
+            .join("vault.bin");
+        let before = std::fs::read(&file).unwrap();
+        let (pending, keys) = (PendingKeys::default(), BurnerKeys::default());
+        pending
+            .0
+            .lock()
+            .unwrap()
+            .insert(pending_key("h", 22, "fp"), "ssh-ed25519 AAAA".into());
+        trust(&vault, &pending, &keys, "h".into(), 22, "fp", true).unwrap();
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            before,
+            "not one byte written"
+        );
+        let v = vault.open.lock().unwrap();
+        assert!(v.as_ref().unwrap().store.known_hosts.is_empty());
+        drop(v);
+        assert_eq!(keys.find("h", 22, false).unwrap().key, "ssh-ed25519 AAAA");
+        assert!(
+            keys.find("h", 22, true).is_none(),
+            "a host key is no certificate"
+        );
+        keys.forget("h", 22);
+        assert!(
+            keys.find("h", 22, false).is_none(),
+            "forgotten once connected"
+        );
+
+        // The same trust, not as a Burner, is saved.
+        pending
+            .0
+            .lock()
+            .unwrap()
+            .insert(pending_key("h", 22, "fp"), "ssh-ed25519 AAAA".into());
+        trust(&vault, &pending, &keys, "h".into(), 22, "fp", false).unwrap();
+        assert_ne!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn a_burner_prompt_never_offers_to_save() {
+        let prompts = Prompts::default();
+        let sent = Arc::new(Mutex::new(String::new()));
+        let log = sent.clone();
+        let ch = Channel::new(move |m| {
+            if let InvokeResponseBody::Json(j) = m {
+                log.lock().unwrap().push_str(&j);
+            }
+            Ok(())
+        });
+        let ask = prompts.prompter(ch, prompts.watch().0, false);
+        let rt = ssh::runtime();
+        let waiting = rt.spawn(ask(ssh::Prompt {
+            offer_save: true,
+            ..prompt()
+        }));
+        // The prompt went out with the choice hidden; cancel it.
+        while prompts.0.waiting.lock().unwrap().is_empty() {
+            std::thread::yield_now();
+        }
+        prompts.cancel_all();
+        assert!(rt.block_on(waiting).unwrap().is_none());
+        let sent = sent.lock().unwrap();
+        assert!(sent.contains("\"offerSave\":false"), "{sent}");
+    }
+
+    #[test]
+    fn a_quick_connect_is_a_burner_straight_to_its_host() {
+        let p: profile::Profile = serde_json::from_value(serde_json::json!({
+            "id": "quick", "name": "q", "host": "h", "port": 22, "user": "u",
+            "logins": ["agent", "password"],
+        }))
+        .unwrap();
+        let opts = |burner, p: &profile::Profile| OpenOpts {
+            tor_once: false,
+            burner,
+            adhoc: Some(p.clone()),
+        };
+        assert!(
+            opts(true, &p)
+                .adhoc(profile::Protocol::Ssh)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            opts(false, &p).adhoc(profile::Protocol::Ssh).is_err(),
+            "never saved, so Burner only"
+        );
+        assert!(opts(true, &p).adhoc(profile::Protocol::Telnet).is_err());
+        let jump = profile::Profile {
+            jump: Some("x".into()),
+            ..p.clone()
+        };
+        assert!(opts(true, &jump).adhoc(profile::Protocol::Ssh).is_err());
+        let bad = profile::Profile {
+            host: "a b".into(),
+            ..p
+        };
+        assert!(opts(true, &bad).adhoc(profile::Protocol::Ssh).is_err());
+    }
+
+    #[test]
     fn a_certificate_and_a_host_key_are_trusted_separately() {
         let ssh_key = KnownHost {
             host: "h".into(),
@@ -658,7 +865,7 @@ mod tests {
     #[test]
     fn locking_cancels_waiting_and_later_prompts() {
         let prompts = Prompts::default();
-        let ask = prompts.prompter(Channel::new(|_| Ok(())), prompts.watch().0);
+        let ask = prompts.prompter(Channel::new(|_| Ok(())), prompts.watch().0, true);
         let rt = ssh::runtime();
         let waiting = rt.spawn(ask(prompt()));
         while prompts.0.waiting.lock().unwrap().is_empty() {
@@ -675,7 +882,7 @@ mod tests {
         );
 
         // A login started after the lock asks as usual.
-        let fresh = prompts.prompter(Channel::new(|_| Ok(())), prompts.watch().0);
+        let fresh = prompts.prompter(Channel::new(|_| Ok(())), prompts.watch().0, true);
         let asked = rt.spawn(fresh(prompt()));
         let id = loop {
             if let Some(id) = prompts.0.waiting.lock().unwrap().keys().next().copied() {

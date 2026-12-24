@@ -87,6 +87,8 @@ pub struct Store {
     pub history: Vec<String>,
     /// Transfers left unfinished when the app closed, to offer resuming them.
     pub transfers: Vec<crate::transfer::Transfer>,
+    /// The layout to restore after unlock (ADR 0016); `None` when nothing was saved.
+    pub workspace: Option<crate::workspace::Workspace>,
 }
 
 impl Store {
@@ -423,6 +425,10 @@ mod tests {
             let t = &s.transfers[0];
             assert_eq!((t.id, t.dest.as_str()), (7, "deploy@10.0.0.5:2222"));
             assert_eq!((t.items[0].size, t.items[0].done), (1000, 400));
+            assert!(
+                s.workspace.is_none(),
+                "a Vault from before M5 has no workspace"
+            );
             v.save().unwrap();
         }
     }
@@ -451,6 +457,28 @@ mod tests {
             !raw.windows(7).any(|w| w == b"hunter2"),
             "no plaintext on disk"
         );
+    }
+
+    #[test]
+    fn a_saved_workspace_reopens_with_the_same_layout() {
+        let p = temp("workspace");
+        let mut v = sample(&p);
+        let w: crate::workspace::Workspace = serde_json::from_value(serde_json::json!({
+            "tabs": [{
+                "title": null, "activePane": "b", "zoomed": true,
+                "layout": {"type": "split", "dir": "row", "sizes": [0.4, 0.6], "children": [
+                    {"type": "pane", "id": "a", "cwd": "/home/me"},
+                    {"type": "pane", "id": "b", "profile": "p1", "files": "/var/www"},
+                ]},
+            }],
+            "activeTab": 0,
+        }))
+        .unwrap();
+        w.validate().unwrap();
+        v.store.workspace = Some(w.clone());
+        v.save().unwrap();
+        let back = Vault::unlock(&p, "correct horse").unwrap();
+        assert_eq!(back.store.workspace, Some(w));
     }
 
     #[test]

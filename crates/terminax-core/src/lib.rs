@@ -18,6 +18,7 @@ pub mod telnet;
 pub mod theme;
 pub mod transfer;
 pub mod vault;
+pub mod workspace;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

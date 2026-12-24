@@ -58,13 +58,15 @@ struct Block {
     settings: Vec<(String, String)>,
 }
 
-const USED: [&str; 6] = [
+const USED: [&str; 7] = [
     "hostname",
     "port",
     "user",
     "identityfile",
     "identitiesonly",
     "proxyjump",
+    // Only to say it was left out: it is never run (ADR 0013).
+    "proxycommand",
 ];
 
 pub fn parse(main: &[u8], env: &Env, include: &mut Includer) -> Plan {
@@ -282,6 +284,12 @@ fn planned(
             None => 22,
         },
     };
+    if get("proxycommand").is_some_and(|c| !c.eq_ignore_ascii_case("none")) {
+        notes.push(
+            "Its ProxyCommand is not imported: Terminax never runs a program named in a Profile; set a SOCKS5 or Tor route instead"
+                .to_owned(),
+        );
+    }
     let mut p = Planned::new(alias, Protocol::Ssh, &host, port, user);
     p.notes = notes;
     p.logins.clear();

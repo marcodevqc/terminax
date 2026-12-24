@@ -42,6 +42,8 @@ pub struct Planned {
     pub duplicate: Option<String>,
     /// What was not carried over, for the user.
     pub notes: Vec<String>,
+    /// The Proxy Route it came with (PuTTY's SOCKS 5).
+    pub route: crate::profile::Route,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -82,6 +84,7 @@ impl Planned {
             },
             key_path: None,
             jump: None,
+            route: Default::default(),
             duplicate: None,
             notes: Vec::new(),
         }
@@ -117,7 +120,7 @@ impl Planned {
             follow: None,
             plain_ok: false,
             stats: None,
-            route: Default::default(),
+            route: self.route.clone(),
             forwards: Vec::new(),
         }
     }

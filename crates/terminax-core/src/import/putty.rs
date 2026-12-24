@@ -109,12 +109,26 @@ fn session(b: &mut Builder, full: &str, v: &HashMap<String, Val>) {
         5 => Some("a local command"),
         _ => Some("SSH"),
     };
-    if let Some(kind) = proxy {
-        p.notes.push(format!(
-            "Its {kind} proxy ({}:{}) is not imported: Terminax does not use proxies yet",
-            s("ProxyHost"),
-            n("ProxyPort", 0)
-        ));
+    let (ph, pp) = (s("ProxyHost").trim(), n("ProxyPort", 1080));
+    match proxy {
+        // PuTTY's SOCKS 5 is a Proxy Route; the password, if any, is asked on first connect.
+        Some("SOCKS 5") if !ph.is_empty() && (1..=65535).contains(&pp) => {
+            p.route = crate::profile::Route::Socks5 {
+                host: ph.to_owned(),
+                port: pp as u16,
+                user: s("ProxyUsername").trim().to_owned(),
+                own_tor: false,
+            };
+        }
+        Some(kind) => p.notes.push(format!(
+            "Its {kind} proxy ({ph}:{pp}) is not imported: Terminax routes through SOCKS5 or Tor only{}",
+            if kind == "a local command" {
+                ", and never runs a program named in a Profile"
+            } else {
+                ""
+            }
+        )),
+        None => {}
     }
     b.add(p);
 }
