@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { inTauri } from "@/lib/ipc";
 import { useStore } from "@/store";
-import { address, byFolder, importApply, importPreview, initialSelection, isWindows, keysInUse, type KeyFile, type Preview, type Source, type Summary } from "./import";
+import { address, byFolder, importApply, importPreview, initialSelection, isWindows, keysInUse, withJumps, withoutJumps, type KeyFile, type Preview, type Source, type Summary } from "./import";
 import { protocolTag } from "./model";
 
 const LABEL: Record<Source, string> = { "putty-file": "PuTTY", "putty-registry": "PuTTY", "ssh-config": "ssh config", moba: "MobaXterm" };
@@ -135,12 +135,8 @@ function Review({ source, preview, onBack, onDone, onCancel }: { source: Source;
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => title.current?.focus(), []);
 
-  const toggle = (items: number[], on: boolean) =>
-    setSelected((s) => {
-      const n = new Set(s);
-      for (const i of items) on ? n.add(i) : n.delete(i);
-      return n;
-    });
+  // Jump Hosts go with the entries that need them, both ways.
+  const toggle = (items: number[], on: boolean) => setSelected((s) => (on ? withJumps(plan, new Set([...s, ...items])) : withoutJumps(plan, s, items)));
 
   async function submit() {
     setBusy(true);

@@ -133,6 +133,19 @@ fn apply(
         .copied()
         .filter(|&i| i < plan.profiles.len())
         .collect();
+    // A Profile never loses its Jump Host: one not picked comes along, unless it is
+    // already saved (then the saved one is used). Connecting directly instead could reach
+    // another machine by the same name, and send it the password.
+    let mut i = 0;
+    while i < chosen.len() {
+        if let Some(j) = plan.profiles[chosen[i]].jump
+            && !chosen.contains(&j)
+            && plan.profiles[j].duplicate.is_none()
+        {
+            chosen.push(j);
+        }
+        i += 1;
+    }
     chosen.sort_unstable();
     chosen.dedup();
     let used = |path: &str| {
@@ -174,15 +187,25 @@ fn apply(
         let mut folders: Vec<String> = Vec::new();
         for (n, &i) in chosen.iter().enumerate() {
             let p = &plan.profiles[i];
-            // Its Jump Host: imported now, or the Profile it duplicates if that still exists.
-            let jump = p.jump.and_then(|j| {
-                new_id(j).or_else(|| {
-                    plan.profiles[j]
-                        .duplicate
-                        .clone()
-                        .filter(|d| e.profiles.iter().any(|q| &q.id == d))
-                })
-            });
+            // Its Jump Host: imported now, or the Profile it duplicates, which must still exist.
+            let jump = match p.jump {
+                None => None,
+                Some(j) => Some(
+                    new_id(j)
+                        .or_else(|| {
+                            plan.profiles[j]
+                                .duplicate
+                                .clone()
+                                .filter(|d| e.profiles.iter().any(|q| &q.id == d))
+                        })
+                        .ok_or_else(|| {
+                            format!(
+                                "{}: its Jump Host {} is no longer saved; preview again",
+                                p.name, plan.profiles[j].name
+                            )
+                        })?,
+                ),
+            };
             let key = p.key_path.as_deref().and_then(|k| key_of.get(k).cloned());
             let profile = p.to_profile(ids[n].clone(), key, jump);
             profile
@@ -418,18 +441,58 @@ mod tests {
     }
 
     #[test]
-    fn leaving_a_key_out_drops_key_login_and_unselected_entries_are_not_created() {
+    fn leaving_a_key_out_drops_key_login_and_jump_hosts_come_along() {
         let s = unlocked("import-nokey");
         let dir = std::env::temp_dir().join(format!("terminax-import2-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (plan, _) = plan(&dir);
         let db = plan.profiles.iter().position(|p| p.name == "db").unwrap();
         let done = apply(&s, &plan, &[db, db, 99], &[]).unwrap();
-        assert_eq!((done.created, done.keys), (1, 0));
+        assert_eq!(
+            (done.created, done.keys),
+            (2, 0),
+            "its Jump Host comes along"
+        );
         let open = s.open.lock().unwrap();
-        let p = &open.as_ref().unwrap().store.profiles[0];
+        let st = &open.as_ref().unwrap().store;
+        let p = st.profiles.iter().find(|p| p.name == "db").unwrap();
         assert!(p.key.is_none() && !p.logins.contains(&terminax_core::profile::Login::Key));
-        assert_eq!(p.jump, None, "its Jump Host was not imported");
+        let bastion = st.profiles.iter().find(|p| p.name == "bastion").unwrap();
+        assert_eq!(p.jump.as_deref(), Some(bastion.id.as_str()));
+        drop(open);
+        // A Jump Host that was already saved, then deleted before the import: refused.
+        let mut stale = plan.clone();
+        let b = stale
+            .profiles
+            .iter()
+            .position(|p| p.name == "bastion")
+            .unwrap();
+        stale.profiles[b].duplicate = Some("deleted-meanwhile".into());
+        let before = s
+            .open
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .store
+            .profiles
+            .len();
+        assert!(
+            apply(&s, &stale, &[db], &[])
+                .unwrap_err()
+                .contains("no longer saved")
+        );
+        assert_eq!(
+            s.open
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .store
+                .profiles
+                .len(),
+            before
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

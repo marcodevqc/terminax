@@ -34,7 +34,36 @@ export const importApply = (token: number, selected: number[], keys: KeyChoice[]
   inTauri ? invoke<Summary>("import_apply", { token, selected, keys }) : demo.apply(selected, keys);
 
 /** Everything that is not already saved. */
-export const initialSelection = (plan: Plan) => new Set(plan.profiles.flatMap((p, i) => (p.duplicate ? [] : [i])));
+export const initialSelection = (plan: Plan) => withJumps(plan, new Set(plan.profiles.flatMap((p, i) => (p.duplicate ? [] : [i]))));
+
+/** `selected` plus every Jump Host its entries go through, unless that one is already saved:
+ * a Profile never loses its Jump Host (the backend refuses that too). */
+export function withJumps(plan: Plan, selected: Set<number>): Set<number> {
+  const out = new Set(selected);
+  for (const i of selected) {
+    let j = plan.profiles[i]?.jump ?? null;
+    for (let hops = 0; j !== null && hops < 8 && !plan.profiles[j]?.duplicate; hops++) {
+      out.add(j);
+      j = plan.profiles[j]?.jump ?? null;
+    }
+  }
+  return out;
+}
+
+/** `selected` without `gone` and without every entry that goes through one of them. */
+export function withoutJumps(plan: Plan, selected: Set<number>, gone: number[]): Set<number> {
+  const out = new Set(selected);
+  const through = (i: number) => {
+    let j = plan.profiles[i]?.jump ?? null;
+    for (let hops = 0; j !== null && hops < 8; hops++) {
+      if (gone.includes(j)) return true;
+      j = plan.profiles[j]?.jump ?? null;
+    }
+    return false;
+  };
+  for (const i of selected) if (gone.includes(i) || through(i)) out.delete(i);
+  return out;
+}
 
 /** Entries by folder, folders in name order, the top level last. */
 export function byFolder(plan: Plan): { folder: string; items: number[] }[] {
