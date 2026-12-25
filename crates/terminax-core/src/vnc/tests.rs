@@ -512,3 +512,71 @@ fn an_update_never_sends_more_than_four_desktops_of_pixels() {
     assert_eq!(frame(&u, 4).4[..4], [5, 5, 5, 255], "the last state");
     c.session.ack();
 }
+
+#[test]
+fn keysyms_follow_x11() {
+    assert_eq!(keysym("KeyA", "a"), Some(0x61));
+    assert_eq!(keysym("KeyA", "A"), Some(0x41));
+    assert_eq!(
+        keysym("Digit2", "é"),
+        Some(0xE9),
+        "Latin-1 is its own keysym"
+    );
+    assert_eq!(keysym("KeyQ", "€"), Some(0x0100_20AC));
+    assert_eq!(keysym("Enter", "Enter"), Some(0xFF0D));
+    assert_eq!(
+        keysym("ShiftRight", "Shift"),
+        Some(0xFFE2),
+        "the side is kept"
+    );
+    assert_eq!(keysym("AltRight", "AltGraph"), Some(0xFE03));
+    assert_eq!(keysym("KeyE", "Dead"), None);
+}
+
+#[test]
+fn pane_input_becomes_rfb_events_and_blur_lets_go() {
+    use crate::desktop::Input;
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g = got.clone();
+    let r = run(Some("secret"), "", move |mut s| async move {
+        login(&mut s, "secret").await;
+        let mut b = vec![0u8; 58];
+        s.read_exact(&mut b).await.unwrap();
+        *g.lock().unwrap() = b;
+    });
+    let c = r.connected.unwrap();
+    let key = |down| Input::Key {
+        code: "KeyA".into(),
+        key: "a".into(),
+        down,
+    };
+    c.session.send(key(true));
+    c.session.send(Input::Move { x: 3, y: 4 });
+    c.session.send(Input::Button {
+        button: 2,
+        down: true,
+    });
+    c.session.send(Input::Wheel {
+        vertical: true,
+        units: 240,
+    });
+    c.session.send(Input::ReleaseAll);
+    for _ in 0..200 {
+        if !got.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let b = got.lock().unwrap().clone();
+    let ptr = |m: u8| vec![5, m, 0, 3, 0, 4];
+    let mut want = vec![4, 1, 0, 0, 0, 0, 0, 0x61];
+    want.extend(ptr(0));
+    want.extend(ptr(4));
+    for _ in 0..2 {
+        want.extend(ptr(4 | 8));
+        want.extend(ptr(4));
+    }
+    want.extend([4, 0, 0, 0, 0, 0, 0, 0x61]);
+    want.extend(ptr(0));
+    assert_eq!(b, want);
+}

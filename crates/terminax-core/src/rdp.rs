@@ -37,6 +37,7 @@ use ironrdp_tokio::{FramedWrite, MovableTokioFramed as TokioFramed};
 use tokio::sync::{Semaphore, mpsc};
 use zeroize::Zeroizing;
 
+pub use crate::desktop::Input;
 use crate::ftp::Pinned;
 use crate::net::{self, Via};
 use crate::ssh::{Answer, Failure, Field, Prompt, Prompter, runtime};
@@ -80,45 +81,6 @@ pub struct Connected {
     pub height: u16,
     /// A password the user typed and asked to save.
     pub save: Option<Zeroizing<String>>,
-}
-
-/// What the UI sends.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum Input {
-    /// A key by its position, as the DOM's `KeyboardEvent.code` names it.
-    Key {
-        code: String,
-        down: bool,
-    },
-    /// A character no key position gives (an IME, a dead key's result).
-    Text {
-        text: String,
-    },
-    Move {
-        x: u16,
-        y: u16,
-    },
-    /// 0 left, 1 middle, 2 right, 3 back, 4 forward: the DOM's `MouseEvent.button`.
-    Button {
-        button: u8,
-        down: bool,
-    },
-    /// Wheel turned, in RDP units (120 per notch); positive is up or right.
-    Wheel {
-        vertical: bool,
-        units: i16,
-    },
-    Resize {
-        w: u16,
-        h: u16,
-    },
-    Clipboard {
-        text: String,
-    },
-    CtrlAltDel,
-    /// Focus left the Pane: let go of every key and button held.
-    ReleaseAll,
 }
 
 enum Msg {
@@ -280,7 +242,7 @@ fn key(c: u16) -> Scancode {
 /// The input operations for one [`Input`], or `None` when it is not input.
 fn operations(i: &Input) -> Vec<Operation> {
     match i {
-        Input::Key { code, down } => scancode(code)
+        Input::Key { code, down, .. } => scancode(code)
             .map(|c| {
                 vec![if *down {
                     Operation::KeyPressed(key(c))
@@ -537,21 +499,82 @@ type LoggedIn = (
     mpsc::UnboundedReceiver<Clip>,
 );
 
-async fn login(opts: &Options, user: &str, password: &str) -> Result<LoggedIn, Failure> {
-    let stream = net::dial(&opts.via, &opts.host, opts.port).await?;
+/// What the handshake needs, owned, so it can move to the login thread.
+struct Job {
+    stream: net::Stream,
+    config: ironrdp_connector::Config,
+    host: String,
+    port: u16,
+    known: Option<String>,
+    nla: bool,
+    clipboard: bool,
+}
+
+/// Dials, then runs the handshake on a thread of its own. IronRDP's `connect_finalize` is not
+/// Send (its `NetworkClient` future has no Send bound), so like IronRDP's own client it runs
+/// on a current-thread runtime; the socket is dialled here first so it stays registered with
+/// the shared runtime after the thread ends. Dropping the future stops the handshake.
+fn login<'a>(
+    opts: &'a Options,
+    user: &'a str,
+    password: &'a str,
+) -> Boxed<'a, Result<LoggedIn, Failure>> {
+    Box::pin(async move {
+        let job = Job {
+            stream: net::dial(&opts.via, &opts.host, opts.port).await?,
+            config: config(opts, user.into(), password.into()),
+            host: opts.host.clone(),
+            port: opts.port,
+            known: opts.known.clone(),
+            nla: opts.nla,
+            clipboard: opts.clipboard,
+        };
+        let (mut tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("terminax-rdp-login".into())
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => return drop(tx.send(Err(other(e)))),
+                };
+                let r = rt.block_on(async {
+                    tokio::select! {
+                        r = handshake(job) => Some(r),
+                        _ = tx.closed() => None,
+                    }
+                });
+                if let Some(r) = r {
+                    let _ = tx.send(r);
+                }
+            })
+            .map_err(other)?;
+        rx.await.unwrap_or_else(|_| Err(other("the login ended")))
+    })
+}
+
+async fn handshake(job: Job) -> Result<LoggedIn, Failure> {
+    let Job {
+        stream,
+        config,
+        host,
+        port,
+        known,
+        nla,
+        clipboard,
+    } = job;
     let mut framed = TokioFramed::new(stream);
-    let mut connector = ClientConnector::new(
-        config(opts, user.into(), password.into()),
-        SocketAddr::from(([0, 0, 0, 0], 0)),
-    )
-    .with_static_channel(
-        ironrdp_dvc::DrdynvcClient::new()
-            .with_max_transport_message_size(MAX_DVC)
-            .with_max_message_size(MAX_DVC)
-            .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new()))),
-    );
+    let mut connector = ClientConnector::new(config, SocketAddr::from(([0, 0, 0, 0], 0)))
+        .with_static_channel(
+            ironrdp_dvc::DrdynvcClient::new()
+                .with_max_transport_message_size(MAX_DVC)
+                .with_max_message_size(MAX_DVC)
+                .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new()))),
+        );
     let (clip_tx, clip_rx) = mpsc::unbounded_channel();
-    if opts.clipboard {
+    if clipboard {
         connector = connector.with_static_channel(Cliprdr::new(Box::new(ClipBackend(clip_tx))));
     }
     const NO_NLA: &str =
@@ -559,28 +582,28 @@ async fn login(opts: &Options, user: &str, password: &str) -> Result<LoggedIn, F
     let upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
         .await
         .map_err(|e| match e.kind() {
-            ConnectorErrorKind::Negotiation(_) if opts.nla => other(NO_NLA),
+            ConnectorErrorKind::Negotiation(_) if nla => other(NO_NLA),
             _ => other(e),
         })?;
     if let ironrdp_connector::ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol } =
         &connector.state
     {
         use ironrdp_pdu::nego::SecurityProtocol as P;
-        if opts.nla && !selected_protocol.intersects(P::HYBRID | P::HYBRID_EX) {
+        if nla && !selected_protocol.intersects(P::HYBRID | P::HYBRID_EX) {
             return Err(other(NO_NLA));
         }
     }
     let stream = framed.into_inner_no_leftover();
 
-    let pin = Pinned::new(opts.known.clone());
-    let name = rustls::pki_types::ServerName::try_from(opts.host.clone())
+    let pin = Pinned::new(known);
+    let name = rustls::pki_types::ServerName::try_from(host.clone())
         .unwrap_or_else(|_| rustls::pki_types::ServerName::try_from("rdp.invalid").unwrap())
         .to_owned();
     let tls = tokio_rustls::TlsConnector::from(Arc::new(pin.config()))
         .connect(name, stream)
         .await
         .map_err(|e| {
-            pin.failure(&opts.host, opts.port)
+            pin.failure(&host, port)
                 .unwrap_or_else(|| Failure::Unreachable {
                     reason: format!("the secure connection failed: {e}"),
                 })
@@ -608,7 +631,7 @@ async fn login(opts: &Options, user: &str, password: &str) -> Result<LoggedIn, F
         connector,
         &mut framed,
         &mut NoKdc,
-        ironrdp_connector::ServerName::new(opts.host.clone()),
+        ironrdp_connector::ServerName::new(host),
         key,
         None,
     )
@@ -619,7 +642,15 @@ async fn login(opts: &Options, user: &str, password: &str) -> Result<LoggedIn, F
 }
 
 /// Log in, asking for the password when none is saved or it was refused (three tries).
-pub async fn connect(
+/// Boxed as Send here, where rustc can prove it; callers spawn it.
+pub fn connect(
+    opts: Options,
+    on_update: impl Fn(Update) + Send + Sync + 'static,
+) -> net::BoxFuture<Result<Connected, Failure>> {
+    Box::pin(connect_inner(opts, on_update))
+}
+
+async fn connect_inner(
     opts: Options,
     on_update: impl Fn(Update) + Send + Sync + 'static,
 ) -> Result<Connected, Failure> {

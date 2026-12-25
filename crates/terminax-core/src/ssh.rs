@@ -514,7 +514,19 @@ pub struct Tunnel {
 }
 
 impl Tunnel {
-    pub(crate) async fn open(
+    /// Boxed as Send with a named lifetime: rustc cannot prove russh's channel future Send
+    /// through `net::dial` otherwise.
+    pub(crate) fn open<'a>(
+        self: &'a Arc<Self>,
+        host: &'a str,
+        port: u16,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = std::result::Result<crate::net::Stream, Failure>> + Send + 'a>,
+    > {
+        Box::pin(self.open_inner(host, port))
+    }
+
+    async fn open_inner(
         self: &Arc<Self>,
         host: &str,
         port: u16,
@@ -529,7 +541,7 @@ impl Tunnel {
             .map_err(|e| Failure::Unreachable {
                 reason: format!("the Jump Host could not reach {host}:{port} ({e})"),
             })?;
-        Ok(Box::new(Tunneled {
+        Ok(Box::new(TunnelStream {
             inner: ch.into_stream(),
             _tunnel: self.clone(),
         }))
@@ -549,12 +561,12 @@ impl Drop for Tunnel {
 }
 
 /// A stream through a [`Tunnel`], keeping its Jump Hosts open while it lives.
-struct Tunneled {
+struct TunnelStream {
     inner: russh::ChannelStream<client::Msg>,
     _tunnel: Arc<Tunnel>,
 }
 
-impl tokio::io::AsyncRead for Tunneled {
+impl tokio::io::AsyncRead for TunnelStream {
     fn poll_read(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -564,7 +576,7 @@ impl tokio::io::AsyncRead for Tunneled {
     }
 }
 
-impl tokio::io::AsyncWrite for Tunneled {
+impl tokio::io::AsyncWrite for TunnelStream {
     fn poll_write(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -586,14 +598,27 @@ impl tokio::io::AsyncWrite for Tunneled {
     }
 }
 
+/// A logged-in [`Tunnel`] and what the user asked to save at each hop.
+pub type Tunneled = (Arc<Tunnel>, Vec<(usize, Save)>);
+
 /// Logs in to `hops` (Jump Hosts, outermost first) for a VNC or RDP Session, and what the
 /// user asked to save at each.
-pub async fn tunnel(
+pub fn tunnel(
     route: crate::net::Via,
     hops: Vec<Hop>,
     prompter: Prompter,
-    status: impl Fn(&str) + Send,
-) -> std::result::Result<(Arc<Tunnel>, Vec<(usize, Save)>), Failure> {
+    status: impl Fn(&str) + Send + Sync + 'static,
+) -> crate::net::BoxFuture<std::result::Result<Tunneled, Failure>> {
+    // Boxed as Send here, where rustc can prove it; callers spawn it.
+    Box::pin(tunnel_inner(route, hops, prompter, status))
+}
+
+async fn tunnel_inner(
+    route: crate::net::Via,
+    hops: Vec<Hop>,
+    prompter: Prompter,
+    status: impl Fn(&str) + Send + Sync,
+) -> std::result::Result<Tunneled, Failure> {
     if hops.is_empty() {
         return Err(Failure::Other {
             reason: "no Jump Host to go through".into(),

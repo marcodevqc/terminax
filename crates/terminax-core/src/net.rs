@@ -166,8 +166,17 @@ pub async fn dial_data(via: &Via, host: &str, addr: SocketAddr) -> io::Result<Tc
     Ok(s)
 }
 
-/// A stream to `host:port` on the route. The one way the core reaches the network.
-pub async fn dial(via: &Via, host: &str, port: u16) -> Result<Stream, Failure> {
+/// A stream to `host:port` on the route. The one way the core reaches the network. Boxed as
+/// Send with a named lifetime, so callers nested in other generic futures (RDP's) stay Send.
+pub fn dial<'a>(
+    via: &'a Via,
+    host: &'a str,
+    port: u16,
+) -> Pin<Box<dyn Future<Output = Result<Stream, Failure>> + Send + 'a>> {
+    Box::pin(dial_inner(via, host, port))
+}
+
+async fn dial_inner(via: &Via, host: &str, port: u16) -> Result<Stream, Failure> {
     match via {
         Via::Tor {
             client,

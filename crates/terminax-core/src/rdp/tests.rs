@@ -248,6 +248,16 @@ struct Run {
 }
 
 fn run(port: u16, known: Option<String>, password: Option<&str>, typed: &'static str) -> Run {
+    run_via(Via::Direct, port, known, password, typed)
+}
+
+fn run_via(
+    via: Via,
+    port: u16,
+    known: Option<String>,
+    password: Option<&str>,
+    typed: &'static str,
+) -> Run {
     let prompts = Arc::new(AtomicUsize::new(0));
     let p = prompts.clone();
     let prompter: Prompter = Arc::new(move |_| {
@@ -262,7 +272,7 @@ fn run(port: u16, known: Option<String>, password: Option<&str>, typed: &'static
     let updates = Arc::new(Mutex::new(Vec::new()));
     let u = updates.clone();
     let opts = Options {
-        via: Via::Direct,
+        via,
         host: "127.0.0.1".into(),
         port,
         user: "alice".into(),
@@ -373,10 +383,12 @@ fn a_trusted_certificate_logs_in_and_the_desktop_arrives() {
 
     c.session.send(Input::Key {
         code: "KeyA".into(),
+        key: "a".into(),
         down: true,
     });
     c.session.send(Input::Key {
         code: "KeyA".into(),
+        key: "a".into(),
         down: false,
     });
     c.session.send(Input::Move { x: 10, y: 20 });
@@ -522,4 +534,48 @@ fn clipboard_data_past_the_cap_is_cut() {
         panic!("no data")
     };
     assert_eq!(d.len(), MAX_CLIP_BYTES);
+}
+
+#[test]
+fn a_desktop_behind_a_jump_host_logs_in_through_the_tunnel() {
+    use crate::profile::Login;
+    use crate::ssh::fixture::{self, PASSWORD, USER};
+    use crate::ssh::{Hop, KnownHost, Target, openssh_line};
+    let srv = server("alice", "wonderland");
+    let known = trust(srv.port);
+    let jump = fixture::start(93);
+    let hop = Hop {
+        target: Target {
+            host: "127.0.0.1".into(),
+            port: jump.addr.port(),
+            user: USER.into(),
+        },
+        known: Some(KnownHost {
+            host: "127.0.0.1".into(),
+            port: jump.addr.port(),
+            key: openssh_line(&jump.key),
+        }),
+        methods: vec![Login::Password],
+        password: Some(Zeroizing::new(PASSWORD.into())),
+        key: None,
+    };
+    let no: Prompter = Arc::new(|_| Box::pin(async { None }));
+    let (t, _) = runtime()
+        .block_on(crate::ssh::tunnel(Via::Direct, vec![hop], no, |_| {}))
+        .unwrap();
+    let r = run_via(Via::Ssh(t), srv.port, Some(known), Some("wonderland"), "");
+    let c = r.connected.unwrap_or_else(|e| panic!("{e:?}"));
+    wait(|| {
+        r.updates
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| matches!(u, Update::Frame { .. }))
+    });
+    assert_eq!(
+        *jump.seen.forwards.lock().unwrap(),
+        [format!("127.0.0.1:{}", srv.port)],
+        "the Jump Host carried the connection"
+    );
+    c.session.close();
 }

@@ -1,6 +1,7 @@
 //! Terminax core: Sessions, PTY, settings and themes. No UI or Tauri dependency.
 
 pub mod config;
+pub mod desktop;
 pub mod edit;
 pub mod flow;
 pub mod fsutil;

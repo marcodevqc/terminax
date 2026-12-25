@@ -1,5 +1,6 @@
 //! Thin Tauri layer: commands plus one raw byte channel per Session. Logic lives in terminax-core.
 
+mod desktop_cmd;
 mod edit_cmd;
 mod ftp_cmd;
 mod import_cmd;
@@ -40,6 +41,8 @@ pub(crate) struct Sessions {
     /// Where each Session's output is logged when the user turned it on (M6-06). A Burner
     /// Session has no slot, so it cannot be logged.
     pub(crate) logs: Mutex<HashMap<u32, LogSlot>>,
+    /// RDP and VNC Sessions (M7-05, M7-07), drawn on a canvas instead of a terminal.
+    pub(crate) desktops: Mutex<HashMap<u32, Arc<terminax_core::desktop::Desktop>>>,
 }
 
 pub(crate) type LogSlot = Arc<Mutex<Option<terminax_core::sessionlog::Log>>>;
@@ -216,6 +219,9 @@ fn session_close(
     if let Some(mut s) = sessions.live.lock().unwrap().remove(&id) {
         s.close();
     }
+    if let Some(d) = sessions.desktops.lock().unwrap().remove(&id) {
+        d.close();
+    }
 }
 
 fn config_dir(app: &AppHandle) -> CmdResult<PathBuf> {
@@ -389,6 +395,9 @@ pub fn run() {
             vault_cmd::key_delete,
             edit_cmd::edit_subscribe,
             log_start,
+            desktop_cmd::desktop_open,
+            desktop_cmd::desktop_input,
+            desktop_cmd::desktop_ack,
             serial_cmd::serial_ports,
             serial_cmd::serial_open,
             serial_cmd::serial_break,

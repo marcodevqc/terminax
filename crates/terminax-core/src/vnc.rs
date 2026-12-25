@@ -84,6 +84,86 @@ pub struct VncSession {
     reader: tokio::task::AbortHandle,
     view_only: bool,
     clipboard: bool,
+    held: std::sync::Mutex<Held>,
+}
+
+/// RFB sends the whole pointer state each time, and keys must be let go of on blur.
+#[derive(Default)]
+struct Held {
+    x: u16,
+    y: u16,
+    buttons: u8,
+    keys: std::collections::BTreeSet<u32>,
+}
+
+/// The X keysym for a DOM key: by its `code` for keys whose side matters, else by `key`.
+pub fn keysym(code: &str, key: &str) -> Option<u32> {
+    let by_code = match code {
+        "ShiftLeft" => Some(0xFFE1),
+        "ShiftRight" => Some(0xFFE2),
+        "ControlLeft" => Some(0xFFE3),
+        "ControlRight" => Some(0xFFE4),
+        "AltLeft" => Some(0xFFE9),
+        "AltRight" if key != "AltGraph" => Some(0xFFEA),
+        "MetaLeft" => Some(0xFFEB),
+        "MetaRight" => Some(0xFFEC),
+        "NumpadEnter" => Some(0xFF8D),
+        _ => None,
+    };
+    if by_code.is_some() {
+        return by_code;
+    }
+    let named = match key {
+        "Backspace" => 0xFF08,
+        "Tab" => 0xFF09,
+        "Enter" => 0xFF0D,
+        "Pause" => 0xFF13,
+        "ScrollLock" => 0xFF14,
+        "Escape" => 0xFF1B,
+        "Home" => 0xFF50,
+        "ArrowLeft" => 0xFF51,
+        "ArrowUp" => 0xFF52,
+        "ArrowRight" => 0xFF53,
+        "ArrowDown" => 0xFF54,
+        "PageUp" => 0xFF55,
+        "PageDown" => 0xFF56,
+        "End" => 0xFF57,
+        "PrintScreen" => 0xFF61,
+        "Insert" => 0xFF63,
+        "ContextMenu" => 0xFF67,
+        "NumLock" => 0xFF7F,
+        "CapsLock" => 0xFFE5,
+        "AltGraph" => 0xFE03,
+        "Delete" => 0xFFFF,
+        "F1" => 0xFFBE,
+        "F2" => 0xFFBF,
+        "F3" => 0xFFC0,
+        "F4" => 0xFFC1,
+        "F5" => 0xFFC2,
+        "F6" => 0xFFC3,
+        "F7" => 0xFFC4,
+        "F8" => 0xFFC5,
+        "F9" => 0xFFC6,
+        "F10" => 0xFFC7,
+        "F11" => 0xFFC8,
+        "F12" => 0xFFC9,
+        _ => {
+            let mut chars = key.chars();
+            return match (chars.next(), chars.next()) {
+                (Some(c), None) => Some(char_keysym(c)),
+                _ => None,
+            };
+        }
+    };
+    Some(named)
+}
+
+/// Latin-1 characters are their own keysym; the rest of Unicode is 0x01000000 + its code point.
+fn char_keysym(c: char) -> u32 {
+    match u32::from(c) {
+        n @ 0x20..=0x7E | n @ 0xA0..=0xFF => n,
+        n => 0x0100_0000 | n,
+    }
 }
 
 impl VncSession {
@@ -122,6 +202,81 @@ impl VncSession {
         m.extend_from_slice(&(latin.len() as u32).to_be_bytes());
         m.extend_from_slice(&latin);
         let _ = self.tx.send(Msg::Bytes(m));
+    }
+
+    /// An event from the Pane.
+    pub fn send(&self, i: crate::desktop::Input) {
+        use crate::desktop::Input;
+        let mut h = self.held.lock().unwrap();
+        match i {
+            Input::Key { code, key, down } => {
+                if let Some(k) = keysym(&code, &key) {
+                    if down {
+                        h.keys.insert(k);
+                    } else {
+                        h.keys.remove(&k);
+                    }
+                    self.key(k, down);
+                }
+            }
+            Input::Text { text } => {
+                for c in text.chars().take(256) {
+                    self.key(char_keysym(c), true);
+                    self.key(char_keysym(c), false);
+                }
+            }
+            Input::Move { x, y } => {
+                (h.x, h.y) = (x, y);
+                self.pointer(x, y, h.buttons);
+            }
+            Input::Button { button, down } => {
+                // The DOM's middle is 1 and right 2; RFB's are bits 1 and 2 the same way.
+                let Some(bit) = [1u8, 2, 4].get(usize::from(button)) else {
+                    return;
+                };
+                if down {
+                    h.buttons |= bit;
+                } else {
+                    h.buttons &= !bit;
+                }
+                self.pointer(h.x, h.y, h.buttons);
+            }
+            Input::Wheel { vertical, units } => {
+                // Buttons 4 and 5 scroll up and down, 6 and 7 left and right: one click a notch.
+                let bit = match (vertical, units > 0) {
+                    (true, true) => 8,
+                    (true, false) => 16,
+                    (false, false) => 32,
+                    (false, true) => 64,
+                };
+                let notches = (units.unsigned_abs() / 120).clamp(1, 10);
+                for _ in 0..notches {
+                    self.pointer(h.x, h.y, h.buttons | bit);
+                    self.pointer(h.x, h.y, h.buttons);
+                }
+            }
+            Input::Clipboard { text } => self.clipboard(&text),
+            Input::CtrlAltDel => {
+                let keys = [0xFFE3, 0xFFE9, 0xFFFF];
+                for k in keys {
+                    self.key(k, true);
+                }
+                for k in keys.into_iter().rev() {
+                    self.key(k, false);
+                }
+            }
+            Input::ReleaseAll => {
+                for k in std::mem::take(&mut h.keys) {
+                    self.key(k, false);
+                }
+                if h.buttons != 0 {
+                    h.buttons = 0;
+                    self.pointer(h.x, h.y, 0);
+                }
+            }
+            // shortcut: the desktop keeps its size and the Pane scales; send SetDesktopSize when servers that honour it matter.
+            Input::Resize { .. } => {}
+        }
     }
 
     /// The UI drew the last update: the next one may be asked for.
@@ -178,7 +333,15 @@ async fn reason<R: AsyncRead + Unpin>(r: &mut R) -> String {
 }
 
 /// Connects, asking for the password when there is none or the saved one is refused.
-pub async fn connect(
+/// Boxed as Send here, where rustc can prove it; callers spawn it.
+pub fn connect(
+    opts: Options,
+    on_update: impl Fn(Update) + Send + Sync + 'static,
+) -> net::BoxFuture<Result<Connected, Failure>> {
+    Box::pin(connect_inner(opts, on_update))
+}
+
+async fn connect_inner(
     opts: Options,
     on_update: impl Fn(Update) + Send + Sync + 'static,
 ) -> Result<Connected, Failure> {
@@ -418,6 +581,7 @@ fn start(
             reader: reader.abort_handle(),
             view_only: opts.view_only,
             clipboard,
+            held: Default::default(),
         },
         name,
         width,

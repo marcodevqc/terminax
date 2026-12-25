@@ -178,13 +178,126 @@ pub(crate) fn other(reason: impl Into<String>) -> Failure {
 }
 
 /// What one hop needs from the Vault.
-struct Loaded {
-    profile: Profile,
+pub(crate) struct Loaded {
+    pub(crate) profile: Profile,
     known: Option<KnownHost>,
     saved: Option<Zeroizing<String>>,
     key: Option<keys::KeyEntry>,
     key_text: Option<Zeroizing<String>>,
     passphrase: Option<Zeroizing<String>>,
+}
+
+/// What each SSH hop of `chain` (destination first, as `profile::chain` gives it) needs from the
+/// Vault, outermost Jump Host first. `secrets` is empty for a quick connect.
+pub(crate) fn load_hops(
+    store: &Store,
+    secrets: &Store,
+    chain: &[&Profile],
+    burner: bool,
+    burner_keys: &BurnerKeys,
+) -> Vec<Loaded> {
+    let secret = |name: String| {
+        secrets
+            .secrets
+            .get(&name)
+            .map(|s| Zeroizing::new(s.clone()))
+    };
+    chain
+        .iter()
+        .rev()
+        .map(|p| {
+            let key = p
+                .key
+                .as_ref()
+                .and_then(|k| store.keys.iter().find(|e| &e.id == k))
+                .cloned();
+            Loaded {
+                known: store
+                    .known_hosts
+                    .iter()
+                    .find(|k| k.host == p.host && k.port == p.port && !k.is_tls())
+                    .cloned()
+                    .or_else(|| {
+                        burner
+                            .then(|| burner_keys.find(&p.host, p.port, false))
+                            .flatten()
+                    }),
+                saved: secret(password_key(&p.id)),
+                key_text: key.as_ref().and_then(|e| secret(keys::secret_name(&e.id))),
+                passphrase: key
+                    .as_ref()
+                    .and_then(|e| secret(keys::passphrase_name(&e.id))),
+                key,
+                profile: (*p).clone(),
+            }
+        })
+        .collect()
+}
+
+/// The hops to log in to, with their Profiles. Reads key files, so call it outside the Vault's lock.
+pub(crate) fn hops_of(loaded: Vec<Loaded>) -> Result<(Vec<Profile>, Vec<Hop>), Failure> {
+    let mut profiles = Vec::with_capacity(loaded.len());
+    let mut hops = Vec::with_capacity(loaded.len());
+    for l in loaded {
+        // Only read a key file when a key login will be tried.
+        let key = match l.key {
+            Some(e) if l.profile.logins.contains(&Login::Key) => {
+                let text = match (&e.path, l.key_text) {
+                    (Some(path), _) => read_key_file(path).map_err(other)?,
+                    (None, Some(t)) => t,
+                    (None, None) => {
+                        return Err(other("The key's contents are missing from the Vault"));
+                    }
+                };
+                Some(KeyMaterial {
+                    id: e.id,
+                    name: e.name,
+                    text,
+                    passphrase: l.passphrase,
+                })
+            }
+            _ => None,
+        };
+        let p = &l.profile;
+        hops.push(Hop {
+            target: Target {
+                host: p.host.clone(),
+                port: p.port,
+                user: p.user.clone(),
+            },
+            known: l.known,
+            methods: p.logins.clone(),
+            password: l.saved,
+            key,
+        });
+        profiles.push(l.profile);
+    }
+    Ok((profiles, hops))
+}
+
+/// Saves what the user asked to keep at each hop. The Session is up either way; a failed save
+/// only means being asked again next time.
+pub(crate) fn save_hops(vault: &VaultState, profiles: &[Profile], saves: Vec<(usize, Save)>) {
+    for (hop, save) in saves {
+        let p = &profiles[hop];
+        let _ = match save {
+            // Only if the Profile still points where this password was just accepted.
+            Save::Password(pw) => save_secret(vault, password_key(&p.id), &pw, |e| {
+                e.profiles.iter().any(|q| {
+                    q.id == p.id
+                        && q.protocol == p.protocol
+                        && q.host == p.host
+                        && q.port == p.port
+                        && q.user == p.user
+                })
+            }),
+            Save::Passphrase { key_id, value } => {
+                save_secret(vault, keys::passphrase_name(&key_id), &value, |e| {
+                    e.keys.iter().any(|k| k.id == key_id)
+                })
+            }
+        };
+    }
 }
 
 /// A Profile error's message without the "invalid Profile" prefix, for the user.
@@ -246,42 +359,7 @@ pub async fn ssh_open(
         };
         let mut plan = route::plan(secrets, first, opts.tor_once);
         plan.isolation = chain[0].id.clone();
-        let secret = |name: String| {
-            secrets
-                .secrets
-                .get(&name)
-                .map(|s| Zeroizing::new(s.clone()))
-        };
-        let loaded: Vec<Loaded> = chain
-            .into_iter()
-            .rev() // outermost Jump Host first
-            .map(|p| {
-                let key = p
-                    .key
-                    .as_ref()
-                    .and_then(|k| store.keys.iter().find(|e| &e.id == k))
-                    .cloned();
-                Loaded {
-                    known: store
-                        .known_hosts
-                        .iter()
-                        .find(|k| k.host == p.host && k.port == p.port && !k.is_tls())
-                        .cloned()
-                        .or_else(|| {
-                            burner
-                                .then(|| burner_keys.find(&p.host, p.port, false))
-                                .flatten()
-                        }),
-                    saved: secret(password_key(&p.id)),
-                    key_text: key.as_ref().and_then(|e| secret(keys::secret_name(&e.id))),
-                    passphrase: key
-                        .as_ref()
-                        .and_then(|e| secret(keys::passphrase_name(&e.id))),
-                    key,
-                    profile: p.clone(),
-                }
-            })
-            .collect();
+        let loaded = load_hops(store, secrets, &chain, burner, &burner_keys);
         (loaded, plan, prompts.watch())
     };
     let mut forget = Forget {
@@ -296,42 +374,7 @@ pub async fn ssh_open(
         },
         keep: false,
     };
-    let mut profiles = Vec::with_capacity(loaded.len());
-    let mut hops = Vec::with_capacity(loaded.len());
-    for l in loaded {
-        // Only read a key file when a key login will be tried, and outside the Vault lock.
-        let key = match l.key {
-            Some(e) if l.profile.logins.contains(&Login::Key) => {
-                let text = match (&e.path, l.key_text) {
-                    (Some(path), _) => read_key_file(path).map_err(other)?,
-                    (None, Some(t)) => t,
-                    (None, None) => {
-                        return Err(other("The key's contents are missing from the Vault"));
-                    }
-                };
-                Some(KeyMaterial {
-                    id: e.id,
-                    name: e.name,
-                    text,
-                    passphrase: l.passphrase,
-                })
-            }
-            _ => None,
-        };
-        let p = &l.profile;
-        hops.push(Hop {
-            target: Target {
-                host: p.host.clone(),
-                port: p.port,
-                user: p.user.clone(),
-            },
-            known: l.known,
-            methods: p.logins.clone(),
-            password: l.saved,
-            key,
-        });
-        profiles.push(l.profile);
-    }
+    let (profiles, hops) = hops_of(loaded)?;
 
     let prompter = prompts.prompter(on_event.clone(), epoch, !burner);
     let (via, keep) = route::via(&plan, &tor, &prompter, !burner, &on_event).await?;
@@ -397,26 +440,8 @@ pub async fn ssh_open(
     };
     // The Session is up either way; a failed save only means being asked again next time.
     // A Burner Session saves nothing (ADR 0015).
-    let saves = if burner { vec![] } else { connected.saves };
-    for (hop, save) in saves {
-        let p = &profiles[hop];
-        let _ = match save {
-            // Only if the Profile still points where this password was just accepted.
-            Save::Password(pw) => save_secret(&vault, password_key(&p.id), &pw, |e| {
-                e.profiles.iter().any(|q| {
-                    q.id == p.id
-                        && q.protocol == p.protocol
-                        && q.host == p.host
-                        && q.port == p.port
-                        && q.user == p.user
-                })
-            }),
-            Save::Passphrase { key_id, value } => {
-                save_secret(&vault, keys::passphrase_name(&key_id), &value, |e| {
-                    e.keys.iter().any(|k| k.id == key_id)
-                })
-            }
-        };
+    if !burner {
+        save_hops(&vault, &profiles, connected.saves);
     }
     // A Burner's trusted keys go when `forget` drops: they were for this connection only.
     if !burner {
