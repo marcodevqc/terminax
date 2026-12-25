@@ -13,6 +13,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const MIT: &str = "MIT-MAGIC-COOKIE-1";
+/// X11 connections one Session may hold open at once; more are closed.
+pub const MAX_OPEN: usize = 256;
 
 /// Where the local X server listens.
 #[derive(Debug, Clone, PartialEq)]
@@ -324,12 +326,17 @@ impl X11 {
         self.on.load(Ordering::SeqCst)
     }
 
-    fn real(&self) -> Option<Vec<u8>> {
+    /// The cookie to hand the X server. `Err` closes the channel: untrusted never falls back to
+    /// no cookie, which an X server allowing local users (xhost) would treat as trusted.
+    fn real(&self) -> Result<Option<Vec<u8>>, ()> {
         if self.trusted {
-            let file = std::fs::read(self.cookies.as_ref()?).ok()?;
-            cookie(&file, &self.display, &hostname())
+            let file = self.cookies.as_ref().and_then(|c| std::fs::read(c).ok());
+            Ok(file.and_then(|f| cookie(&f, &self.display, &hostname())))
         } else {
-            untrusted(&self.display, self.cookies.as_deref()).ok()
+            match untrusted(&self.display, self.cookies.as_deref()) {
+                Ok(c) if !c.is_empty() => Ok(Some(c)),
+                _ => Err(()),
+            }
         }
     }
 
@@ -351,7 +358,12 @@ impl X11 {
                 Setup::More => continue,
                 Setup::Refuse => return,
                 Setup::Pass { used, .. } => {
-                    let real = tokio::task::block_in_place(|| self.real());
+                    if self.open.load(Ordering::SeqCst) >= MAX_OPEN {
+                        return;
+                    }
+                    let Ok(real) = tokio::task::block_in_place(|| self.real()) else {
+                        return;
+                    };
                     match rewrite(&buf, &self.fake, real.as_deref()) {
                         Setup::Pass { head, .. } => break (head, used),
                         _ => return,
@@ -487,6 +499,37 @@ mod tests {
             Setup::Refuse
         );
         assert_eq!(rewrite(b"GET / HTTP/1.1\r\n", &fake, None), Setup::Refuse);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn untrusted_never_falls_back_to_no_cookie() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let x = Arc::new(X11 {
+            display: Display {
+                addr: Addr::Tcp("127.0.0.1".into(), port),
+                number: 0,
+                screen: 0,
+                name: "127.0.0.1:0".into(),
+            },
+            fake: [7; 16],
+            trusted: false,
+            // xauth cannot reach display 0 there: no untrusted cookie can be made.
+            cookies: Some("/nonexistent".into()),
+            on: AtomicBool::new(true),
+            open: AtomicUsize::new(0),
+            on_count: Box::new(|_| {}),
+        });
+        let (mut ours, theirs) = tokio::io::duplex(4096);
+        let task = tokio::spawn(x.serve(theirs));
+        ours.write_all(&setup(false, MIT.as_bytes(), &[7; 16]))
+            .await
+            .unwrap();
+        task.await.unwrap();
+        let mut b = [0u8; 1];
+        assert_eq!(ours.read(&mut b).await.unwrap(), 0, "the channel is closed");
+        let accepted = tokio::time::timeout(Duration::from_millis(200), l.accept()).await;
+        assert!(accepted.is_err(), "nothing reached the X server");
     }
 
     fn xauth_entry(family: u16, addr: &[u8], number: &str, data: &[u8]) -> Vec<u8> {
