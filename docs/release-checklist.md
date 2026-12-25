@@ -125,6 +125,32 @@ Systems: Windows 11, Linux Wayland, Linux X11. Renderers: WebGL and DOM.
 ## Burner exit check, M6
 - [ ] `burner-diff.sh` clean after a Burner Session that ran a Snippet, used the compose pane and edited a remote file
 
+## Serial consoles (Windows 11 and Linux with a USB serial adapter)
+- [ ] A COM port (Windows) or `/dev/ttyUSB0` (Linux) is listed; a device's console answers at its baud rate, Enter sending what the Profile says
+- [ ] Break reaches the device (a Cisco or a router's boot loader stops); unplugging the adapter ends the Session with a message, not a hang
+
+## X11 forwarding (Linux Wayland and X11; Windows 11 with VcXsrv)
+- [ ] Untrusted: `xeyes` opens on this screen; `xinput test` of another window is refused
+- [ ] Trusted: the warning shows in the Profile dialog; `xclock` opens; closing the Tab closes the windows
+- [ ] With no display (Linux, `DISPLAY` unset) the Session still opens and says "X11 is not forwarded"; on Windows with no X server running, `xeyes` fails and the Session stays up
+
+## RDP (Windows 11 against Windows Server 2022 and Windows 11 Pro; Linux against xrdp 0.10)
+- [ ] First connection shows the certificate's fingerprint; trusting it connects, a changed certificate is refused full-screen
+- [ ] NLA on: a wrong password asks again; with NLA off (xrdp) the desktop appears without its own login screen
+- [ ] Typing, AltGr characters (é, @ on a French layout), arrows, the Windows key and Ctrl+Alt+Del reach the desktop; leaving the Pane mid-key leaves no key held
+- [ ] Resizing the Pane resizes the desktop; Fit and 1:1 both map the pointer to where it is drawn
+- [ ] Clipboard on: text copies both ways; off, and in a Burner Session, nothing crosses
+- [ ] Through a Jump Host and through Tor the desktop draws; the status bar names the route
+
+## VNC (Linux against TigerVNC and x11vnc; Windows 11 against TightVNC Server)
+- [ ] The plaintext warning shows unless the Profile says not to; through a Jump Host the status bar says inside SSH up to the Jump Host
+- [ ] A wrong password asks again; the right one is offered for saving (never in a Burner Session)
+- [ ] Keys, the wheel and the right button work; View only sends nothing; full screen leaves with Esc
+- [ ] A server resize (`xrandr -s` under TigerVNC) redraws at the new size
+
+## Burner exit check, M7
+- [ ] `burner-diff.sh` clean after a Burner RDP Session with the clipboard used
+
 ## Gates
 - [ ] CI green on Linux and Windows
 - [ ] `cargo audit`, `pnpm audit --prod`, `cargo deny check`, `gitleaks detect` clean

@@ -432,6 +432,15 @@ mod tests {
         None
     }
 
+    /// Without socat the pty tests skip, except in CI, which installs it (M7-08).
+    fn skipped() {
+        assert!(
+            std::env::var_os("CI").is_none() || !cfg!(target_os = "linux"),
+            "socat is missing in CI"
+        );
+        eprintln!("socat not installed: skipped");
+    }
+
     fn device(path: &str) -> std::fs::File {
         std::fs::OpenOptions::new()
             .read(true)
@@ -495,7 +504,7 @@ mod tests {
     #[test]
     fn bytes_go_both_ways_with_settings_applied_and_enter_translated() {
         let Some(mut p) = pair("both") else {
-            eprintln!("socat not installed: skipped");
+            skipped();
             return;
         };
         let spec = SerialSpec {
@@ -531,7 +540,7 @@ mod tests {
     #[test]
     fn unplugging_ends_the_session_with_a_reason() {
         let Some(mut p) = pair("unplug") else {
-            eprintln!("socat not installed: skipped");
+            skipped();
             return;
         };
         let spec = SerialSpec {

@@ -8,7 +8,8 @@
 # the palette's Burner quick connect), trust the host, log in, run a command, open the File
 # Panel, download and upload a file, then close the Tab. Use a Profile with a Session log on
 # (M6-06, ADR 0018): the Burner Session must still write no log. Close Terminax too, so it writes
-# what it would write on exit, then press Enter here.
+# what it would write on exit, then press Enter here. For M7, run it again around a Burner RDP
+# Session: trust the certificate, log in, copy text both ways, close the Tab.
 #
 # Linux, macOS and Windows 11 (Git Bash). Set BURNER_IGNORE to an extended regex of paths that
 # change on their own (a browser profile, shell history from typing this command), for example

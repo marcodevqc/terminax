@@ -16,7 +16,7 @@ Tabs and split Panes; SSH, SFTP, Telnet, FTP and FTPS; Jump Hosts; local, remote
 forwards with a live manager (Xshell's "instant tunneling"); Broadcast Input (MobaXterm
 multi-execution, SecureCRT command window, Xshell compose bar); master-password Vault; folders
 and tags; PuTTY, MobaXterm and ssh_config import; Server Stats. No session, tunnel or macro caps.
-Things none of them have: Tor built in, Burner Sessions, workspace restore in an encrypted Vault.
+Since M7 also serial consoles, X11 forwarding, and RDP and VNC in a Tab. Things none of them have: Tor built in, Burner Sessions, workspace restore in an encrypted Vault.
 
 ## Gaps, ranked by value for the work
 
@@ -30,10 +30,10 @@ Things none of them have: Tor built in, Burner Sessions, workspace restore in an
 | 6 | **Done (M6-07).** Macro recording and replay (keystrokes, with waits for prompts) | MobaXterm macros, Xshell script recording | M | Keystrokes only; no scripting engine. |
 | 7 | **Done (M6-08).** Shared login profiles: one user and key used by many Profiles; edit many Profiles at once | Xshell authentication profiles, SecureCRT multiple session editing | M | Vault model change. |
 | 8 | **Done (M6-09).** Custom key bindings | SecureCRT keyboard mapping | S | Settings page over the existing shortcut table. |
-| 9 | Serial consoles | MobaXterm, Xshell, SecureCRT | M | Already planned for v1.1 (`serialport` crate). |
-| 10 | X11 forwarding | MobaXterm (its core), Xshell | M on Linux, L on Windows | Linux forwards to the local display; Windows needs an X server (VcXsrv or WSLg), not ours to ship. |
-| 11 | RDP in a Tab | MobaXterm, Xshell 8 | L | IronRDP (Rust, MIT/Apache) rendering to a canvas. Out of scope in the v1 spec. |
-| 12 | VNC in a Tab | MobaXterm | L | RFB over the dial seam, so Proxy Routes and Tor apply. Out of scope in v1. |
+| 9 | **Done (M7-01, M7-02).** Serial consoles | MobaXterm, Xshell, SecureCRT | M | Already planned for v1.1 (`serialport` crate). |
+| 10 | **Done (M7-03, ADR 0019).** X11 forwarding | MobaXterm (its core), Xshell | M on Linux, L on Windows | Linux forwards to the local display; Windows needs an X server (VcXsrv or WSLg), not ours to ship. |
+| 11 | **Done (M7-04, M7-05, ADR 0020).** RDP in a Tab | MobaXterm, Xshell 8 | L | IronRDP (Rust, MIT/Apache) rendering to a canvas. Out of scope in the v1 spec. |
+| 12 | **Done (M7-06, M7-07, ADR 0021).** VNC in a Tab | MobaXterm | L | RFB over the dial seam, so Proxy Routes and Tor apply. Out of scope in v1. |
 | 13 | End-to-end encrypted sync of the Vault | Termius Pro | L | Spec says later, E2E only. Needs a server or a user-chosen folder. |
 | 14 | Team vaults | Termius Team | XL | Needs accounts; conflicts with no-telemetry posture unless self-hosted. |
 

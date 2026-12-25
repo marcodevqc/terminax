@@ -13,9 +13,7 @@ import { useStore } from "@/store";
 import { remotes, type Remote } from "@/terminal/host";
 import { SshOverlay } from "@/terminal/ssh-overlay";
 import { desktopAck, desktopInput, desktopOpen, type DesktopInput } from "./ipc";
-
-/** One wheel notch, in the units desktop.rs takes. */
-const NOTCH = 120;
+import { toDesktop, wheelStep } from "./input";
 
 type View = { width: number; height: number; name: string; fit: boolean; viewOnly: boolean };
 
@@ -100,9 +98,7 @@ class DesktopConnector implements Remote {
 
   /** Desktop pixels under the pointer, whatever the canvas is scaled to. */
   private at(e: MouseEvent) {
-    const r = this.canvas.getBoundingClientRect();
-    const clamp = (v: number, max: number) => Math.min(Math.max(0, Math.floor(v)), Math.max(0, max - 1));
-    return { x: clamp(((e.clientX - r.left) * this.canvas.width) / (r.width || 1), this.canvas.width), y: clamp(((e.clientY - r.top) * this.canvas.height) / (r.height || 1), this.canvas.height) };
+    return toDesktop(e.clientX, e.clientY, this.canvas.getBoundingClientRect(), this.canvas.width, this.canvas.height);
   }
 
   private move(e: PointerEvent) {
@@ -120,14 +116,9 @@ class DesktopConnector implements Remote {
 
   private scroll(e: WheelEvent) {
     e.preventDefault();
-    const vertical = Math.abs(e.deltaY) >= Math.abs(e.deltaX);
-    const delta = vertical ? -e.deltaY : e.deltaX;
-    // Lines and pages count as notches; pixels as 100 per notch, as browsers scroll.
-    this.wheel += (e.deltaMode === 0 ? delta / 100 : e.deltaMode === 1 ? delta / 3 : delta) * NOTCH;
-    const notches = Math.trunc(this.wheel / NOTCH);
-    if (!notches) return;
-    this.wheel -= notches * NOTCH;
-    this.send({ kind: "wheel", vertical, units: Math.max(-10, Math.min(10, notches)) * NOTCH });
+    const { vertical, units, carry } = wheelStep(this.wheel, e);
+    this.wheel = carry;
+    if (units) this.send({ kind: "wheel", vertical, units });
   }
 
   private async syncClipboard() {

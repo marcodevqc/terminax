@@ -362,7 +362,9 @@ fn config(opts: &Options, user: String, password: String) -> ironrdp_connector::
         },
         hardware_id: None,
         request_data: None,
-        autologon: false,
+        // The password was asked for already: without this, a server with NLA off shows its own
+        // login screen and asks again.
+        autologon: true,
         enable_audio_playback: false,
         enable_audio_capture: false,
         redirect_multiple_audio_devices: false,
@@ -555,6 +557,9 @@ fn login<'a>(
     })
 }
 
+/// xrdp 0.9 signs licensing with a fixed key under 512 bits, which IronRDP refuses as unsafe.
+const OLD_XRDP: &str = "the server's licensing key is under 512 bits, as xrdp before 0.10 sends; update xrdp to 0.10 or later";
+
 async fn handshake(job: Job) -> Result<LoggedIn, Failure> {
     let Job {
         stream,
@@ -583,7 +588,7 @@ async fn handshake(job: Job) -> Result<LoggedIn, Failure> {
         .await
         .map_err(|e| match e.kind() {
             ConnectorErrorKind::Negotiation(_) if nla => other(NO_NLA),
-            _ => other(e),
+            _ => other(e.report()),
         })?;
     if let ironrdp_connector::ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol } =
         &connector.state
@@ -637,7 +642,16 @@ async fn handshake(job: Job) -> Result<LoggedIn, Failure> {
     )
     .await
     .and_then(ironrdp_connector::ConnectionOutcome::into_connected)
-    .map_err(|e| refused(&e).unwrap_or_else(|| other(e)))?;
+    .map_err(|e| {
+        refused(&e).unwrap_or_else(|| {
+            let why = e.report().to_string();
+            if why.contains("modulus is shorter") {
+                other(OLD_XRDP)
+            } else {
+                other(why)
+            }
+        })
+    })?;
     Ok((result, framed, clip_rx))
 }
 

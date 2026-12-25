@@ -1,6 +1,6 @@
 # Terminax
 
-A free, open-source desktop client for remote and local terminals and file transfer: SSH, SFTP, FTP/FTPS, Telnet and the local shell, all in one app.
+A free, open-source desktop client for remote and local terminals, remote desktops and file transfer: SSH, SFTP, FTP/FTPS, Telnet, serial, RDP, VNC and the local shell, all in one app.
 
 ## Connections
 
@@ -15,6 +15,18 @@ _Avoid_: Connection, instance
 **File Session**:
 A **Session** that moves files rather than showing a terminal: SFTP on an SSH **Session**'s connection, or FTP/FTPS on its own. The **File Panel** and the **Transfer Queue** work with either.
 _Avoid_: Remote, file connection
+
+**Desktop Session**:
+A **Session** that shows a remote desktop on a canvas instead of a terminal: RDP to Windows (and xrdp), or VNC. It can go through a **Jump Host** and a **Proxy Route** like an SSH **Session**.
+_Avoid_: Remote desktop connection, viewer, RDP session (when VNC is meant too)
+
+**Serial Session**:
+A **Session** on a serial line (a COM port or `/dev/tty*`) instead of the network, made from a Serial **Profile**.
+_Avoid_: Console session, COM session
+
+**X11 forwarding**:
+An SSH **Session** carrying the remote programs' windows to this computer's X server. Untrusted (the default) gives them a cookie limited by the X server's SECURITY extension; trusted gives them full access to the display.
+_Avoid_: X tunnel, X server (Terminax ships none)
 
 **Burner Session**:
 A **Session** that leaves no trace on disk: no history, no saved host keys, no logs.

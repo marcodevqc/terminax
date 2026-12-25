@@ -286,7 +286,7 @@ describe("desktop Profiles", () => {
   it("RDP keeps the user and Jump Host, drops what only SSH uses, and gets desktop settings", () => {
     const f = withProtocol({ ...ssh, jump: "j" }, "rdp");
     expect([f.port, f.user, f.jump, f.key, f.logins, f.forwards]).toEqual(["3389", "ann", "j", null, [], []]);
-    expect(f.desktop).toEqual({ domain: "", nla: true, clipboard: false, view_only: false });
+    expect(f.desktop).toEqual({ domain: "", nla: true, clipboard: true, view_only: false });
     expect(validate(f)).toEqual({});
     expect(validate({ ...f, desktop: { ...f.desktop!, domain: "CORP LAN" } }).domain).toBeTruthy();
   });

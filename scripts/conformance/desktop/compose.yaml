@@ -1,0 +1,11 @@
+# The desktop interop suite's servers (M7-08), bound to 127.0.0.1 only.
+name: terminax-desktop-interop
+services:
+  vnc:
+    build: { context: ., dockerfile: Dockerfile.vnc }
+    image: terminax-vnc-interop
+    ports: ["127.0.0.1:5901:5901"]
+  xrdp:
+    build: { context: ., dockerfile: Dockerfile.xrdp }
+    image: terminax-xrdp-interop
+    ports: ["127.0.0.1:3390:3389"]

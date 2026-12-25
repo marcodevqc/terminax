@@ -26,7 +26,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev socat
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -93,6 +93,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Telnet interop suite (busybox telnetd in a container, direct and through SOCKS5)
         run: scripts/conformance/telnet-interop.sh
+
+  desktop-interop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Desktop interop suite (TigerVNC and xrdp in containers)
+        run: scripts/conformance/desktop-interop.sh
 
   licenses:
     runs-on: ubuntu-24.04

@@ -132,8 +132,8 @@ pub struct DesktopSpec {
     /// RDP: Network Level Authentication, the password checked before the server draws.
     #[serde(default = "yes")]
     pub nla: bool,
-    /// Clipboard text shared with the desktop; never for a Burner Session.
-    #[serde(default)]
+    /// Clipboard text shared with the desktop (on by default, M7-04); never for a Burner Session.
+    #[serde(default = "yes")]
     pub clipboard: bool,
     /// VNC: watch only, no keys or pointer sent.
     #[serde(default)]
@@ -149,7 +149,7 @@ impl Default for DesktopSpec {
         DesktopSpec {
             domain: String::new(),
             nla: true,
-            clipboard: false,
+            clipboard: true,
             view_only: false,
         }
     }

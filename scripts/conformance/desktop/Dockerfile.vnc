@@ -1,0 +1,9 @@
+# TigerVNC with a VNC password and a red root window, so the suite can check the pixels it
+# draws. Test-only password; bound to 127.0.0.1 by compose.yaml.
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tigervnc-standalone-server tigervnc-tools x11-xserver-utils \
+ && rm -rf /var/lib/apt/lists/* \
+ && echo interop1 | vncpasswd -f > /vncpass && chmod 600 /vncpass
+EXPOSE 5901
+CMD ["sh", "-c", "Xtigervnc :1 -rfbport 5901 -localhost=0 -SecurityTypes VncAuth -PasswordFile /vncpass -geometry 800x600 -depth 24 & for i in $(seq 50); do DISPLAY=:1 xsetroot -solid '#ff0000' 2>/dev/null && break; sleep 0.2; done; wait"]

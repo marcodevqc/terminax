@@ -77,7 +77,7 @@ export type DesktopSpec = {
   /** VNC: watch only. */
   view_only: boolean;
 };
-export const defaultDesktop = (): DesktopSpec => ({ domain: "", nla: true, clipboard: false, view_only: false });
+export const defaultDesktop = (): DesktopSpec => ({ domain: "", nla: true, clipboard: true, view_only: false });
 
 export type SerialSpec = {
   port: string;
