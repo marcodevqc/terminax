@@ -269,7 +269,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
               {f.protocol === "rdp" && (
                 <Check id={ids.nla} checked={d.nla} onChange={(nla) => setD({ nla })} label="Network Level Authentication" hint={d.nla ? "The password is checked before the server shows its login screen." : "Off: the server shows its login screen to anyone who connects. Only for servers that cannot do NLA."} />
               )}
-              <Check id={ids.clipboard} checked={d.clipboard} onChange={(clipboard) => setD({ clipboard })} label="Share the clipboard" hint="Copied text goes both ways. Never in a Burner Session." />
+              <Check id={ids.clipboard} checked={d.clipboard} onChange={(clipboard) => setD({ clipboard })} label="Share the clipboard" hint={f.protocol === "vnc" ? "Copied text goes both ways, unencrypted like the rest of VNC: whatever you copy, a password too, is sent when the Pane gets focus. Never in a Burner Session." : "Copied text goes both ways. Never in a Burner Session."} />
               {f.protocol === "vnc" && <Check id={ids.viewOnly} checked={d.view_only} onChange={(view_only) => setD({ view_only })} label="View only" hint="Watch the desktop; no keys or pointer are sent." />}
             </fieldset>
           )}

@@ -2,5 +2,6 @@
 useDefault = true
 
 [allowlist]
-description = "Test-only SSH keys: the in-process server's, and ssh-key's PuTTY test vectors"
+description = "Test-only SSH keys (the in-process server's, ssh-key's PuTTY test vectors), and key bindings like keys: \"Ctrl+Shift+F\""
 paths = ['''crates/terminax-core/src/ssh/testkeys/''', '''crates/terminax-core/src/import/fixtures/.*\.ppk''']
+regexes = ['''^(Ctrl|Alt|Shift|Meta)(\+[A-Za-z0-9]+)+$''']

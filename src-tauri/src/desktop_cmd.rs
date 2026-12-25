@@ -154,7 +154,15 @@ pub async fn desktop_open(
     let (via, keep) = route::via(&plan, &tor, &prompter, !burner, &on_event).await?;
     let status_ch = on_event.clone();
     let status = move |s: &str| json(&status_ch, serde_json::json!({ "status": s }));
-    let spec = dest.desktop.clone().unwrap_or_default();
+    // Without settings (an imported Profile): RDP shares the clipboard over its TLS, as mstsc
+    // does; VNC, unencrypted, only when the user turns it on.
+    let spec = dest
+        .desktop
+        .clone()
+        .unwrap_or_else(|| profile::DesktopSpec {
+            clipboard: dest.protocol == Protocol::Rdp,
+            ..Default::default()
+        });
     // Never for a Burner Session: nothing it copies is kept or shared.
     let clipboard = spec.clipboard && !burner;
     let on_update = to_pane(on_event.clone());

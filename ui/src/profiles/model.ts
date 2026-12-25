@@ -263,7 +263,8 @@ export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
     const was = String(info(f.protocol ?? "ssh")[2]);
     const port = f.port.trim() === was || f.port.trim() === "" ? String(info(protocol)[2]) : f.port;
     const d = f.desktop ?? defaultDesktop();
-    const desktop = protocol === "vnc" ? { ...d, domain: "", nla: true } : { ...d, view_only: false };
+    // VNC is not encrypted: its clipboard is shared only when the user turns it on.
+    const desktop = protocol === "vnc" ? { ...d, domain: "", nla: true, clipboard: f.protocol === "vnc" && d.clipboard } : { ...d, view_only: false };
     return { ...f, protocol, port, user: protocol === "vnc" ? "" : f.user, logins: [], key: null, follow: null, plain_ok: false, forwards: [], login_id: null, stats: null, x11: null, log: null, desktop };
   }
   if (f.desktop) f = { ...f, desktop: null };

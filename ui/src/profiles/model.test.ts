@@ -293,7 +293,7 @@ describe("desktop Profiles", () => {
 
   it("VNC has no user, domain or NLA off, and leaving desktops drops the settings", () => {
     const f = withProtocol({ ...withProtocol(ssh, "rdp"), desktop: { domain: "CORP", nla: false, clipboard: true, view_only: false } }, "vnc");
-    expect([f.port, f.user, f.desktop]).toEqual(["5900", "", { domain: "", nla: true, clipboard: true, view_only: false }]);
+    expect([f.port, f.user, f.desktop]).toEqual(["5900", "", { domain: "", nla: true, clipboard: false, view_only: false }]);
     expect(validate({ ...f, user: "x" }).user).toBeTruthy();
     expect(withProtocol(f, "ssh").desktop).toBeNull();
   });
