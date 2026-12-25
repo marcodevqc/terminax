@@ -1,5 +1,7 @@
 # M4-01 Profiles for every protocol
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** none
 
 Profiles today are SSH only. Give them a protocol, so Telnet, FTP and FTPS have somewhere to live.

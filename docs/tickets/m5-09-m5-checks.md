@@ -1,5 +1,7 @@
 # M5-09 Interop CI, docs and the M5 exit check
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** M5-03, M5-05, M5-06, M5-07, M5-08
 
 - A SOCKS5 proxy container (with and without a password) beside the OpenSSH, FTP and Telnet ones. SSH, SFTP, FTP (data connections included) and Telnet are run through it in CI.

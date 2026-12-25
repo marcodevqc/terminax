@@ -1,5 +1,7 @@
 # M3-06 Transfer tests in CI and the 10 GB check
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** M3-04
 
 - The SSH interop job (M2-07) gains SFTP cases: list, rename, chmod, a 1 GB upload and download each cut mid-way by restarting the container's network and then resumed, compared by SHA-256.

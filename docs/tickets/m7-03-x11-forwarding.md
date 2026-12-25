@@ -1,5 +1,7 @@
 # M7-03 X11 forwarding
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 - A Profile option "Forward X11" (and "trusted", off by default). The Session asks the server for X11 forwarding with a fake MIT-MAGIC-COOKIE; each X11 channel the server opens is checked against it, and the real cookie of the local display replaces it before the bytes reach the local X server.

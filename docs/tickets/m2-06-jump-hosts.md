@@ -1,5 +1,7 @@
 # M2-06 Jump Hosts
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M2-04
 
 - A Profile can name another Profile as its Jump Host; chains nest (A through B through C). The inner connection runs over a `direct-tcpip` channel of the outer one.

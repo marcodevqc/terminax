@@ -1,5 +1,7 @@
 # M6-07 Macro recording and replay
 
+**Status:** done (2026-12-25); still open: replay against the SSH interop server is a release hand check, not automated
+
 **Blocked by:** M6-01
 
 - Record what is typed into a Pane (keys only, never output) until stopped; save it as a Snippet-like macro with optional "wait for text" steps between lines, added while recording or afterwards.

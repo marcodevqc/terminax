@@ -1,5 +1,7 @@
 # M6-08 Shared logins and editing many Profiles
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 - A Login is a named user, login methods and key, kept in the Vault; a Profile can use one instead of its own fields. Changing the Login changes every Profile that uses it.

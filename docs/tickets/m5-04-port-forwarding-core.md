@@ -1,5 +1,7 @@
 # M5-04 Port forwarding core
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 Per ADR 0017, on an SSH Session's connection.

@@ -1,5 +1,7 @@
 # M7-01 Serial consoles core
 
+**Status:** done (2026-12-25); still open: the Break test checks it is sent, not that the far end sees it
+
 **Blocked by:** none
 
 - A Serial Profile: port (listed from the system: `COMx` on Windows, `/dev/ttyUSB*`, `/dev/ttyACM*`, `/dev/ttyS*` on Linux), baud rate, data bits, parity, stop bits, flow control (none, RTS/CTS, XON/XOFF), and line ending sent for Enter (CR, LF, CRLF).

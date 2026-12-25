@@ -1,5 +1,7 @@
 # M7-06 VNC core
 
+**Status:** done (2026-12-25); still open: CI checks pixels from TigerVNC; each encoding is tested against the in-process server
+
 **Blocked by:** none
 
 - A VNC Profile (host, port 5900, password from the Vault) speaks RFB 3.8 (RFC 6143), written in-house like the Telnet negotiation (ADR 0011): VNC authentication and None, encodings Raw, CopyRect, RRE, Hextile, ZRLE and Tight, plus the DesktopSize pseudo-encoding.

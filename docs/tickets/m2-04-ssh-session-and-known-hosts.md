@@ -1,5 +1,7 @@
 # M2-04 SSH Session with password login, and Known Hosts
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M2-03
 
 The first SSH vertical slice (ADR 0006).

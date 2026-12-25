@@ -1,5 +1,7 @@
 # M7-02 Serial in the workspace
 
+**Status:** done (2026-12-25); still open: component tests for the settings form (model and validation tests only)
+
 **Blocked by:** M7-01
 
 - The Profile dialog gains Serial, with the port list refreshed when the dialog opens and a "Refresh" button; common baud rates in a list, any value typed.

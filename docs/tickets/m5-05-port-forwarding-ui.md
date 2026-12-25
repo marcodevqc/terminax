@@ -1,5 +1,7 @@
 # M5-05 Port forwarding in the UI
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** M5-04
 
 - Profile dialog: a Forwards list (kind, listen address and port, target), validated inline. A clear warning when a forward listens on all interfaces.

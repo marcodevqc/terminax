@@ -1,5 +1,7 @@
 # M5-07 Burner Sessions
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 Per ADR 0015.

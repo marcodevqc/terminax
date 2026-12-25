@@ -1,5 +1,7 @@
 # M4-03 FTP and FTPS core
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** M4-01
 
 A `FileSession` for FTP and FTPS in `terminax-core`, per ADR 0010, so the File Panel and the Transfer Queue work over it unchanged.

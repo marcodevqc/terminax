@@ -1,5 +1,7 @@
 # M6-04 Highlight rules and triggers
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 - A highlight rule is a pattern (plain text or a regular expression) with a colour and style; rules apply to output as it arrives, global or per Profile. A built-in set (errors, warnings, IP addresses, UUIDs) can be switched on.

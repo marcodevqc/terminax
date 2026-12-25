@@ -1,5 +1,7 @@
 # M7-04 RDP core
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 - An RDP Profile (host, port 3389, user, domain, password from the Vault, Network Level Authentication on by default) connects through IronRDP (MIT/Apache-2.0): TLS, NLA with CredSSP, the server certificate trusted like a host key (first contact asks, a change is refused).

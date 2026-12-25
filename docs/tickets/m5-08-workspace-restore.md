@@ -1,5 +1,7 @@
 # M5-08 Workspace restore
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** M5-07 (Burner Panes are left out)
 
 Per ADR 0016.

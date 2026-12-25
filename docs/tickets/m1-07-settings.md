@@ -1,5 +1,7 @@
 # M1-07 Settings
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M1-05, M1-06
 
 `config.toml` in the OS config folder, loaded and validated in `terminax-core` with defaults applied. An unknown or invalid key is reported in the UI; the file is never silently rewritten. Writes are atomic.

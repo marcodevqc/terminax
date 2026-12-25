@@ -1,5 +1,7 @@
 # M6-09 Custom key bindings
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 - A Settings page lists every shortcut; each can be rebound by pressing the new keys, or cleared. Conflicts are shown and must be resolved before saving.

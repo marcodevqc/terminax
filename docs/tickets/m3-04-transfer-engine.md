@@ -1,5 +1,7 @@
 # M3-04 Transfer engine with resume
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** M3-01
 
 The core of the Transfer Queue, in `terminax-core`.

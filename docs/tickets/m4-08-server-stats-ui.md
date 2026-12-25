@@ -1,5 +1,7 @@
 # M4-08 Server Stats in the UI
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** M4-07
 
 A thin strip along the bottom of every SSH Pane, in the spirit of MobaXterm's remote monitoring bar but in Terminax's look.

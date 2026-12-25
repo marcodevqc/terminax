@@ -1,5 +1,7 @@
 # M3-03 The File Panel follows `cd`
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** M3-02
 
 Per ADR 0009.

@@ -1,5 +1,7 @@
 # M1-04 Design system and app shell
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M1-01
 
 Run the Hallmark design skill for direction (graphite base with one accent), then build the design system:

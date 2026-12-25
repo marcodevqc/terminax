@@ -1,5 +1,7 @@
 # M5-06 Broadcast Input
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 - In a Tab, choose which Panes receive (a toggle on each Pane, "all Panes in this Tab", and a shortcut to turn it on and off). File Panels and ended Sessions are never chosen.

@@ -1,5 +1,7 @@
 # M5-01 Proxy Routes core: one dial seam and SOCKS5
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none (M4 has landed)
 
 Per ADR 0013, in `terminax-core`.

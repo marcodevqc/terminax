@@ -1,5 +1,7 @@
 # M6-05 Edit a remote file in a local editor
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 - In the File Panel, "Edit" opens a file over SFTP or FTP in the user's editor (system default, or a chosen program in Settings).

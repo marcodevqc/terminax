@@ -1,5 +1,7 @@
 # M6-03 Compose pane
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 - A compose pane (toggle with a shortcut and from the palette) docks under the active Tab: a multi-line editor whose text is sent on Ctrl+Enter, to the active Pane or to the Broadcast Panes (a visible choice).

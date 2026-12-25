@@ -1,5 +1,7 @@
 # M7-07 VNC in a Tab
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** M7-05, M7-06
 
 - A VNC Pane reuses the RDP Pane's canvas, scaling, focus and full-screen handling; "View only" is a Profile switch.

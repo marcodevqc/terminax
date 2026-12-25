@@ -1,5 +1,7 @@
 # M7-05 RDP in a Tab
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** M7-04
 
 - An RDP Pane draws the desktop on a canvas, scaled to fit or 1:1 with scroll bars; keyboard focus and a "Send Ctrl+Alt+Del" item; full screen for the Tab.

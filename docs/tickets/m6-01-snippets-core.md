@@ -1,5 +1,7 @@
 # M6-01 Snippets core
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 - A Snippet has a name, a body (one or more lines), optional tags, and a scope: global, or a list of Profiles. Snippets live in the Vault (their text can name hosts and paths).

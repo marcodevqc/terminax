@@ -1,5 +1,7 @@
 # M5-03 Proxy Routes in the UI and in import
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** M5-01, M5-02
 
 - Profile dialog: a "Route" field (Direct, SOCKS5, Tor, My own Tor service). SOCKS5 shows host, port, user and password (saved in the Vault only if asked, like login passwords).

@@ -1,5 +1,7 @@
 # M6-06 Session logs (opt-in)
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** none
 
 - Per Profile, and for one open Pane from its menu: "Log this Session" with a folder, plain or raw, and optional timestamps (ADR 0018).

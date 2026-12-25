@@ -1,5 +1,7 @@
 # M3-01 SFTP core and the FileSession trait
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** none (M2 has landed)
 
 The file-style half of the Session seam (ADR 0008).

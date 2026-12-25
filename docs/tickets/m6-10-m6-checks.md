@@ -1,5 +1,7 @@
 # M6-10 M6 checks and docs
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** M6-01 to M6-09
 
 - `docs/release-checklist.md` gains Snippets, compose pane, highlight rules and triggers, remote editing, session logs, macros, shared logins and key bindings sections, with Windows 11 hand checks.

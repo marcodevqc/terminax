@@ -1,5 +1,7 @@
 # M2-01 Vault core
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** none
 
 In `terminax-core`, a `vault` module implementing ADR 0007: create, unlock, lock, save and change the password of `vault.bin`.

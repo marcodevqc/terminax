@@ -1,5 +1,7 @@
 # M7-08 M7 checks and docs
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** M7-01 to M7-07
 
 - CI interop jobs for serial (pseudo-terminal pair), X11 (Xvfb), RDP (`xrdp`) and VNC (TigerVNC), each under 12 minutes.

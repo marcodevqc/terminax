@@ -1,5 +1,7 @@
 # M1-08 Terminal polish and shell integration
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M1-02
 
 - Addons: `@xterm/addon-web-links` (opens links only after Ctrl+click, http/https only), `@xterm/addon-search` (find bar), `@xterm/addon-image` (Sixel and iTerm2 images, with a size cap), and `@xterm/addon-ligatures` (check it works under Tauri; otherwise turn ligatures off and document why).

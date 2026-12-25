@@ -1,5 +1,7 @@
 # M1-05 Tabs and split Panes
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M1-02, M1-04
 
 - Tabs: new, close, reorder by drag, rename, and an activity dot for output in background Tabs.

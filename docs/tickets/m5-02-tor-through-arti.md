@@ -1,5 +1,7 @@
 # M5-02 Tor through arti
 
+**Status:** done (2026-12-25)
+
 **Blocked by:** M5-01
 
 Per ADR 0014.
