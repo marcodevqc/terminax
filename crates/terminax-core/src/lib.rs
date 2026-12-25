@@ -23,6 +23,7 @@ pub mod telnet;
 pub mod theme;
 pub mod transfer;
 pub mod vault;
+pub mod vnc;
 pub mod workspace;
 pub mod x11;
 
