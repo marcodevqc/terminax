@@ -6,8 +6,9 @@ license.workspace = true
 
 [dependencies]
 terminax-core = { path = "../terminax-core" }
-# In-process Tor (ADR 0014). rustls, not native-tls: no OpenSSL to ship.
-arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "compression", "onion-service-client"] }
+# In-process Tor (ADR 0014). rustls, not native-tls: no OpenSSL to ship. static-sqlite builds
+# SQLite in for arti's directory cache: Windows has no system copy to link.
+arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "compression", "onion-service-client", "static-sqlite"] }
 # The runtime type arti-client does not re-export.
 tor-rtcompat = { version = "0.49", default-features = false, features = ["tokio", "rustls"] }
 tokio = { version = "1", features = ["sync", "time"] }
