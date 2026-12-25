@@ -29,8 +29,23 @@ ring = "0.17"
 serialport = { version = "4", default-features = false }
 des = "0.9"
 flate2 = "1"
+ironrdp-connector = "0.14"
+ironrdp-session = "0.15"
+ironrdp-tokio = "0.14"
+ironrdp-pdu = "0.12"
+ironrdp-graphics = "0.12"
+ironrdp-input = "0.10"
+ironrdp-dvc = "0.11"
+ironrdp-displaycontrol = "0.12"
+ironrdp-cliprdr = "0.10"
+ironrdp-svc = "0.11"
+ironrdp-core = "0.3"
+x509-cert = "0.3"
 
 [dev-dependencies]
+async-trait = "0.1.92"
+ironrdp-server = { version = "0.15", default-features = false, features = ["rustls-ring", "helper"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["ring", "crypto"] }
 ring = "0.17"
 # `test-util`: paused time, so the dial timeout test runs instantly (net/tests.rs).
 tokio = { version = "1", features = ["io-util", "test-util"] }

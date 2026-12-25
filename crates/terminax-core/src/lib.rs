@@ -11,6 +11,7 @@ pub mod keys;
 pub mod local;
 pub mod net;
 pub mod profile;
+pub mod rdp;
 pub mod remote;
 pub mod serial;
 pub mod session;
