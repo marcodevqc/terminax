@@ -162,6 +162,9 @@ pub fn rewrite(buf: &[u8], fake: &[u8], real: Option<&[u8]>) -> Setup {
         })
     };
     let (n, d) = (u16_at(6), u16_at(8));
+    if n != MIT.len() || d != fake.len() {
+        return Setup::Refuse;
+    }
     let used = 12 + pad4(n) + pad4(d);
     if buf.len() < used {
         return Setup::More;
@@ -345,14 +348,12 @@ impl X11 {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send,
     {
-        // Reserved before anything else, released however this ends (drop, cancel, error).
-        let Some(_slot) = Slot::take(&self) else {
-            return;
-        };
         let mut buf = Vec::with_capacity(64);
-        let head = loop {
-            let mut b = [0u8; 4096];
-            let n = match tokio::time::timeout(Duration::from_secs(10), chan.read(&mut b)).await {
+        // One deadline for the whole setup: a server dribbling bytes holds nothing for long.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (head, used, _slot) = loop {
+            let mut b = [0u8; 64];
+            let n = match tokio::time::timeout_at(deadline, chan.read(&mut b)).await {
                 Ok(Ok(n)) if n > 0 => n,
                 _ => return,
             };
@@ -362,17 +363,20 @@ impl X11 {
                 Setup::More => continue,
                 Setup::Refuse => return,
                 Setup::Pass { used, .. } => {
+                    // Taken atomically once the cookie matched; released on every way out.
+                    let Some(slot) = Slot::take(&self) else {
+                        return;
+                    };
                     let Ok(real) = tokio::task::block_in_place(|| self.real()) else {
                         return;
                     };
                     match rewrite(&buf, &self.fake, real.as_deref()) {
-                        Setup::Pass { head, .. } => break (head, used),
+                        Setup::Pass { head, .. } => break (head, used, slot),
                         _ => return,
                     }
                 }
             }
         };
-        let (head, used) = head;
         let _ = match &self.display.addr {
             #[cfg(unix)]
             Addr::Unix(p) => match tokio::net::UnixStream::connect(p).await {
