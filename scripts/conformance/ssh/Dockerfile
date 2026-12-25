@@ -3,7 +3,7 @@
 FROM debian:bookworm-slim
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends openssh-server libpam-google-authenticator procps \
+ && apt-get install -y --no-install-recommends openssh-server libpam-google-authenticator procps xauth x11-utils \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /run/sshd \
  && useradd -m -s /bin/bash alice && echo 'alice:interop-pw' | chpasswd \

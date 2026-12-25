@@ -129,9 +129,11 @@ type SshCallbacks = {
   onPrompt: (id: number, prompt: SshPrompt) => void;
   onTor?: (t: TorProgress) => void;
   onForward?: (f: ForwardStatus) => void;
+  /** X11 forwarding is on, with this many windows' connections open (M7-03). */
+  onX11?: (open: number) => void;
 };
 
-type Message = ArrayBuffer | { exit: number | null } | { status: string } | { prompt: { id: number; prompt: SshPrompt } } | { tor: TorProgress } | { forward: ForwardStatus };
+type Message = ArrayBuffer | { exit: number | null } | { status: string } | { prompt: { id: number; prompt: SshPrompt } } | { tor: TorProgress } | { forward: ForwardStatus } | { x11: number };
 
 function channel(cb: SshCallbacks) {
   const ch = new Channel<Message>();
@@ -141,6 +143,7 @@ function channel(cb: SshCallbacks) {
     else if ("prompt" in m) cb.onPrompt(m.prompt.id, m.prompt.prompt);
     else if ("tor" in m) cb.onTor?.(m.tor);
     else if ("forward" in m) cb.onForward?.(m.forward);
+    else if ("x11" in m) cb.onX11?.(m.x11);
     else if ("status" in m) cb.onAuthenticating();
   };
   return ch;

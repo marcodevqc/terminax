@@ -210,6 +210,9 @@ function Terminal() {
         <Row label="Built-in highlights" htmlFor={`${id}-hl`} hint="Colours errors, warnings, IP addresses and UUIDs in what Panes print. Your own highlights and triggers are in the Vault.">
           <Switch id={`${id}-hl`} checked={t.builtin_highlights} onCheckedChange={(v) => set((c) => void (c.terminal.builtin_highlights = v))} />
         </Row>
+        <Row label="X display" htmlFor={`${id}-x11`} hint="Where X11 forwarding opens remote windows. Empty uses DISPLAY, or localhost:0 on Windows (VcXsrv, Xming, WSLg).">
+          <Input id={`${id}-x11`} className="w-40 font-mono" value={t.x11_display} placeholder=":0" spellCheck={false} autoComplete="off" onChange={(e) => set((c) => void (c.terminal.x11_display = e.target.value.trim()))} />
+        </Row>
         <Row label="Renderer" hint="Auto uses the GPU and falls back to the DOM if WebGL fails.">
           <Choice label="Renderer" value={t.renderer} options={[["auto", "Auto"], ["webgl", "WebGL"], ["dom", "DOM"]]} onChange={(v) => set((c) => void (c.terminal.renderer = v))} />
         </Row>

@@ -272,3 +272,10 @@ it("accepts only device paths as serial ports", () => {
   for (const ok of ["/dev/ttyUSB0", "COM3", "com10", "\\\\.\\COM12"]) expect(serialPortOk(ok)).toBe(true);
   for (const bad of ["\\\\host\\share", "UNC\\host\\x", "/etc/passwd", "/dev/../etc", "/dev/x\\..\\..\\UNC\\h\\s", "COM0", "COM1234", "//h/s"]) expect(serialPortOk(bad)).toBe(false);
 });
+
+it("X11 forwarding is for SSH only", () => {
+  const f = { ...blank(), host: "h", x11: { trusted: false } };
+  expect(withProtocol(f, "telnet").x11).toBeNull();
+  expect(withProtocol(f, "serial").x11).toBeNull();
+  expect(withProtocol(f, "ssh").x11).toEqual({ trusted: false });
+});

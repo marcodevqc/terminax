@@ -38,4 +38,9 @@ for port in 1080 1081; do
   exit 1
 done
 
+for _ in $(seq 100); do
+  if timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/6099" 2>/dev/null; then break; fi
+  sleep 0.2
+done
+
 TERMINAX_INTEROP=1 cargo test ${TERMINAX_RELEASE:+--release} -p terminax-core --test interop -- --nocapture "$@" || { failed=1; exit 1; }

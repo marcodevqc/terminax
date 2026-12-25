@@ -261,7 +261,12 @@ fn nothing_connects_around_the_dial_seam() {
     let mut found = vec![];
     for f in files {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
-        if f.ends_with("net.rs") || name.contains("test") || name == "fixture.rs" {
+        // x11.rs dials the user's own X server (M7-03), never a host a Profile names.
+        if f.ends_with("net.rs")
+            || name.contains("test")
+            || name == "fixture.rs"
+            || name == "x11.rs"
+        {
             continue;
         }
         let text = std::fs::read_to_string(&f).unwrap();

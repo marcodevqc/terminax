@@ -43,6 +43,8 @@ export type PaneInfo = {
   tor?: TorProgress | null;
   /** The Session's port forwards by id, as last reported. */
   forwards?: Record<number, ForwardStatus>;
+  /** X11 connections open, once the server agreed to forward X11; null when not forwarding. */
+  x11?: number | null;
 };
 
 export type HostEvents = {
@@ -463,7 +465,7 @@ export class TermHost {
     if (p.protocol === "telnet") return this.connectTelnet(p, false);
     if (p.protocol === "serial") return this.connectSerial(p);
     this.connecting = true;
-    this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null, forwards: {} });
+    this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null, forwards: {}, x11: null });
     const { cols, rows } = this.term;
     try {
       const { id, method } = await sshOpen(p.id, cols, rows, {
@@ -472,6 +474,7 @@ export class TermHost {
         onPrompt: (id, prompt) => this.showPrompt(id, prompt),
         onTor: (tor) => this.events.info({ tor }),
         onForward: (f) => this.events.forward(f),
+        onX11: (x11) => this.events.info({ x11 }),
       }, this.opts);
       if (!this.adopt(id)) return;
       this.lastSize = { cols, rows };

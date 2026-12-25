@@ -31,6 +31,7 @@ struct Try {
     answers: Vec<Option<(Vec<&'static str>, bool)>>,
     /// Jump Hosts ahead of the destination, outermost first.
     jumps: Vec<Hop>,
+    x11: Option<Arc<crate::x11::X11>>,
 }
 
 /// A Jump Host hop for `f`: trusted, with its password saved.
@@ -58,6 +59,7 @@ impl Try {
             agent: None,
             answers: Vec::new(),
             jumps: Vec::new(),
+            x11: None,
         }
     }
 }
@@ -115,6 +117,7 @@ fn run(f: &Fixture, t: Try) -> Outcome {
             rows: 30,
         },
         flow: Arc::new(Flow::default()),
+        x11: t.x11.map(Ok),
     };
     let result = RUNTIME.block_on(connect(opts, |_| {}, move |e| drop(tx.send(e))));
     let prompts = asked.lock().unwrap().clone();
@@ -826,4 +829,147 @@ mod forwards {
         drop(c);
         assert!(free(dp), "a closed Session's ports can be bound again");
     }
+}
+
+/// A stand-in local X server on 127.0.0.1:60nn: records each connection's setup, answers "OK".
+fn fake_x_server() -> (u32, Arc<Mutex<Vec<Vec<u8>>>>) {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    for n in 40..100u32 {
+        let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", (6000 + n) as u16)) else {
+            continue;
+        };
+        let g = got.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut c in l.incoming().flatten() {
+                let mut head = [0u8; 12 + 20 + 16];
+                if c.read_exact(&mut head).is_ok() {
+                    g.lock().unwrap().push(head.to_vec());
+                    let _ = c.write_all(b"OK");
+                }
+            }
+        });
+        return (n, got);
+    }
+    panic!("no free X display port");
+}
+
+fn x11_setup(cookie: &[u8]) -> Vec<u8> {
+    let mut v = vec![b'l', 0, 11, 0, 0, 0, 18, 0, 16, 0, 0, 0];
+    v.extend_from_slice(b"MIT-MAGIC-COOKIE-1\0\0");
+    v.extend_from_slice(cookie);
+    v
+}
+
+fn from_hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn x11_channels_carry_the_real_cookie_and_a_wrong_one_is_refused() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (n, got) = fake_x_server();
+    // A cookie file with the display's real cookie, as xauth writes it for a TCP display.
+    let dir = std::env::temp_dir().join(format!("terminax-x11-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Xauthority");
+    let mut auth = 0u16.to_be_bytes().to_vec();
+    for f in [
+        &[127u8, 0, 0, 1][..],
+        n.to_string().as_bytes(),
+        crate::x11::MIT.as_bytes(),
+        &[0xAB; 16],
+    ] {
+        auth.extend_from_slice(&(f.len() as u16).to_be_bytes());
+        auth.extend_from_slice(f);
+    }
+    std::fs::write(&file, auth).unwrap();
+    let counts = Arc::new(Mutex::new(Vec::new()));
+    let c2 = counts.clone();
+    let x = crate::x11::X11::prepare(
+        Some(&format!("127.0.0.1:{n}.0")),
+        true,
+        Some(file),
+        move |k| c2.lock().unwrap().push(k),
+    )
+    .unwrap();
+
+    let f = fixture::start(40);
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.password = Some(PASSWORD);
+    t.x11 = Some(x);
+    let (_c, rx) = connected(run(&f, t));
+    assert!(
+        read_until(&rx, "ready")
+            .0
+            .contains("X11 forwarding to 127.0.0.1:")
+    );
+    let (proto, fake, screen) = f.seen.x11.lock().unwrap().clone().unwrap();
+    assert_eq!((proto.as_str(), screen), (crate::x11::MIT, 0));
+    assert_ne!(
+        from_hex(&fake),
+        vec![0xAB; 16],
+        "the server never sees the real cookie"
+    );
+
+    let h = f.seen.handle.lock().unwrap().clone().unwrap();
+    RUNTIME.block_on(async {
+        let mut ch = h
+            .channel_open_x11("127.0.0.1", 5555)
+            .await
+            .unwrap()
+            .into_stream();
+        ch.write_all(&x11_setup(&from_hex(&fake))).await.unwrap();
+        let mut ok = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(5), ch.read_exact(&mut ok))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&ok, b"OK");
+
+        let mut bad = h
+            .channel_open_x11("127.0.0.1", 5556)
+            .await
+            .unwrap()
+            .into_stream();
+        bad.write_all(&x11_setup(&[0xCD; 16])).await.unwrap();
+        let mut b = [0u8; 1];
+        let r = tokio::time::timeout(Duration::from_secs(5), bad.read(&mut b))
+            .await
+            .unwrap();
+        assert!(
+            matches!(r, Ok(0) | Err(_)),
+            "a wrong cookie gets the channel closed"
+        );
+    });
+    let seen = got.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![x11_setup(&[0xAB; 16])],
+        "only the right cookie reached the X server, swapped"
+    );
+    assert_eq!(
+        counts.lock().unwrap()[..2],
+        [0, 1],
+        "agreed, then one window's connection"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_x11_channel_nobody_asked_for_is_refused() {
+    let f = fixture::start(41);
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.password = Some(PASSWORD);
+    let (_c, rx) = connected(run(&f, t));
+    read_until(&rx, "ready");
+    let h = f.seen.handle.lock().unwrap().clone().unwrap();
+    assert!(
+        RUNTIME
+            .block_on(h.channel_open_x11("127.0.0.1", 5555))
+            .is_err()
+    );
 }

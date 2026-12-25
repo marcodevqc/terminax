@@ -128,6 +128,7 @@ impl Planned {
             log: None,
             login_id: None,
             serial: self.serial.clone(),
+            x11: None,
         }
     }
 

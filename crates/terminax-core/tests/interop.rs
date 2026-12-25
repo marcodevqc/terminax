@@ -108,6 +108,16 @@ fn connect_via(
     agent: Option<std::path::PathBuf>,
     prompter: Prompter,
 ) -> (Result<Connected, Failure>, Receiver<Event>) {
+    connect_x11(route, hops, agent, prompter, None)
+}
+
+fn connect_x11(
+    route: terminax_core::net::Via,
+    hops: Vec<Hop>,
+    agent: Option<std::path::PathBuf>,
+    prompter: Prompter,
+    x11: Option<Arc<terminax_core::x11::X11>>,
+) -> (Result<Connected, Failure>, Receiver<Event>) {
     let (tx, rx) = mpsc::channel();
     let opts = Options {
         route,
@@ -119,6 +129,7 @@ fn connect_via(
             rows: 40,
         },
         flow: Arc::new(Flow::default()),
+        x11: x11.map(Ok),
     };
     let r = ssh::runtime().block_on(ssh::connect(opts, |_| {}, move |e| drop(tx.send(e))));
     (r, rx)
@@ -1273,4 +1284,76 @@ fn through_a_socks5_proxy() {
     h.password = Some(Zeroizing::new(PASSWORD.into()));
     let r = connect_via(socks(Some("wrong")), vec![h], None, no_prompts()).0;
     assert!(r.is_err(), "a wrong proxy password must fail");
+}
+
+/// X11 forwarding (M7-03) to the Xvfb container's display 99 (cookie ab×16): xdpyinfo on the
+/// server reaches it through the Session, and a client that does not present the Session's
+/// fake cookie is refused. Untrusted needs a cookie the X server makes (SECURITY extension),
+/// which Xvfb does not honour; it runs against a real display when
+/// TERMINAX_X11_UNTRUSTED_DISPLAY names one (e.g. `:0`, with its usual XAUTHORITY).
+#[test]
+fn x11_forwarding_reaches_xvfb() {
+    if !enabled() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("terminax-x11-interop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Xauthority");
+    let mut auth = 0u16.to_be_bytes().to_vec(); // FamilyInternet, 127.0.0.1, display 99
+    for f in [
+        &[127u8, 0, 0, 1][..],
+        b"99",
+        b"MIT-MAGIC-COOKIE-1",
+        &[0xAB; 16],
+    ] {
+        auth.extend_from_slice(&(f.len() as u16).to_be_bytes());
+        auth.extend_from_slice(f);
+    }
+    // Xlib (and so xauth) looks a loopback display up as FamilyLocal under this host's name.
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    auth.extend_from_slice(&256u16.to_be_bytes());
+    for f in [
+        host.trim().as_bytes(),
+        b"99",
+        b"MIT-MAGIC-COOKIE-1",
+        &[0xAB; 16],
+    ] {
+        auth.extend_from_slice(&(f.len() as u16).to_be_bytes());
+        auth.extend_from_slice(f);
+    }
+    std::fs::write(&file, auth).unwrap();
+    let mut runs = vec![(true, "127.0.0.1:99".to_owned(), Some(file.clone()))];
+    match std::env::var("TERMINAX_X11_UNTRUSTED_DISPLAY") {
+        Ok(d) => runs.push((false, d, None)),
+        Err(_) => eprintln!("untrusted X11: set TERMINAX_X11_UNTRUSTED_DISPLAY to test it"),
+    }
+    for (trusted, display, cookies) in runs {
+        let x = terminax_core::x11::X11::prepare(Some(&display), trusted, cookies, |_| {})
+            .unwrap_or_else(|e| panic!("trusted={trusted}: {e}"));
+        let mut h = alice(&[Login::Password]);
+        h.password = Some(Zeroizing::new(PASSWORD.into()));
+        let (mut c, rx) = up(connect_x11(
+            Default::default(),
+            vec![h],
+            None,
+            no_prompts(),
+            Some(x),
+        ));
+        c.session
+            .write(b"xdpyinfo | grep -c 'vendor string'; XAUTHORITY=/dev/null xdpyinfo >/dev/null 2>&1; echo refused=$?; exit\n")
+            .unwrap();
+        let (out, _) = read_until(&c, &rx, "refused=", Duration::from_secs(20));
+        let (out2, _) = read_until(&c, &rx, "", Duration::from_secs(2));
+        let out = out + &out2;
+        assert!(
+            out.contains(&format!("X11 forwarding to {display}")),
+            "{out}"
+        );
+        assert!(
+            out.split(['\r', '\n']).any(|l| l == "1"),
+            "trusted={trusted}: xdpyinfo reached Xvfb: {out}"
+        );
+        assert!(out.contains("refused=1"), "no cookie, no display: {out}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

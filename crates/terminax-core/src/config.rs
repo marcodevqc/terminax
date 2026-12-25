@@ -110,6 +110,8 @@ pub struct Terminal {
     pub server_stats: bool,
     /// The built-in highlight rules (errors, warnings, addresses, UUIDs) (M6-04).
     pub builtin_highlights: bool,
+    /// The X display X11 forwarding reaches (M7-03); empty uses DISPLAY, else localhost:0.
+    pub x11_display: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -171,6 +173,7 @@ impl Default for Terminal {
             renderer: Renderer::Auto,
             server_stats: true,
             builtin_highlights: false,
+            x11_display: String::new(),
         }
     }
 }
@@ -179,6 +182,13 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         let t = &self.terminal;
         let bad = |m: &str| Err(Error::Config(m.into()));
+        if !t.x11_display.is_empty()
+            && crate::x11::parse_display(&t.x11_display).is_none_or(|_| {
+                t.x11_display.len() > 256 || t.x11_display.chars().any(char::is_control)
+            })
+        {
+            return bad("terminal.x11_display must be an X display such as :0 or localhost:0");
+        }
         if !(6.0..=72.0).contains(&t.font_size) {
             return bad("terminal.font_size must be between 6 and 72");
         }

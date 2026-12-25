@@ -24,6 +24,7 @@ pub mod theme;
 pub mod transfer;
 pub mod vault;
 pub mod workspace;
+pub mod x11;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -55,6 +55,8 @@ export type Profile = {
   login_id?: string | null;
   /** A Serial Profile's line (M7-02); its `host` mirrors the port name. */
   serial?: SerialSpec | null;
+  /** X11 forwarding (M7-03); null is off. */
+  x11?: { trusted: boolean } | null;
 };
 
 export type SerialSpec = {
@@ -234,7 +236,7 @@ export const LOGINS: [Login, string][] = [
 export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
   if (protocol === "serial") {
     const serial = f.serial ?? defaultSerial();
-    return { ...f, protocol, host: serial.port, port: "0", user: "", logins: [], key: null, jump: null, follow: null, plain_ok: false, route: { kind: "direct" }, forwards: [], login_id: null, stats: null, serial };
+    return { ...f, protocol, host: serial.port, port: "0", user: "", logins: [], key: null, jump: null, follow: null, plain_ok: false, route: { kind: "direct" }, forwards: [], login_id: null, stats: null, x11: null, serial };
   }
   if (f.protocol === "serial") f = { ...f, serial: null, host: "", port: "" };
   const was = String(info(f.protocol ?? "ssh")[2]);
@@ -242,7 +244,7 @@ export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
   if (protocol === "ssh") return { ...f, protocol, port, logins: f.logins.filter((l) => l !== "anonymous").length ? f.logins.filter((l) => l !== "anonymous") : ["password"] };
   const logins: Login[] = protocol === "telnet" ? [] : f.logins.includes("anonymous") ? ["anonymous"] : ["password"];
   const route = protocol.startsWith("ftp") && f.route?.kind === "tor" ? { kind: "direct" as const } : f.route;
-  return { ...f, protocol, port, logins, key: null, jump: null, follow: null, plain_ok: false, route, forwards: [], login_id: null, log: protocol.startsWith("ftp") ? null : f.log };
+  return { ...f, protocol, port, logins, key: null, jump: null, follow: null, plain_ok: false, route, forwards: [], login_id: null, x11: null, log: protocol.startsWith("ftp") ? null : f.log };
 }
 
 /** What the dialog edits: the port and tags as typed. */

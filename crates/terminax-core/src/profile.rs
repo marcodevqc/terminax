@@ -103,6 +103,16 @@ pub struct Profile {
     /// A Serial Profile's port and line settings.
     #[serde(default)]
     pub serial: Option<crate::serial::SerialSpec>,
+    /// X11 forwarding (M7-03); `None` is off.
+    #[serde(default)]
+    pub x11: Option<X11Forward>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct X11Forward {
+    /// The display's own cookie instead of an untrusted one (OpenSSH's -Y rather than -X).
+    #[serde(default)]
+    pub trusted: bool,
 }
 
 /// A Login (M6-08): a user, login methods and key that several SSH Profiles share.
@@ -170,6 +180,7 @@ fn probe() -> Profile {
         log: None,
         login_id: None,
         serial: None,
+        x11: None,
     }
 }
 
@@ -393,6 +404,9 @@ impl Profile {
         if seen.len() != self.logins.len() {
             return Err(bad("choose each login method once"));
         }
+        if self.x11.is_some() && self.protocol != Protocol::Ssh {
+            return Err(bad("only SSH Profiles forward X11"));
+        }
         if self.login_id.is_some() && self.protocol != Protocol::Ssh {
             return Err(bad("only SSH Profiles can use a shared Login"));
         }
@@ -536,6 +550,7 @@ pub(crate) fn sample(id: &str) -> Profile {
         log: None,
         login_id: None,
         serial: None,
+        x11: None,
     }
 }
 

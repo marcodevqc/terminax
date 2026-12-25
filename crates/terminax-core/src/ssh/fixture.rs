@@ -45,6 +45,8 @@ pub struct Seen {
     pub forwards: Arc<Mutex<Vec<String>>>,
     /// The last client's connection, to open channels toward it.
     pub handle: Arc<Mutex<Option<server::Handle>>>,
+    /// The cookie of the last X11 forwarding asked (protocol, hex cookie, screen).
+    pub x11: Arc<Mutex<Option<(String, String, u32)>>>,
 }
 
 /// A remote forward asked on this port is refused, as a server's rules would.
@@ -298,6 +300,20 @@ impl server::Handler for Srv {
             }
             _ => session.channel_failure(channel)?,
         }
+        Ok(())
+    }
+
+    async fn x11_request(
+        &mut self,
+        channel: ChannelId,
+        _: bool,
+        protocol: &str,
+        cookie: &str,
+        screen: u32,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        *self.seen.x11.lock().unwrap() = Some((protocol.into(), cookie.into(), screen));
+        session.channel_success(channel)?;
         Ok(())
     }
 

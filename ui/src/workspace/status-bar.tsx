@@ -96,6 +96,11 @@ export function StatusBar() {
             Burner
           </span>
         )}
+        {typeof info?.x11 === "number" && !info.exited && (
+          <span title={`X11 forwarding${profile?.x11?.trusted ? ", trusted" : ""}: ${info.x11} window connection${info.x11 === 1 ? "" : "s"} open`}>
+            X11{info.x11 ? ` · ${info.x11}` : ""}
+          </span>
+        )}
         {info?.login && !info.exited && <span title="How this Session logged in">{LOGINS.find(([l]) => l === info.login)?.[1].toLowerCase()}</span>}
         {info?.exited && <span className="text-foreground">ended{info.exitCode !== null && info.exitCode !== undefined ? `, code ${info.exitCode}` : ""}</span>}
       </div>

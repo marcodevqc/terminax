@@ -222,6 +222,13 @@ fn config_dir(app: &AppHandle) -> CmdResult<PathBuf> {
     app.path().app_config_dir().map_err(err)
 }
 
+/// The saved settings (defaults if missing or invalid), for commands that need one.
+pub(crate) fn load_config(app: &AppHandle) -> config::Config {
+    config_dir(app)
+        .map(|d| config::load(&d.join("config.toml")).config)
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 fn config_load(app: AppHandle) -> CmdResult<Loaded> {
     Ok(config::load(&config_dir(&app)?.join("config.toml")))

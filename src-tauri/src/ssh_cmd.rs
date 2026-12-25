@@ -204,6 +204,7 @@ pub struct Opened {
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn ssh_open(
+    app: tauri::AppHandle,
     sessions: State<'_, Sessions>,
     vault: State<'_, VaultState>,
     pending: State<'_, PendingKeys>,
@@ -334,6 +335,15 @@ pub async fn ssh_open(
 
     let prompter = prompts.prompter(on_event.clone(), epoch, !burner);
     let (via, keep) = route::via(&plan, &tor, &prompter, !burner, &on_event).await?;
+    let x11 = profiles.last().and_then(|p| p.x11).map(|f| {
+        let display = crate::load_config(&app).terminal.x11_display;
+        let ch = on_event.clone();
+        terminax_core::x11::X11::prepare(Some(&display), f.trusted, None, move |n| {
+            let _ = ch.send(InvokeResponseBody::Json(
+                serde_json::json!({ "x11": n }).to_string(),
+            ));
+        })
+    });
     let opts = Options {
         route: via,
         hops,
@@ -341,6 +351,7 @@ pub async fn ssh_open(
         prompter,
         size: Size { cols, rows },
         flow: Arc::new(Flow::default()),
+        x11,
     };
     let forward_ch = on_event.clone();
     let status_ch = on_event.clone();

@@ -118,6 +118,9 @@ pub struct Options {
     pub prompter: Prompter,
     pub size: Size,
     pub flow: Arc<Flow>,
+    /// X11 forwarding for the destination (M7-03), prepared by the caller, or why it could
+    /// not be (shown in the Pane; the Session goes ahead without it).
+    pub x11: Option<std::result::Result<Arc<crate::x11::X11>, String>>,
 }
 
 /// A logged-in Session, the method that logged in to the destination, and what the user asked
@@ -157,6 +160,8 @@ pub(crate) struct Checker {
     verdict: Arc<Mutex<Option<Verdict>>>,
     /// Remote forwards asked of this hop; a forwarded channel for any other is refused.
     remotes: forward::Remotes,
+    /// X11 forwarding asked of this hop; without it every X11 channel is refused.
+    x11: Option<Arc<crate::x11::X11>>,
 }
 
 impl client::Handler for Checker {
@@ -213,6 +218,69 @@ impl client::Handler for Checker {
         }
         Ok(())
     }
+
+    async fn server_channel_open_x11(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _: &str,
+        _: u32,
+        reply: client::ChannelOpenHandle,
+        _: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        self.x11_channel(channel, reply).await;
+        Ok(())
+    }
+}
+
+/// Asks for X11 forwarding (several connections, the fake cookie) and waits for the answer,
+/// which comes before any shell output.
+async fn ask_x11(
+    channel: &mut russh::Channel<client::Msg>,
+    x: &crate::x11::X11,
+) -> std::result::Result<(), String> {
+    channel
+        .request_x11(true, false, crate::x11::MIT, x.fake_hex(), x.display.screen)
+        .await
+        .map_err(|e| e.to_string())?;
+    let answer = async {
+        while let Some(m) = channel.wait().await {
+            match m {
+                ChannelMsg::Success => return Ok(()),
+                ChannelMsg::Failure => {
+                    return Err(
+                        "the server refused it (X11Forwarding no, or no xauth there)".to_owned(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Err("the Session ended".to_owned())
+    };
+    tokio::time::timeout(Duration::from_secs(10), answer)
+        .await
+        .unwrap_or_else(|_| Err("the server did not answer".into()))
+}
+
+impl Checker {
+    /// russh accepts X11 channels by default: here one is refused unless this Session asked
+    /// for forwarding and the server agreed, and its cookie is checked before any byte passes.
+    async fn x11_channel(
+        &self,
+        channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+    ) {
+        match self.x11.clone().filter(|x| x.is_on()) {
+            Some(x) => {
+                reply.accept().await;
+                tokio::spawn(x.serve(channel.into_stream()));
+            }
+            None => {
+                reply
+                    .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                    .await
+            }
+        }
+    }
 }
 
 enum Cmd {
@@ -264,6 +332,7 @@ async fn open_hop(
     // The route for the first hop, or the Jump Host the hop's connection runs through.
     via: std::result::Result<&crate::net::Via, &Handle>,
     remotes: &forward::Remotes,
+    x11: Option<Arc<crate::x11::X11>>,
     agent_socket: Option<std::path::PathBuf>,
     prompter: Prompter,
     status: &(impl Fn(&str) + Send),
@@ -294,6 +363,7 @@ async fn open_hop(
         known,
         verdict: verdict.clone(),
         remotes: remotes.clone(),
+        x11,
     };
     let (host, port) = (target.host.clone(), target.port);
     // The first hop dials on the Proxy Route (ADR 0013); its own timeouts cover the dial, and a
@@ -400,7 +470,17 @@ pub async fn connect(
         prompter,
         size,
         flow,
+        x11,
     } = opts;
+    let mut note = None;
+    let x11 = match x11 {
+        Some(Err(why)) => {
+            note = Some(format!("X11 is not forwarded: {why}"));
+            None
+        }
+        Some(Ok(x)) => Some(x),
+        None => None,
+    };
     let n = hops.len();
     if n == 0 {
         return Err(Failure::Other {
@@ -422,6 +502,7 @@ pub async fn connect(
             chain.last().map_or(Ok(&route), Err),
             // Only the destination is asked to forward; a Jump Host's offers are all refused.
             if i + 1 == n { &remotes } else { &no_remotes },
+            x11.clone().filter(|_| i + 1 == n),
             agent_socket.clone(),
             prompter.clone(),
             &status,
@@ -448,7 +529,7 @@ pub async fn connect(
     let lost = |e: russh::Error| Failure::Unreachable {
         reason: format!("the server would not start a shell: {e}"),
     };
-    let channel = session.channel_open_session().await.map_err(lost)?;
+    let mut channel = session.channel_open_session().await.map_err(lost)?;
     channel
         .request_pty(
             false,
@@ -461,6 +542,15 @@ pub async fn connect(
         )
         .await
         .map_err(lost)?;
+    if let Some(x) = &x11 {
+        note = Some(match ask_x11(&mut channel, x).await {
+            Ok(()) => {
+                x.agreed();
+                format!("X11 forwarding to {}", x.display.name)
+            }
+            Err(why) => format!("X11 is not forwarded: {why}"),
+        });
+    }
     channel.request_shell(false).await.map_err(lost)?;
     let (mut read, write) = channel.split();
 
@@ -502,6 +592,9 @@ pub async fn connect(
 
     let reader_flow = flow.clone();
     let mut on_event = on_event;
+    if let Some(n) = note {
+        on_event(Event::Data(format!("\x1b[2m{n}\x1b[0m\r\n").into_bytes()));
+    }
     thread::Builder::new()
         .name("terminax-ssh-read".into())
         .spawn(move || {

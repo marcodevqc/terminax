@@ -87,7 +87,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
   };
 
   const jumps = jumpCandidates(profiles, f.id);
-  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow`, protocol: `${id}-protocol`, stats: `${id}-stats`, shared: `${id}-shared`, log: `${id}-log`, logFolder: `${id}-logfolder` };
+  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow`, protocol: `${id}-protocol`, stats: `${id}-stats`, shared: `${id}-shared`, log: `${id}-log`, logFolder: `${id}-logfolder`, x11: `${id}-x11` };
   const ssh = f.protocol === "ssh";
   const serverStats = useStore((s) => s.config.terminal.server_stats);
   const logins = useStore((s) => s.logins) ?? [];
@@ -266,6 +266,19 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
                 <SelectItem value="__none">No</SelectItem>
                 <SelectItem value="bash">Yes, the shell is bash</SelectItem>
                 <SelectItem value="zsh">Yes, the shell is zsh</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+
+          <Field id={ids.x11} label="Forward X11" hint={f.x11?.trusted ? "Remote windows get full access to your display: they can read keystrokes and screen of every window. Only for servers you trust completely." : "Remote programs open windows on your screen. Untrusted keeps them from reading other windows; it needs xauth here."}>
+            <Select value={!f.x11 ? "off" : f.x11.trusted ? "trusted" : "untrusted"} onValueChange={(v) => set("x11", v === "off" ? null : { trusted: v === "trusted" })}>
+              <SelectTrigger id={ids.x11} className="w-full" aria-describedby={`${ids.x11}-hint`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">Off</SelectItem>
+                <SelectItem value="untrusted">On, untrusted</SelectItem>
+                <SelectItem value="trusted">On, trusted</SelectItem>
               </SelectContent>
             </Select>
           </Field>

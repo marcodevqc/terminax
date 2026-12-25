@@ -9,7 +9,7 @@ PubkeyAuthentication yes
 KbdInteractiveAuthentication yes
 AllowTcpForwarding yes
 AllowAgentForwarding no
-X11Forwarding no
+X11Forwarding yes
 PrintMotd no
 AcceptEnv LANG LC_*
 Subsystem sftp internal-sftp
