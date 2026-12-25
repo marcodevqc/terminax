@@ -471,3 +471,44 @@ fn empty_rectangles_draw_nothing() {
     );
     c.session.ack();
 }
+
+#[test]
+fn rre_overlap_is_capped() {
+    let e = ends_with_error(|mut s| async move {
+        login(&mut s, "secret").await;
+        let mut m = header(1);
+        // 17 subrectangles each covering the whole 8×8 rectangle: 17× its area, past the 16× cap.
+        m.extend(rect(0, 0, 8, 8, decode::RRE));
+        m.extend(17u32.to_be_bytes());
+        m.extend([0, 0, 0, 0]);
+        for _ in 0..17 {
+            m.extend([1, 1, 1, 0, 0, 0, 0, 0, 0, 8, 0, 8]);
+        }
+        s.write_all(&m).await.unwrap();
+    });
+    assert!(e.contains("overlap"), "{e}");
+}
+
+#[test]
+fn an_update_never_sends_more_than_four_desktops_of_pixels() {
+    let r = run(Some("secret"), "", |mut s| async move {
+        login(&mut s, "secret").await;
+        let mut m = header(6);
+        for i in 0..6u8 {
+            m.extend(rect(0, 0, W, H, decode::RAW));
+            m.extend(std::iter::repeat_n(i, usize::from(W) * usize::from(H) * 4));
+        }
+        s.write_all(&m).await.unwrap();
+        let mut req = [0u8; 10];
+        s.read_exact(&mut req).await.unwrap();
+    });
+    let c = r.connected.unwrap();
+    let u = wait_for(&r.updates, 1);
+    let frames: Vec<_> = u
+        .iter()
+        .filter(|x| matches!(x, Update::Frame { .. }))
+        .collect();
+    assert_eq!(frames.len(), 5, "four rectangles, then one full frame");
+    assert_eq!(frame(&u, 4).4[..4], [5, 5, 5, 255], "the last state");
+    c.session.ack();
+}

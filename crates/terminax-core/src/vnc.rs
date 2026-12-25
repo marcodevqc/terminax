@@ -80,6 +80,8 @@ enum Msg {
 pub struct VncSession {
     tx: mpsc::UnboundedSender<Msg>,
     acks: Arc<Semaphore>,
+    /// The reader: aborted on close, so nothing the server sends afterwards is decoded.
+    reader: tokio::task::AbortHandle,
     view_only: bool,
     clipboard: bool,
 }
@@ -130,6 +132,8 @@ impl VncSession {
     }
 
     pub fn close(&self) {
+        self.reader.abort();
+        self.acks.close();
         let _ = self.tx.send(Msg::Close);
     }
 }
@@ -397,7 +401,7 @@ fn start(
     });
 
     let (tx2, a, up) = (tx.clone(), acks.clone(), on_update.clone());
-    runtime().spawn(async move {
+    let reader = runtime().spawn(async move {
         let r = read_loop(&mut read, &mut dec, &tx2, &a, clipboard, &*up).await;
         writer.abort();
         up(Update::End(r.err().map(|e| e.to_string())));
@@ -411,6 +415,7 @@ fn start(
         session: VncSession {
             tx,
             acks,
+            reader: reader.abort_handle(),
             view_only: opts.view_only,
             clipboard,
         },
@@ -455,6 +460,10 @@ async fn read_loop<R: AsyncRead + Unpin>(
             0 => {
                 r.read_u8().await?;
                 let n = r.read_u16().await?;
+                // Overlapping rectangles could send the desktop many times over: past four
+                // desktops' worth, one full frame goes at the end instead.
+                let budget = dec.fb.px.len() * 4;
+                let mut sent = 0usize;
                 for _ in 0..n {
                     let (x, y, w, h) = (
                         r.read_u16().await?,
@@ -468,15 +477,30 @@ async fn read_loop<R: AsyncRead + Unpin>(
                             w: dec.fb.w,
                             h: dec.fb.h,
                         }),
-                        Change::Pixels if w > 0 && h > 0 => up(Update::Frame {
-                            x,
-                            y,
-                            w,
-                            h,
-                            rgba: dec.fb.region(x, y, w, h),
-                        }),
+                        Change::Pixels if w > 0 && h > 0 && sent <= budget => {
+                            sent += usize::from(w) * usize::from(h) * 4;
+                            if sent <= budget {
+                                up(Update::Frame {
+                                    x,
+                                    y,
+                                    w,
+                                    h,
+                                    rgba: dec.fb.region(x, y, w, h),
+                                });
+                            }
+                        }
                         Change::Pixels => {}
                     }
+                }
+                if sent > budget {
+                    let (w, h) = (dec.fb.w, dec.fb.h);
+                    up(Update::Frame {
+                        x: 0,
+                        y: 0,
+                        w,
+                        h,
+                        rgba: dec.fb.px.clone(),
+                    });
                 }
                 up(Update::Done);
                 // The next update only once the UI drew this one.

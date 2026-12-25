@@ -203,6 +203,8 @@ impl Decoder {
         }
         let bg = px4(&bytes(r, 4).await?);
         self.fb.fill(a.x, a.y, a.w, a.h, bg);
+        // 12 bytes may paint the whole rectangle: the total painted is capped.
+        let mut painted = 0usize;
         for _ in 0..n {
             let b = bytes(r, 12).await?;
             let c = px4(&b);
@@ -210,6 +212,10 @@ impl Decoder {
                 [4, 6, 8, 10].map(|i| usize::from(u16::from_be_bytes([b[i], b[i + 1]])));
             if sx + sw > a.w || sy + sh > a.h {
                 return Err(bad("RRE: a subrectangle lies outside its rectangle"));
+            }
+            painted += sw * sh;
+            if painted > 16 * a.w * a.h {
+                return Err(bad("RRE: subrectangles overlap far beyond their rectangle"));
             }
             self.fb.fill(a.x + sx, a.y + sy, sw, sh, c);
         }
