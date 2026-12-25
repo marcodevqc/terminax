@@ -563,15 +563,16 @@ fn start(
         let _ = write.shutdown().await;
     });
 
+    // The size first: the reader's first frame must find the canvas already that big.
+    on_update(Update::Resize {
+        w: width,
+        h: height,
+    });
     let (tx2, a, up) = (tx.clone(), acks.clone(), on_update.clone());
     let reader = runtime().spawn(async move {
         let r = read_loop(&mut read, &mut dec, &tx2, &a, clipboard, &*up).await;
         writer.abort();
         up(Update::End(r.err().map(|e| e.to_string())));
-    });
-    on_update(Update::Resize {
-        w: width,
-        h: height,
     });
 
     Connected {

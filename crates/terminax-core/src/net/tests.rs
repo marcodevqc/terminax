@@ -31,6 +31,11 @@ async fn proxy(mode: Mode) -> (u16, oneshot::Receiver<(Addr, u16)>) {
         match &mode {
             Mode::Raw(b) => {
                 s.write_all(b).await.unwrap();
+                // End our side, then read what the client sends until it hangs up: closing with
+                // its request unread makes Windows reset the connection, losing the reply above.
+                let _ = s.shutdown().await;
+                let mut sink = [0u8; 512];
+                while matches!(s.read(&mut sink).await, Ok(n) if n > 0) {}
                 return;
             }
             Mode::Hold(b) => {

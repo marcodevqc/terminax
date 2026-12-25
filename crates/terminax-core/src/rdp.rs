@@ -743,6 +743,11 @@ fn start(
     let (tx, rx) = mpsc::unbounded_channel();
     let acks = Arc::new(Semaphore::new(1));
     let a = acks.clone();
+    // The size first: the first frame must find the Pane's canvas already that big.
+    on_update(Update::Resize {
+        w: width,
+        h: height,
+    });
     let task = runtime().spawn(async move {
         let up = Arc::new(on_update);
         let r = run(result, framed, rx, clip, clipboard, a, up.clone()).await;
