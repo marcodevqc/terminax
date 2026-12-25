@@ -330,6 +330,15 @@ fn keys_have_their_set_one_scancodes() {
 }
 
 #[test]
+fn a_desktop_size_that_is_not_a_screen_is_refused() {
+    let size = |width, height| DesktopSize { width, height };
+    assert_eq!(screen(size(1920, 1080)), Ok((1920, 1080)));
+    for (w, h) in [(0, 768), (1024, 0), (u16::MAX, u16::MAX)] {
+        assert!(screen(size(w, h)).is_err(), "{w}x{h}");
+    }
+}
+
+#[test]
 fn clipboard_text_is_utf16_up_to_the_nul() {
     let b = utf16_bytes("héllo 😀");
     assert_eq!(&b[b.len() - 2..], [0, 0]);

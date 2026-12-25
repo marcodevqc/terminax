@@ -720,7 +720,7 @@ async fn connect_inner(
         match r {
             Ok((result, framed, clip)) => {
                 let save = (save && opts.offer_save).then_some(password).flatten();
-                return Ok(start(result, framed, clip, opts.clipboard, save, on_update));
+                return start(result, framed, clip, opts.clipboard, save, on_update);
             }
             Err(Failure::AuthFailed { detail }) => error = Some(detail),
             Err(f) => return Err(f),
@@ -738,8 +738,10 @@ fn start(
     clipboard: bool,
     save: Option<Zeroizing<String>>,
     on_update: impl Fn(Update) + Send + Sync + 'static,
-) -> Connected {
-    let (width, height) = (result.desktop_size.width, result.desktop_size.height);
+) -> Result<Connected, Failure> {
+    // Checked before the Pane hears of it: it sizes its canvas to what the server claims.
+    let (width, height) =
+        screen(result.desktop_size).map_err(|reason| Failure::Other { reason })?;
     let (tx, rx) = mpsc::unbounded_channel();
     let acks = Arc::new(Semaphore::new(1));
     let a = acks.clone();
@@ -753,7 +755,7 @@ fn start(
         let r = run(result, framed, rx, clip, clipboard, a, up.clone()).await;
         up(Update::End(r.err()));
     });
-    Connected {
+    Ok(Connected {
         session: RdpSession {
             tx,
             acks,
@@ -762,7 +764,7 @@ fn start(
         width,
         height,
         save,
-    }
+    })
 }
 
 fn s(e: impl std::fmt::Display) -> String {
@@ -771,13 +773,19 @@ fn s(e: impl std::fmt::Display) -> String {
 
 /// A desktop the size the server says, refused past [`MAX_PIXELS`] so a hostile server cannot
 /// make us allocate gigabytes.
-fn image(size: DesktopSize, up: &impl Fn(Update)) -> Result<DecodedImage, String> {
+/// The server's desktop size, refused when it is empty or over `MAX_PIXELS`.
+fn screen(size: DesktopSize) -> Result<(u16, u16), String> {
     let (w, h) = (size.width, size.height);
     if w == 0 || h == 0 || usize::from(w) * usize::from(h) > MAX_PIXELS {
         return Err(format!(
             "the server's desktop is {w}x{h}, which is not a screen"
         ));
     }
+    Ok((w, h))
+}
+
+fn image(size: DesktopSize, up: &impl Fn(Update)) -> Result<DecodedImage, String> {
+    let (w, h) = screen(size)?;
     up(Update::Resize { w, h });
     Ok(DecodedImage::new(PixelFormat::RgbA32, w, h))
 }
@@ -883,7 +891,9 @@ async fn run(
 ) -> Result<(), String> {
     let up = &*up;
     let activation = result.activation_factory;
-    let mut img = image(result.desktop_size, up)?;
+    // start() checked the size and told the Pane.
+    let (w, h) = (result.desktop_size.width, result.desktop_size.height);
+    let mut img = DecodedImage::new(PixelFormat::RgbA32, w, h);
     let mut stage = ActiveStageBuilder {
         static_channels: result.static_channels,
         user_channel_id: result.user_channel_id,
