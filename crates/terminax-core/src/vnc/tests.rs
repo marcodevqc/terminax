@@ -442,8 +442,15 @@ fn keys_pointer_and_clipboard_reach_the_server() {
     assert_eq!(&b[..8], &[4, 1, 0, 0, 0, 0, 0xff, 0x0d]);
     assert_eq!(&b[8..14], &[5, 1, 0, 3, 0, 4]);
     assert_eq!(&b[14..], &[6, 0, 0, 0, 0, 0, 0, 2, b'h', 0xe9]);
-    let u = wait_for(&r.updates, 0);
-    assert!(u.contains(&Update::Clipboard("héy".into())), "{u:?}");
+    let want = Update::Clipboard("héy".into());
+    for _ in 0..200 {
+        if r.updates.lock().unwrap().contains(&want) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let u = r.updates.lock().unwrap();
+    assert!(u.contains(&want), "{u:?}");
 }
 
 #[test]
