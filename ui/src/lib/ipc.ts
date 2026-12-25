@@ -373,6 +373,8 @@ const demoProfiles = (() => {
           { kind: "local", listenPort: 3000, allInterfaces: false, targetHost: "grafana", targetPort: 3000 },
           { kind: "dynamic", listenPort: 1080, allInterfaces: false, targetHost: "", targetPort: 0 },
         ] },
+        { ...mk(13, "win-desk", "Office", ["windows"]), protocol: "rdp", port: 3389, user: "anna", logins: [], jump: "demo-6", desktop: { domain: "CORP", nla: true, clipboard: true, view_only: false } },
+        { ...mk(14, "kiosk", "Office", ["vnc"]), protocol: "vnc", port: 5901, user: "", logins: [], desktop: { domain: "", nla: true, clipboard: false, view_only: false } },
       ];
   const unlocked = async () => {
     if (!(await demoVault.status()).unlocked) throw new Error("Unlock the Vault first");

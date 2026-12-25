@@ -3,7 +3,8 @@ import { useStore, type TerminalTab } from "@/store";
 import { TerminalPane } from "@/terminal/terminal-pane";
 import { FilePanel } from "@/files/file-panel";
 import { FtpPane } from "@/files/ftp-pane";
-import { isFtp } from "@/profiles/model";
+import { DesktopPane } from "@/desktop/desktop-pane";
+import { isDesktop, isFtp } from "@/profiles/model";
 import { BURNER_NOTE } from "@/profiles/quick-connect";
 import { useFiles } from "@/files/store";
 import { paneIds, type LayoutNode, type SplitNode } from "./layout";
@@ -77,6 +78,7 @@ function Divider({ split, index }: { split: SplitNode; index: number }) {
 function PaneSlot({ id, tab, visible, multi }: { id: string; tab: TerminalTab; visible: boolean; multi: boolean }) {
   const files = useFiles((s) => s.open[id] ?? false);
   const ftp = useStore((s) => isFtp(s.paneProfiles[id]?.protocol ?? "ssh"));
+  const desktop = useStore((s) => isDesktop(s.paneProfiles[id]?.protocol ?? "ssh"));
   const active = tab.activePane === id;
   const burner = useStore((s) => !!s.paneOpts[id]?.burner);
   const broadcasting = useStore((s) => s.broadcast[tab.id]?.includes(id) ?? false);
@@ -97,6 +99,13 @@ function PaneSlot({ id, tab, visible, multi }: { id: string; tab: TerminalTab; v
     </div>
     </>
   );
+  if (desktop)
+    return (
+      <div className="relative h-full w-full">
+        <DesktopPane paneId={id} active={active && visible} />
+        {badges}
+      </div>
+    );
   if (ftp)
     return (
       <div className="relative h-full w-full">

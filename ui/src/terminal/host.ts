@@ -698,9 +698,11 @@ export type Remote = {
   connectSsh(again?: boolean): void | Promise<void>;
   connectPlain(): void;
   answerPrompt(id: number, answer: { values: string[]; save: boolean } | null): void;
+  /** Ends its Session when the Pane closes; a Pane only moving in a split keeps it. */
+  dispose?(): void;
 };
 
-/** FTP Panes, which have no terminal (files/ftp-pane.tsx). */
+/** FTP and desktop Panes, which have no terminal (files/ftp-pane.tsx, desktop/desktop-pane.tsx). */
 export const remotes = new Map<string, Remote>();
 
 export const remote = (paneId: string): Remote | undefined => hosts.get(paneId) ?? remotes.get(paneId);
@@ -718,6 +720,7 @@ export function createHost(paneId: string, make: () => TermHost): TermHost {
 export function disposeHost(paneId: string) {
   hosts.get(paneId)?.dispose();
   hosts.delete(paneId);
+  remotes.get(paneId)?.dispose?.();
 }
 
 export function allHosts(): IterableIterator<TermHost> {

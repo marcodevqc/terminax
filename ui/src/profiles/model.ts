@@ -4,7 +4,7 @@ import type { FollowShell } from "@/files/model";
 
 export type Login = "password" | "key" | "agent" | "keyboard-interactive" | "anonymous";
 
-export type Protocol = "ssh" | "telnet" | "ftp" | "ftps-explicit" | "ftps-implicit" | "serial";
+export type Protocol = "ssh" | "telnet" | "ftp" | "ftps-explicit" | "ftps-implicit" | "serial" | "rdp" | "vnc";
 
 /** Label, default port and short tag shown beside non-SSH Profiles. */
 export const PROTOCOLS: [Protocol, string, number, string][] = [
@@ -14,6 +14,8 @@ export const PROTOCOLS: [Protocol, string, number, string][] = [
   ["ftps-explicit", "FTPS (explicit, AUTH TLS)", 21, "ftps"],
   ["ftps-implicit", "FTPS (implicit TLS)", 990, "ftps"],
   ["serial", "Serial", 0, "serial"],
+  ["rdp", "RDP (Windows desktop)", 3389, "rdp"],
+  ["vnc", "VNC (remote desktop)", 5900, "vnc"],
 ];
 const info = (p: Protocol) => PROTOCOLS.find(([x]) => x === p)!;
 export const protocolTag = (p: Protocol) => info(p)[3];
@@ -21,6 +23,10 @@ export const protocolTag = (p: Protocol) => info(p)[3];
 export const address = (p: Pick<Profile, "protocol" | "user" | "host" | "port" | "serial">) =>
   p.serial ? `serial://${serialSummary(p.serial)}` : `${p.protocol && p.protocol !== "ssh" ? `${protocolTag(p.protocol)}://` : ""}${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`;
 export const isFtp = (p: Protocol) => p.startsWith("ftp");
+/** Shown on a canvas instead of a terminal (M7-05, M7-07). */
+export const isDesktop = (p: Protocol) => p === "rdp" || p === "vnc";
+/** FTP and desktop Panes have no terminal to type into. */
+export const noTerminal = (p: Protocol) => isFtp(p) || isDesktop(p);
 
 export type Profile = {
   id: string;
@@ -57,7 +63,21 @@ export type Profile = {
   serial?: SerialSpec | null;
   /** X11 forwarding (M7-03); null is off. */
   x11?: { trusted: boolean } | null;
+  /** RDP and VNC settings (M7-04, M7-06). */
+  desktop?: DesktopSpec | null;
 };
+
+export type DesktopSpec = {
+  /** RDP: the Windows domain; empty for none. */
+  domain: string;
+  /** RDP: Network Level Authentication, the password checked before the server draws. */
+  nla: boolean;
+  /** Clipboard text shared with the desktop; never for a Burner Session. */
+  clipboard: boolean;
+  /** VNC: watch only. */
+  view_only: boolean;
+};
+export const defaultDesktop = (): DesktopSpec => ({ domain: "", nla: true, clipboard: false, view_only: false });
 
 export type SerialSpec = {
   port: string;
@@ -239,6 +259,14 @@ export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
     return { ...f, protocol, host: serial.port, port: "0", user: "", logins: [], key: null, jump: null, follow: null, plain_ok: false, route: { kind: "direct" }, forwards: [], login_id: null, stats: null, x11: null, serial };
   }
   if (f.protocol === "serial") f = { ...f, serial: null, host: "", port: "" };
+  if (isDesktop(protocol)) {
+    const was = String(info(f.protocol ?? "ssh")[2]);
+    const port = f.port.trim() === was || f.port.trim() === "" ? String(info(protocol)[2]) : f.port;
+    const d = f.desktop ?? defaultDesktop();
+    const desktop = protocol === "vnc" ? { ...d, domain: "", nla: true } : { ...d, view_only: false };
+    return { ...f, protocol, port, user: protocol === "vnc" ? "" : f.user, logins: [], key: null, follow: null, plain_ok: false, forwards: [], login_id: null, stats: null, x11: null, log: null, desktop };
+  }
+  if (f.desktop) f = { ...f, desktop: null };
   const was = String(info(f.protocol ?? "ssh")[2]);
   const port = f.port.trim() === was || f.port.trim() === "" ? String(info(protocol)[2]) : f.port;
   if (protocol === "ssh") return { ...f, protocol, port, logins: f.logins.filter((l) => l !== "anonymous").length ? f.logins.filter((l) => l !== "anonymous") : ["password"] };
@@ -250,7 +278,7 @@ export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
 /** What the dialog edits: the port and tags as typed. */
 export type ProfileForm = Omit<Profile, "port" | "tags"> & { port: string; tags: string };
 
-export type FormErrors = Partial<Record<"name" | "host" | "port" | "user" | "folder" | "tags" | "logins" | "key" | "route" | "proxyHost" | "proxyPort" | "proxyUser" | "forwards" | "log" | "serial", string>>;
+export type FormErrors = Partial<Record<"name" | "host" | "port" | "user" | "folder" | "tags" | "logins" | "key" | "route" | "proxyHost" | "proxyPort" | "proxyUser" | "forwards" | "log" | "serial" | "domain", string>>;
 
 const control = /\p{Cc}/u;
 
@@ -278,6 +306,11 @@ export function validate(f: ProfileForm): FormErrors {
   if (control.test(f.name)) e.name = "The name contains an invisible control character.";
   if ([...f.folder.trim()].length > 100 || control.test(f.folder)) e.folder = "Keep the folder name under 100 characters.";
   const tags = parseTags(f.tags);
+  if (isDesktop(f.protocol)) {
+    if (f.protocol === "vnc" && f.user.trim()) e.user = "VNC has no user name.";
+    const d = f.desktop?.domain ?? "";
+    if (/\s/.test(d) || control.test(d) || d.length > 255) e.domain = "A domain cannot contain spaces.";
+  }
   if (f.protocol === "ssh") {
     if (f.logins.length === 0 || f.logins.includes("anonymous")) e.logins = "Choose at least one way to log in.";
     else if (f.logins.includes("key") && !f.key) e.key = "Choose the key to log in with.";

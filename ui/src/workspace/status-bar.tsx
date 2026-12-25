@@ -50,6 +50,7 @@ export function StatusBar() {
     const t = s.tabs.find((t) => t.id === s.activeTab);
     return t?.kind === "terminal" ? s.paneProfiles[t.activePane] : undefined;
   });
+  const tls = !!profile && (profile.protocol?.startsWith("ftps") || profile.protocol === "rdp");
   const paneId = useStore((s) => {
     const t = s.tabs.find((t) => t.id === s.activeTab);
     return t?.kind === "terminal" ? t.activePane : null;
@@ -86,8 +87,8 @@ export function StatusBar() {
           <span className={profile ? "truncate font-mono" : undefined}>{profile?.serial ? serialSummary(profile.serial) : profile ? `${profile.user ? `${profile.user}@` : ""}${profile.host}:${profile.port}` : "Local shell"}</span>
         )}
         {profile && profile.protocol && profile.protocol !== "ssh" && profile.protocol !== "serial" && (
-          <span className={profile.protocol.startsWith("ftps") ? undefined : "text-foreground"} title={profile.protocol.startsWith("ftps") ? "Encrypted with TLS" : "Not encrypted: anyone on the network path can read this Session"}>
-            {protocolTag(profile.protocol)} · {profile.protocol.startsWith("ftps") ? "encrypted" : "not encrypted"}
+          <span className={tls ? undefined : "text-foreground"} title={tls ? "Encrypted with TLS" : "Not encrypted: anyone on the network path can read this Session"}>
+            {protocolTag(profile.protocol)} · {tls ? "encrypted" : profile.protocol === "vnc" && profile.jump ? "inside SSH up to the Jump Host" : "not encrypted"}
           </span>
         )}
         {via && <span className="text-foreground" title="How this Session reaches its host">{via}</span>}

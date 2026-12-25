@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { autoLog, forget, startLog } from "@/terminal/logs";
 import { configLoad, configSave, loginsList, loginsSave, profileDelete, profileSave, profilesList, profilesSave, recentProfiles, themeDelete, themeImport, themesList, vaultLock, vaultStatus, vaultUnlockKeychain, type ForwardStatus, type OpenOpts, type VaultStatus } from "@/lib/ipc";
-import { isFtp, type Profile, type SharedLogin } from "@/profiles/model";
+import { noTerminal, type Profile, type SharedLogin } from "@/profiles/model";
 import { toggle, toggleAll } from "@/workspace/broadcast";
 import { applyChrome, deriveChrome, type Chrome } from "@/theme/chrome";
 import { DEFAULT_CONFIG, type Config, type Theme } from "@/theme/types";
@@ -367,8 +367,8 @@ export const useStore = create<State>((set, get) => {
       const tab = currentTerminal();
       if (!tab) return;
       const chosen = get().broadcast[tab.id] ?? [];
-      // File Panels and ended Sessions are never chosen (M5-06).
-      const ids = paneIds(tab.layout).filter((id) => !isFtp(get().paneProfiles[id]?.protocol ?? "ssh") && !get().panes[id]?.exited);
+      // File Panels, desktops and ended Sessions are never chosen (M5-06).
+      const ids = paneIds(tab.layout).filter((id) => !noTerminal(get().paneProfiles[id]?.protocol ?? "ssh") && !get().panes[id]?.exited);
       const id = paneId ?? tab.activePane;
       if (!all && !ids.includes(id) && !chosen.includes(id)) return;
       const next = all ? toggleAll(chosen, ids) : toggle(chosen, id);

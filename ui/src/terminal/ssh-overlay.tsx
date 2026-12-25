@@ -221,10 +221,10 @@ function PlainWarning({ paneId, profile, active }: { paneId: string; profile: Pr
       <div className="flex items-start gap-[var(--space-sm)]">
         <ShieldAlert className="mt-0.5 size-5 shrink-0 text-[var(--color-accent)]" aria-hidden />
         <div className="grid gap-[var(--space-2xs)]">
-          <h2 className="font-semibold text-foreground">{profile.protocol === "telnet" ? "Telnet" : "FTP"} is not encrypted</h2>
+          <h2 className="font-semibold text-foreground">{profile.protocol === "telnet" ? "Telnet" : profile.protocol === "vnc" ? "VNC" : "FTP"} is not encrypted</h2>
           <p className="text-[var(--color-ink-2)]">
             Anyone on the network path to <span className="font-mono text-foreground">{address(profile)}</span> can read everything in this Session, including the
-            password you type. {profile.protocol === "telnet" ? "Use SSH when the device offers it." : "Use FTPS or SFTP when the server offers it."}
+            password you type. {profile.protocol === "telnet" ? "Use SSH when the device offers it." : profile.protocol === "vnc" ? (profile.jump ? "Its Jump Host carries it inside SSH, but the last step, from the Jump Host to the desktop, is in the clear." : "Reach it through an SSH Jump Host to keep it inside SSH.") : "Use FTPS or SFTP when the server offers it."}
           </p>
         </div>
       </div>
