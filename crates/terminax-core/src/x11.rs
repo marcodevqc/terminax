@@ -345,6 +345,10 @@ impl X11 {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send,
     {
+        // Reserved before anything else, released however this ends (drop, cancel, error).
+        let Some(_slot) = Slot::take(&self) else {
+            return;
+        };
         let mut buf = Vec::with_capacity(64);
         let head = loop {
             let mut b = [0u8; 4096];
@@ -358,9 +362,6 @@ impl X11 {
                 Setup::More => continue,
                 Setup::Refuse => return,
                 Setup::Pass { used, .. } => {
-                    if self.open.load(Ordering::SeqCst) >= MAX_OPEN {
-                        return;
-                    }
                     let Ok(real) = tokio::task::block_in_place(|| self.real()) else {
                         return;
                     };
@@ -372,7 +373,6 @@ impl X11 {
             }
         };
         let (head, used) = head;
-        self.count(1);
         let _ = match &self.display.addr {
             #[cfg(unix)]
             Addr::Unix(p) => match tokio::net::UnixStream::connect(p).await {
@@ -386,16 +386,29 @@ impl X11 {
                 Err(_) => Ok(()),
             },
         };
-        self.count(-1);
     }
+}
 
-    fn count(&self, by: isize) {
-        let n = if by > 0 {
-            self.open.fetch_add(1, Ordering::SeqCst) + 1
-        } else {
-            self.open.fetch_sub(1, Ordering::SeqCst) - 1
-        };
-        (self.on_count)(n);
+/// One of a Session's [`MAX_OPEN`] X11 connections.
+struct Slot<'a>(&'a X11);
+
+impl<'a> Slot<'a> {
+    fn take(x: &'a X11) -> Option<Self> {
+        let n = x
+            .open
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_OPEN).then_some(n + 1)
+            })
+            .ok()?;
+        (x.on_count)(n + 1);
+        Some(Slot(x))
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let n = self.0.open.fetch_sub(1, Ordering::SeqCst) - 1;
+        (self.0.on_count)(n);
     }
 }
 
