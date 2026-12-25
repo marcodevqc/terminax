@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { address, serialPortOk, blank, buildTree, defaultSerial, forwardError, forwardText, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, OWN_TOR, parseQuick, routeChoice, routeLabel, sessionRoute, toggleLogin, validate, withProtocol, bulkApply, groupLogins, MIXED, shared, type Forward, type Profile, type SharedLogin } from "./model";
+import { address, defaultDesktop, serialPortOk, blank, buildTree, defaultSerial, forwardError, forwardText, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, OWN_TOR, parseQuick, routeChoice, routeLabel, sessionRoute, toggleLogin, validate, withProtocol, bulkApply, groupLogins, MIXED, shared, type Forward, type Profile, type SharedLogin } from "./model";
 
 const form = (over: Partial<ReturnType<typeof blank>> = {}) => ({ ...blank(), host: "prod.example.com", ...over });
 
@@ -296,5 +296,13 @@ describe("desktop Profiles", () => {
     expect([f.port, f.user, f.desktop]).toEqual(["5900", "", { domain: "", nla: true, clipboard: false, view_only: false }]);
     expect(validate({ ...f, user: "x" }).user).toBeTruthy();
     expect(withProtocol(f, "ssh").desktop).toBeNull();
+  });
+});
+
+describe("desktop defaults", () => {
+  it("a VNC Profile without settings keeps the clipboard off when another switch changes", () => {
+    const d = defaultDesktop("vnc");
+    expect({ ...d, view_only: true }.clipboard).toBe(false);
+    expect(defaultDesktop("rdp").clipboard).toBe(true);
   });
 });

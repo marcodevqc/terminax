@@ -226,7 +226,13 @@ fn xauthority() -> Option<PathBuf> {
 
 /// An untrusted cookie made by the X server (SECURITY extension) through `xauth generate`.
 fn untrusted(d: &Display, cookies: Option<&Path>) -> Result<Vec<u8>, String> {
-    let dir = std::env::temp_dir().join(format!(
+    // xauth only writes to a file: the per-user runtime folder (memory, on Linux) when there is
+    // one, so a Burner Session's cookie never touches the disk; removed straight after.
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|d| d.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!(
         "terminax-x11-{}-{}",
         std::process::id(),
         hex(&random::<8>())

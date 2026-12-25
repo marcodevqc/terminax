@@ -975,7 +975,7 @@ fn an_x11_channel_nobody_asked_for_is_refused() {
 }
 
 #[test]
-fn a_tunnel_dials_through_its_jump_hosts_once_per_connection() {
+fn a_jump_chain_dials_through_its_jump_hosts_once_per_connection() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (outer, middle) = (fixture::start(90), fixture::start(91));
     let echo = RUNTIME
@@ -993,7 +993,7 @@ fn a_tunnel_dials_through_its_jump_hosts_once_per_connection() {
     });
     let prompter: Prompter = Arc::new(|_| Box::pin(async { None }));
     let (t, saves) = RUNTIME
-        .block_on(tunnel(
+        .block_on(jump_chain(
             crate::net::Via::Direct,
             vec![jump(&outer), jump(&middle)],
             prompter,
@@ -1025,7 +1025,7 @@ fn a_tunnel_dials_through_its_jump_hosts_once_per_connection() {
 }
 
 #[test]
-fn a_tunnel_names_the_jump_host_that_failed() {
+fn a_jump_chain_names_the_jump_host_that_failed() {
     let outer = fixture::start(92);
     let mut hop = jump(&outer);
     // A port nothing listens on: the hop cannot be reached.
@@ -1033,7 +1033,12 @@ fn a_tunnel_names_the_jump_host_that_failed() {
     hop.target.port = closed.local_addr().unwrap().port();
     drop(closed);
     let prompter: Prompter = Arc::new(|_| Box::pin(async { None }));
-    let r = RUNTIME.block_on(tunnel(crate::net::Via::Direct, vec![hop], prompter, |_| {}));
+    let r = RUNTIME.block_on(jump_chain(
+        crate::net::Via::Direct,
+        vec![hop],
+        prompter,
+        |_| {},
+    ));
     match r.err() {
         Some(Failure::Unreachable { reason }) => {
             assert!(

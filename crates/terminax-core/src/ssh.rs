@@ -454,7 +454,7 @@ async fn open_hop(
 
 /// Connects and logs in to each hop in turn, outermost first, each over a `direct-tcpip`
 /// channel of the one before. With `destination` the last hop is the Session's server, the only
-/// one asked to forward or given X11; otherwise every hop is a Jump Host (a [`Tunnel`]).
+/// one asked to forward or given X11; otherwise every hop is a Jump Host (a [`JumpChain`]).
 #[allow(clippy::too_many_arguments)]
 async fn open_chain(
     route: &crate::net::Via,
@@ -509,11 +509,11 @@ async fn open_chain(
 /// Jump Hosts held open for a VNC or RDP Session: each dial through it
 /// ([`crate::net::Via::Ssh`]) opens a `direct-tcpip` channel on the last one. The hops close
 /// when the last stream and the `Via` holding it are gone.
-pub struct Tunnel {
+pub struct JumpChain {
     chain: Vec<Handle>,
 }
 
-impl Tunnel {
+impl JumpChain {
     /// Boxed as Send with a named lifetime: rustc cannot prove russh's channel future Send
     /// through `net::dial` otherwise.
     pub(crate) fn open<'a>(
@@ -531,7 +531,7 @@ impl Tunnel {
         host: &str,
         port: u16,
     ) -> std::result::Result<crate::net::Stream, Failure> {
-        let last = self.chain.last().expect("a Tunnel has a Jump Host");
+        let last = self.chain.last().expect("a JumpChain has a Jump Host");
         let open = last.channel_open_direct_tcpip(host, port.into(), "127.0.0.1", 0);
         let ch = tokio::time::timeout(CONNECT_TIMEOUT, open)
             .await
@@ -541,14 +541,14 @@ impl Tunnel {
             .map_err(|e| Failure::Unreachable {
                 reason: format!("the Jump Host could not reach {host}:{port} ({e})"),
             })?;
-        Ok(Box::new(TunnelStream {
+        Ok(Box::new(JumpStream {
             inner: ch.into_stream(),
-            _tunnel: self.clone(),
+            _chain: self.clone(),
         }))
     }
 }
 
-impl Drop for Tunnel {
+impl Drop for JumpChain {
     fn drop(&mut self) {
         let chain = std::mem::take(&mut self.chain);
         // Innermost first: each Jump Host carries the connection inside it.
@@ -560,13 +560,13 @@ impl Drop for Tunnel {
     }
 }
 
-/// A stream through a [`Tunnel`], keeping its Jump Hosts open while it lives.
-struct TunnelStream {
+/// A stream through a [`JumpChain`], keeping its Jump Hosts open while it lives.
+struct JumpStream {
     inner: russh::ChannelStream<client::Msg>,
-    _tunnel: Arc<Tunnel>,
+    _chain: Arc<JumpChain>,
 }
 
-impl tokio::io::AsyncRead for TunnelStream {
+impl tokio::io::AsyncRead for JumpStream {
     fn poll_read(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -576,7 +576,7 @@ impl tokio::io::AsyncRead for TunnelStream {
     }
 }
 
-impl tokio::io::AsyncWrite for TunnelStream {
+impl tokio::io::AsyncWrite for JumpStream {
     fn poll_write(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -598,27 +598,27 @@ impl tokio::io::AsyncWrite for TunnelStream {
     }
 }
 
-/// A logged-in [`Tunnel`] and what the user asked to save at each hop.
-pub type Tunneled = (Arc<Tunnel>, Vec<(usize, Save)>);
+/// A logged-in [`JumpChain`] and what the user asked to save at each hop.
+pub type Jumped = (Arc<JumpChain>, Vec<(usize, Save)>);
 
 /// Logs in to `hops` (Jump Hosts, outermost first) for a VNC or RDP Session, and what the
 /// user asked to save at each.
-pub fn tunnel(
+pub fn jump_chain(
     route: crate::net::Via,
     hops: Vec<Hop>,
     prompter: Prompter,
     status: impl Fn(&str) + Send + Sync + 'static,
-) -> crate::net::BoxFuture<std::result::Result<Tunneled, Failure>> {
+) -> crate::net::BoxFuture<std::result::Result<Jumped, Failure>> {
     // Boxed as Send here, where rustc can prove it; callers spawn it.
-    Box::pin(tunnel_inner(route, hops, prompter, status))
+    Box::pin(jump_chain_inner(route, hops, prompter, status))
 }
 
-async fn tunnel_inner(
+async fn jump_chain_inner(
     route: crate::net::Via,
     hops: Vec<Hop>,
     prompter: Prompter,
     status: impl Fn(&str) + Send + Sync,
-) -> std::result::Result<Tunneled, Failure> {
+) -> std::result::Result<Jumped, Failure> {
     if hops.is_empty() {
         return Err(Failure::Other {
             reason: "no Jump Host to go through".into(),
@@ -627,7 +627,7 @@ async fn tunnel_inner(
     let none = forward::Remotes::default();
     let (chain, _, saves) =
         open_chain(&route, hops, false, &none, None, None, prompter, &status).await?;
-    Ok((Arc::new(Tunnel { chain }), saves))
+    Ok((Arc::new(JumpChain { chain }), saves))
 }
 
 // shortcut: an unknown host key ends the attempt (UnknownHost) and trusting it reconnects the

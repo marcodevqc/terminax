@@ -276,7 +276,7 @@ export function DesktopPane({ paneId, active }: { paneId: string; active: boolea
     return () => document.removeEventListener("fullscreenchange", on);
   }, []);
 
-  const spec = profile?.desktop ?? defaultDesktop();
+  const spec = profile?.desktop ?? defaultDesktop(profile?.protocol ?? "vnc");
   const vnc = profile?.protocol === "vnc";
   const live = !ssh && c.session !== null;
   const label = profile ? `${profile.name || profile.host}, ${protocolTag(profile.protocol).toUpperCase()} desktop${view.width ? ` ${view.width} by ${view.height}` : ""}` : "Remote desktop";

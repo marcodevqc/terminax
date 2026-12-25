@@ -172,10 +172,10 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
       <ContextMenuTrigger asChild>{surface}</ContextMenuTrigger>
       <ContextMenuContent className="w-60">
         <ContextMenuItem disabled={!hasSelection} onSelect={() => host()?.copySelection()}>
-          Copy <ContextMenuShortcut>Ctrl+Shift+C</ContextMenuShortcut>
+          Copy {hints.copy && <ContextMenuShortcut>{hints.copy}</ContextMenuShortcut>}
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => void host()?.pasteFromClipboard()}>
-          Paste <ContextMenuShortcut>Ctrl+Shift+V</ContextMenuShortcut>
+          Paste {hints.paste && <ContextMenuShortcut>{hints.paste}</ContextMenuShortcut>}
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => host()?.term.selectAll()}>Select all</ContextMenuItem>
         {vaultOpen && (

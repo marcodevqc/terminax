@@ -561,7 +561,7 @@ fn a_desktop_behind_a_jump_host_logs_in_through_the_tunnel() {
     };
     let no: Prompter = Arc::new(|_| Box::pin(async { None }));
     let (t, _) = runtime()
-        .block_on(crate::ssh::tunnel(Via::Direct, vec![hop], no, |_| {}))
+        .block_on(crate::ssh::jump_chain(Via::Direct, vec![hop], no, |_| {}))
         .unwrap();
     let r = run_via(Via::Ssh(t), srv.port, Some(known), Some("wonderland"), "");
     let c = r.connected.unwrap_or_else(|e| panic!("{e:?}"));

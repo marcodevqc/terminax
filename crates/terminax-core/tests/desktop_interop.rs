@@ -226,6 +226,28 @@ fn rdp_trusts_the_certificate_then_logs_in_and_draws() {
         down: true,
     });
     d.send(Input::ReleaseAll);
+    d.send(Input::Move { x: 20, y: 20 });
+    for down in [true, false] {
+        d.send(Input::Button { button: 0, down });
+    }
+    // The display control channel: the server redraws at the Pane's new size.
+    d.send(Input::Resize { w: 800, h: 600 });
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        match w
+            .1
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+        {
+            Ok(Update::Resize { w, h }) => {
+                assert_eq!((w, h), (800, 600));
+                break;
+            }
+            Ok(Update::Done) => d.ack(),
+            Ok(Update::End(why)) => panic!("ended after input: {why:?}"),
+            Ok(_) => {}
+            Err(_) => panic!("no resize within 20 s"),
+        }
+    }
     d.close();
 }
 

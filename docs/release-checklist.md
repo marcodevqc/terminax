@@ -95,6 +95,7 @@ Systems: Windows 11, Linux Wayland, Linux X11. Renderers: WebGL and DOM.
 ## Highlight rules and triggers (Linux and Windows 11)
 - [ ] The built-in set colours `error`, `warning` and IPs in `journalctl` output, in WebGL and DOM renderers
 - [ ] A pattern that takes too long is switched off and marked slow; the Pane stays responsive
+- [ ] With the built-in set on, `scripts/conformance/flood.sh` (100 MB of `cat`) keeps the Pane answering keys throughout, as M1's flood check asks; record its time with highlights on and off in docs/perf.md
 - [ ] A Notify trigger shows a desktop notification (none with the line for a Burner Pane); a Send trigger asks once per Profile before typing
 
 ## Remote editing (Linux and Windows 11)
@@ -139,14 +140,16 @@ Systems: Windows 11, Linux Wayland, Linux X11. Renderers: WebGL and DOM.
 - [ ] NLA on: a wrong password asks again; with NLA off (xrdp) the desktop appears without its own login screen
 - [ ] Typing, AltGr characters (é, @ on a French layout), arrows, the Windows key and Ctrl+Alt+Del reach the desktop; leaving the Pane mid-key leaves no key held
 - [ ] Resizing the Pane resizes the desktop; Fit and 1:1 both map the pointer to where it is drawn
+- [ ] 60 seconds of dragging a window around on the reference machine stays under 2 frames behind the pointer (HUD, Ctrl+Shift+F12)
 - [ ] Clipboard on: text copies both ways; off, and in a Burner Session, nothing crosses
 - [ ] Through a Jump Host and through Tor the desktop draws; the status bar names the route
 
-## VNC (Linux against TigerVNC and x11vnc; Windows 11 against TightVNC Server)
+## VNC (Linux against TigerVNC and x11vnc, a Raspberry Pi's VNC server, macOS Screen Sharing; Windows 11 against TightVNC Server)
 - [ ] The plaintext warning shows unless the Profile says not to; through a Jump Host the status bar says inside SSH up to the Jump Host
 - [ ] A wrong password asks again; the right one is offered for saving (never in a Burner Session)
 - [ ] Keys, the wheel and the right button work; View only sends nothing; full screen leaves with Esc
 - [ ] A server resize (`xrandr -s` under TigerVNC) redraws at the new size
+- [ ] macOS Screen Sharing with "VNC viewers may control screen with password" on, and the Pi with RealVNC's authentication set to "VNC password", connect; with their default logins Terminax names the security types offered and refuses
 
 ## Burner exit check, M7
 - [ ] `burner-diff.sh` clean after a Burner RDP Session with the clipboard used

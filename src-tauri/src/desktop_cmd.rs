@@ -171,7 +171,7 @@ pub async fn desktop_open(
         let (via, hop_saves) = if hops.is_empty() {
             (via, Vec::new())
         } else {
-            let (t, s) = ssh::tunnel(via, hops, p.clone(), status.clone()).await?;
+            let (t, s) = ssh::jump_chain(via, hops, p.clone(), status.clone()).await?;
             (Via::Ssh(t), s)
         };
         status("authenticating");

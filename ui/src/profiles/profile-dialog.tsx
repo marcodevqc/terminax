@@ -11,7 +11,7 @@ import { useStore } from "@/store";
 import { ForwardsField, RouteField } from "./route-fields";
 import { LoginMethods } from "./login-methods";
 import { SerialFields } from "./serial-fields";
-import { defaultDesktop, defaultSerial, allFolders, fromForm, isDesktop, isFtp, jumpCandidates, PROTOCOLS, validate, withProtocol, type FormErrors, type Profile, type ProfileForm, type Protocol } from "./model";
+import { defaultDesktop, defaultSerial, allFolders, fromForm, isDesktop, isFtp, isPlain, jumpCandidates, PROTOCOLS, validate, withProtocol, type FormErrors, type Profile, type ProfileForm, type Protocol } from "./model";
 
 export const SWATCHES = ["#e06c75", "#d19a66", "#e5c07b", "#98c379", "#56b6c2", "#61afef", "#c678dd", "#abb2bf"];
 
@@ -89,13 +89,13 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
   const jumps = jumpCandidates(profiles, f.id);
   const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow`, protocol: `${id}-protocol`, stats: `${id}-stats`, shared: `${id}-shared`, log: `${id}-log`, logFolder: `${id}-logfolder`, x11: `${id}-x11`, domain: `${id}-domain`, nla: `${id}-nla`, clipboard: `${id}-clipboard`, viewOnly: `${id}-viewonly` };
   const desktop = isDesktop(f.protocol);
-  const d = f.desktop ?? defaultDesktop();
+  const d = f.desktop ?? defaultDesktop(f.protocol);
   const setD = (patch: Partial<typeof d>) => set("desktop", { ...d, ...patch });
   const ssh = f.protocol === "ssh";
   const serverStats = useStore((s) => s.config.terminal.server_stats);
   const logins = useStore((s) => s.logins) ?? [];
   const shared = f.login_id ? logins.find((l) => l.id === f.login_id) : undefined;
-  const plain = f.protocol === "telnet" || f.protocol === "ftp" || f.protocol === "vnc";
+  const plain = isPlain(f.protocol);
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>

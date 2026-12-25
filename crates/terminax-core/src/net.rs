@@ -62,7 +62,7 @@ pub enum Via {
     },
     /// Through Jump Hosts already logged in to: for VNC and RDP (their own route carried the
     /// first hop).
-    Ssh(Arc<crate::ssh::Tunnel>),
+    Ssh(Arc<crate::ssh::JumpChain>),
 }
 
 impl Via {

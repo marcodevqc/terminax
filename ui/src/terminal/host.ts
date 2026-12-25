@@ -13,6 +13,7 @@ import { ImageAddon } from "@xterm/addon-image";
 import { LigaturesAddon } from "@xterm/addon-ligatures";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Profile, SerialSpec } from "@/profiles/model";
+import { deviceGone, SERIAL_WAIT_MS } from "./serial-wait";
 import { failureState, inTauri, serialBreak, serialLineEnding, serialOpen, telnetOpen, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, sshPromptAnswer, type ForwardStatus, type Login, type OpenOpts, type SessionEvent, type SshPrompt, type SshState, type TorProgress } from "@/lib/ipc";
 import { readClipboard, writeClipboard } from "@/lib/clipboard";
 import type { Config, Theme } from "@/theme/types";
@@ -231,20 +232,7 @@ export class TermHost {
         return true;
       }),
     );
-    term.attachCustomKeyEventHandler((e) => {
-      if (e.type !== "keydown") return true;
-      const k = e.key.toLowerCase();
-      if (e.ctrlKey && e.shiftKey && k === "c") {
-        if (term.hasSelection()) void writeClipboard(term.getSelection());
-        return false;
-      }
-      if (e.ctrlKey && e.shiftKey && k === "v") {
-        e.preventDefault();
-        void this.pasteFromClipboard();
-        return false;
-      }
-      return true;
-    });
+    // Copy and Paste are rebindable shortcuts (workspace/shortcuts.ts), caught before xterm.
     // Intercept native paste (context menu, middle click on Linux) to guard multi-line text.
     this.el.addEventListener(
       "paste",
@@ -432,13 +420,23 @@ export class TermHost {
     }
   }
 
-  /** (Re)open a serial Pane's port (M7-02). Unplugged, it fails with the reason; Reconnect
-   * tries again once the device is back. */
+  /** (Re)open a serial Pane's port (M7-02). While the device is unplugged, it waits for it to
+   * come back, up to a minute; any other failure shows at once. */
   private async connectSerial(p: Profile) {
     this.connecting = true;
     this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null });
+    const open = () => serialOpen(p.id, !!this.opts.burner, { onEvent: (e) => this.onEvent(e), onAuthenticating: () => {}, onPrompt: () => {} });
     try {
-      const id = await serialOpen(p.id, !!this.opts.burner, { onEvent: (e) => this.onEvent(e), onAuthenticating: () => {}, onPrompt: () => {} });
+      let id: number | undefined;
+      for (const end = Date.now() + SERIAL_WAIT_MS; id === undefined; ) {
+        try {
+          id = await open();
+        } catch (e) {
+          if (this.disposed || Date.now() > end || !deviceGone(e)) throw e;
+          this.events.info({ ssh: { phase: "connecting", again: true } });
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
       if (!this.adopt(id)) return;
       // A line ending chosen in the Pane outlives a reconnect.
       if (this.enter) void serialLineEnding(id, this.enter);

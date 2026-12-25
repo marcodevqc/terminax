@@ -5,7 +5,7 @@ import { useShallow } from "zustand/react/shallow";
 import { describe, useEdits } from "@/files/edits";
 import { homeDir } from "@tauri-apps/api/path";
 import { inTauri } from "@/lib/ipc";
-import { LOGINS, protocolTag, routeLabel, serialSummary, sessionRoute } from "@/profiles/model";
+import { isTls, LOGINS, protocolTag, routeLabel, serialSummary, sessionRoute } from "@/profiles/model";
 import { ForwardsPopover } from "./forwards-popover";
 import { BURNER_NOTE } from "@/profiles/quick-connect";
 import { shown } from "./broadcast";
@@ -50,7 +50,7 @@ export function StatusBar() {
     const t = s.tabs.find((t) => t.id === s.activeTab);
     return t?.kind === "terminal" ? s.paneProfiles[t.activePane] : undefined;
   });
-  const tls = !!profile && (profile.protocol?.startsWith("ftps") || profile.protocol === "rdp");
+  const tls = !!profile?.protocol && isTls(profile.protocol);
   const paneId = useStore((s) => {
     const t = s.tabs.find((t) => t.id === s.activeTab);
     return t?.kind === "terminal" ? t.activePane : null;

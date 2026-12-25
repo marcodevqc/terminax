@@ -7,7 +7,10 @@ import { useCompose } from "./compose-pane";
 import { chordOf, display, normal } from "./keymap";
 
 /** `keys` is the default; Settings can rebind or clear it (M6-09): see `keysOf`. */
-export type Shortcut = { id: string; keys: string; label: string; run: () => void };
+/** `inTerminal`: only while a terminal has focus, so a text field keeps its own copy and paste. */
+export type Shortcut = { id: string; keys: string; label: string; run: () => void; inTerminal?: boolean };
+
+const terminalFocused = () => !!document.activeElement?.closest(".xterm");
 
 export const activePane = () => {
   const s = useStore.getState();
@@ -18,6 +21,8 @@ export const activePane = () => {
 // Ctrl+C, Ctrl+D and every plain Ctrl or Alt+letter combination always reach the shell.
 export const SHORTCUTS: Shortcut[] = [
   // Not plain Ctrl+K (the ticket's first idea): readline uses it to delete to the end of the line.
+  { id: "copy", keys: "Ctrl+Shift+C", label: "Copy the selection", run: () => activePane()?.copySelection(), inTerminal: true },
+  { id: "paste", keys: "Ctrl+Shift+V", label: "Paste", run: () => void activePane()?.pasteFromClipboard(), inTerminal: true },
   { id: "palette", keys: "Ctrl+Shift+P", label: "Command palette", run: () => useStore.getState().setPalette() },
   { id: "new-tab", keys: "Ctrl+Shift+T", label: "New tab", run: () => useStore.getState().newTab() },
   { id: "close-pane", keys: "Ctrl+Shift+W", label: "Close pane", run: () => useStore.getState().closePane() },
@@ -80,7 +85,7 @@ export function useShortcuts() {
       const chord = chordOf(e);
       if (!chord) return;
       const bindings = useStore.getState().config.keys.bindings;
-      const hit = SHORTCUTS.find((s) => keysOf(s, bindings) && normal(keysOf(s, bindings)) === chord);
+      const hit = SHORTCUTS.find((s) => keysOf(s, bindings) && normal(keysOf(s, bindings)) === chord && (!s.inTerminal || terminalFocused()));
       const snippet = hit ? undefined : useSnippets.getState().list?.find((s) => s.keys && normal(s.keys) === chord);
       if (!hit && !snippet) return;
       e.preventDefault();

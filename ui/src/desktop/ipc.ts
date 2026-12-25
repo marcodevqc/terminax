@@ -73,6 +73,7 @@ export async function desktopOpen(p: { id: string; host: string; port: number },
 export const desktopInput = (id: number, input: DesktopInput) => (inTauri ? invoke<void>("desktop_input", { id, input }) : demo.input(id, input));
 export const desktopAck = (id: number) => (inTauri ? invoke<void>("desktop_ack", { id }) : Promise.resolve());
 
+// shortcut: browser-preview desktop. A painted window and a dot where it is clicked; no keys.
 /** A desktop with a window and the pointer drawn where it is, so the Pane can be reviewed. */
 const demo = (() => {
   const live = new Map<number, { cb: DesktopCallbacks; w: number; h: number; x: number; y: number }>();

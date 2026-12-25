@@ -26,6 +26,10 @@ export const isFtp = (p: Protocol) => p.startsWith("ftp");
 /** Shown on a canvas instead of a terminal (M7-05, M7-07). */
 export const isDesktop = (p: Protocol) => p === "rdp" || p === "vnc";
 /** FTP and desktop Panes have no terminal to type into. */
+/** Sent in the clear: the Pane warns before connecting (Telnet, plain FTP, VNC). */
+export const isPlain = (p: Protocol) => p === "telnet" || p === "ftp" || p === "vnc";
+/** Encrypted with TLS, the certificate pinned like a host key (ADR 0010). */
+export const isTls = (p: Protocol) => p.startsWith("ftps") || p === "rdp";
 export const noTerminal = (p: Protocol) => isFtp(p) || isDesktop(p);
 
 export type Profile = {
@@ -77,7 +81,9 @@ export type DesktopSpec = {
   /** VNC: watch only. */
   view_only: boolean;
 };
-export const defaultDesktop = (): DesktopSpec => ({ domain: "", nla: true, clipboard: true, view_only: false });
+/** As desktop_cmd.rs reads a Profile without settings: RDP shares the clipboard over its TLS; VNC,
+ * unencrypted, only when turned on. */
+export const defaultDesktop = (p: Protocol): DesktopSpec => ({ domain: "", nla: true, clipboard: p === "rdp", view_only: false });
 
 export type SerialSpec = {
   port: string;
@@ -262,7 +268,7 @@ export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
   if (isDesktop(protocol)) {
     const was = String(info(f.protocol ?? "ssh")[2]);
     const port = f.port.trim() === was || f.port.trim() === "" ? String(info(protocol)[2]) : f.port;
-    const d = f.desktop ?? defaultDesktop();
+    const d = f.desktop ?? defaultDesktop(protocol);
     // VNC is not encrypted: its clipboard is shared only when the user turns it on.
     const desktop = protocol === "vnc" ? { ...d, domain: "", nla: true, clipboard: f.protocol === "vnc" && d.clipboard } : { ...d, view_only: false };
     return { ...f, protocol, port, user: protocol === "vnc" ? "" : f.user, logins: [], key: null, follow: null, plain_ok: false, forwards: [], login_id: null, stats: null, x11: null, log: null, desktop };
