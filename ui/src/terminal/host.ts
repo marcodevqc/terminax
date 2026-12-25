@@ -12,8 +12,8 @@ import { SearchAddon } from "@xterm/addon-search";
 import { ImageAddon } from "@xterm/addon-image";
 import { LigaturesAddon } from "@xterm/addon-ligatures";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { Profile } from "@/profiles/model";
-import { failureState, inTauri, telnetOpen, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, sshPromptAnswer, type ForwardStatus, type Login, type OpenOpts, type SessionEvent, type SshPrompt, type SshState, type TorProgress } from "@/lib/ipc";
+import type { Profile, SerialSpec } from "@/profiles/model";
+import { failureState, inTauri, serialBreak, serialLineEnding, serialOpen, telnetOpen, sessionAck, sessionClose, sessionOpen, sessionResize, sessionWrite, sshOpen, sshPromptAnswer, type ForwardStatus, type Login, type OpenOpts, type SessionEvent, type SshPrompt, type SshState, type TorProgress } from "@/lib/ipc";
 import { readClipboard, writeClipboard } from "@/lib/clipboard";
 import type { Config, Theme } from "@/theme/types";
 import { isSafeLink, parseOsc133, parseOsc7 } from "./shell-integration";
@@ -107,6 +107,16 @@ export class TermHost {
   /** The open Session's id, for commands about it (a session log). */
   get session(): number | null {
     return this.sessionId;
+  }
+
+  /** What Enter sends on this serial line, once changed from the Profile's (M7-02). */
+  enter: SerialSpec["enter"] | null = null;
+  setEnter(enter: SerialSpec["enter"]) {
+    this.enter = enter;
+    if (this.sessionId !== null) void serialLineEnding(this.sessionId, enter);
+  }
+  sendBreak() {
+    if (this.sessionId !== null) void serialBreak(this.sessionId).catch(() => {});
   }
   private pendingAck = 0;
   private ackTimer: number | null = null;
@@ -420,6 +430,26 @@ export class TermHost {
     }
   }
 
+  /** (Re)open a serial Pane's port (M7-02). Unplugged, it fails with the reason; Reconnect
+   * tries again once the device is back. */
+  private async connectSerial(p: Profile) {
+    this.connecting = true;
+    this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null });
+    try {
+      const id = await serialOpen(p.id, !!this.opts.burner, { onEvent: (e) => this.onEvent(e), onAuthenticating: () => {}, onPrompt: () => {} });
+      if (!this.adopt(id)) return;
+      // A line ending chosen in the Pane outlives a reconnect.
+      if (this.enter) void serialLineEnding(id, this.enter);
+      this.events.info({ ssh: null, tor: null, session: id, cwd: null, settled: true });
+      this.events.connected();
+      if (this.events.isActive()) this.focus();
+    } catch (e) {
+      if (!this.disposed) this.events.info({ ssh: failureState(e), tor: null });
+    } finally {
+      this.connecting = false;
+    }
+  }
+
   /** Connect after the user accepted the plaintext warning. */
   connectPlain() {
     const p = this.profile;
@@ -431,6 +461,7 @@ export class TermHost {
     const p = this.profile;
     if (!p || this.sessionId !== null || this.connecting || this.disposed) return;
     if (p.protocol === "telnet") return this.connectTelnet(p, false);
+    if (p.protocol === "serial") return this.connectSerial(p);
     this.connecting = true;
     this.events.info({ ssh: { phase: "connecting" }, exited: false, login: null, forwards: {} });
     const { cols, rows } = this.term;

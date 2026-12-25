@@ -32,6 +32,15 @@ Windows Registry Editor Version 5.00
 "HostName"="COM3"
 "Protocol"="serial"
 
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\lab%2Fswitch%20console]
+"Protocol"="serial"
+"SerialLine"="/dev/ttyUSB0"
+"SerialSpeed"=dword:0001c200
+"SerialDataBits"=dword:00000007
+"SerialStopHalfbits"=dword:00000004
+"SerialParity"=dword:00000002
+"SerialFlowControl"=dword:00000002
+
 [HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\caf%C3%A9]
 "HostName"="cafe.example.net"
 "UserName"="ann"

@@ -4,7 +4,7 @@ import { useStore } from "@/store";
 import { activePane, keysOf, SHORTCUTS } from "./shortcuts";
 import { display } from "./keymap";
 import { rank, type Entry } from "./palette";
-import { isFtp, protocolTag } from "@/profiles/model";
+import { address, isFtp } from "@/profiles/model";
 import { ADD_FORWARD } from "./forwards-popover";
 import { offered } from "@/snippets/model";
 import { newSnippet, useSnippets } from "@/snippets/store";
@@ -84,7 +84,7 @@ function useEntries(): Entry[] {
         id: `profile:${p.id}`,
         kind: "profile",
         label: p.name,
-        detail: `${p.protocol && p.protocol !== "ssh" ? `${protocolTag(p.protocol)}://` : ""}${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`,
+        detail: address(p),
         color: p.color,
         run: () => st().openProfile(p.id, false),
       }),

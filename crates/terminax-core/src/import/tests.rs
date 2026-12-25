@@ -71,7 +71,16 @@ fn putty_sessions_from_a_reg_export() {
     );
 
     assert!(skipped(&plan, "Default Settings").contains("defaults"));
-    assert!(skipped(&plan, "console").contains("serial"));
+    assert!(skipped(&plan, "console").contains("no serial line"));
+    let usb = named(&plan, "switch console");
+    assert_eq!(
+        (usb.folder.as_str(), usb.protocol, usb.host.as_str()),
+        ("lab", Protocol::Serial, "/dev/ttyUSB0")
+    );
+    let spec = usb.serial.clone().unwrap();
+    assert_eq!(spec.summary(), "115200 7E2");
+    assert_eq!(spec.flow, crate::serial::FlowControl::RtsCts);
+    assert!(usb.notes.is_empty(), "{:?}", usb.notes);
     assert!(skipped(&plan, "empty").contains("no host"));
     assert_eq!(plan.keys, [r"C:\Users\ann\keys\web.ppk"]);
     assert!(plan.notes[0].contains("no passwords"));

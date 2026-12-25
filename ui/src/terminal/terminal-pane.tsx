@@ -4,8 +4,13 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
   ContextMenuSeparator,
   ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { activeTheme, useStore } from "@/store";
@@ -210,6 +215,24 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
         <ContextMenuItem disabled={!logging && (exited || !!useStore.getState().paneOpts[paneId]?.burner)} onSelect={() => (logging ? void stopLog(paneId) : useLogs.setState({ asking: paneId }))}>
           {logging ? "Stop logging this Session" : "Log this Session…"}
         </ContextMenuItem>
+        {profile?.protocol === "serial" && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem disabled={exited} onSelect={() => getHost(paneId)?.sendBreak()}>
+              Send Break
+            </ContextMenuItem>
+            <ContextMenuSub>
+              <ContextMenuSubTrigger>Enter sends</ContextMenuSubTrigger>
+              <ContextMenuSubContent>
+                <ContextMenuRadioGroup value={getHost(paneId)?.enter ?? profile.serial?.enter ?? "cr"} onValueChange={(v) => getHost(paneId)?.setEnter(v as "cr" | "lf" | "cr-lf")}>
+                  <ContextMenuRadioItem value="cr">CR</ContextMenuRadioItem>
+                  <ContextMenuRadioItem value="lf">LF</ContextMenuRadioItem>
+                  <ContextMenuRadioItem value="cr-lf">CR LF</ContextMenuRadioItem>
+                </ContextMenuRadioGroup>
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+          </>
+        )}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => closePane(paneId)}>
           Close pane <ContextMenuShortcut>{hints["close-pane"]}</ContextMenuShortcut>

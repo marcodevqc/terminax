@@ -10,7 +10,8 @@ import { LOG_NOTE } from "@/terminal/log-dialog";
 import { useStore } from "@/store";
 import { ForwardsField, RouteField } from "./route-fields";
 import { LoginMethods } from "./login-methods";
-import { allFolders, fromForm, isFtp, jumpCandidates, PROTOCOLS, validate, withProtocol, type FormErrors, type Profile, type ProfileForm, type Protocol } from "./model";
+import { SerialFields } from "./serial-fields";
+import { defaultSerial, allFolders, fromForm, isFtp, jumpCandidates, PROTOCOLS, validate, withProtocol, type FormErrors, type Profile, type ProfileForm, type Protocol } from "./model";
 
 export const SWATCHES = ["#e06c75", "#d19a66", "#e5c07b", "#98c379", "#56b6c2", "#61afef", "#c678dd", "#abb2bf"];
 
@@ -117,6 +118,9 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
             </Select>
           </Field>
 
+          {f.protocol === "serial" ? (
+            <SerialFields spec={f.serial ?? defaultSerial()} error={errors.serial} onChange={(serial) => update({ ...f, serial, host: serial.port })} />
+          ) : (
           <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-[var(--space-sm)]">
             <Field id={ids.host} label="Host" error={errors.host}>
               <Input id={ids.host} value={f.host} onChange={(e) => set("host", e.target.value)} placeholder="server.example.com" spellCheck={false} autoComplete="off" required className="font-mono" {...described(ids.host, errors.host)} />
@@ -125,6 +129,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
               <Input id={ids.port} value={f.port} onChange={(e) => set("port", e.target.value)} inputMode="numeric" autoComplete="off" className="font-mono tabular-nums" {...described(ids.port, errors.port)} />
             </Field>
           </div>
+          )}
 
           {ssh && !!logins.length && (
             <Field id={ids.shared} label="Login" hint={shared ? `User, login methods and key come from the Login “${shared.name}”. Change them there, in the Vault Tab, for every Profile that uses it.` : "A Login shares one user, login methods and key between Profiles."}>
@@ -151,7 +156,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
           )}
 
           <fieldset disabled={!!shared} className="contents">
-          {f.protocol === "telnet" ? (
+          {f.protocol === "serial" ? null : f.protocol === "telnet" ? (
             <p className="text-muted-foreground">The server asks for your user name and password in the terminal. Terminax never types them for you over Telnet.</p>
           ) : (
           <div className="grid grid-cols-2 gap-[var(--space-sm)]">
@@ -246,7 +251,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
             )}
           </div>
 
-          <RouteField route={f.route} protocol={f.protocol} errors={errors} onChange={(r) => set("route", r)} />
+          {f.protocol !== "serial" && <RouteField route={f.route} protocol={f.protocol} errors={errors} onChange={(r) => set("route", r)} />}
 
           {ssh && <ForwardsField forwards={f.forwards ?? []} error={errors.forwards} shown={tried} onChange={(fw) => set("forwards", fw)} />}
 
@@ -276,6 +281,11 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
               </SelectContent>
             </Select>
           </Field>
+          </>
+          )}
+
+          {!isFtp(f.protocol) && (
+          <>
           <Field id={ids.log} label="Session log" hint={`Saves what each Session from this Profile shows, never a Burner one. ${LOG_NOTE}`}>
             <Select value={!f.log ? "off" : f.log.raw ? "raw" : f.log.stamps ? "stamps" : "plain"} onValueChange={(v) => set("log", v === "off" ? null : { folder: f.log?.folder ?? "", raw: v === "raw", stamps: v === "stamps" })}>
               <SelectTrigger id={ids.log} className="w-full" aria-describedby={`${ids.log}-hint`}>

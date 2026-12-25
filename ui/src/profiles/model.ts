@@ -4,7 +4,7 @@ import type { FollowShell } from "@/files/model";
 
 export type Login = "password" | "key" | "agent" | "keyboard-interactive" | "anonymous";
 
-export type Protocol = "ssh" | "telnet" | "ftp" | "ftps-explicit" | "ftps-implicit";
+export type Protocol = "ssh" | "telnet" | "ftp" | "ftps-explicit" | "ftps-implicit" | "serial";
 
 /** Label, default port and short tag shown beside non-SSH Profiles. */
 export const PROTOCOLS: [Protocol, string, number, string][] = [
@@ -13,9 +13,13 @@ export const PROTOCOLS: [Protocol, string, number, string][] = [
   ["ftp", "FTP", 21, "ftp"],
   ["ftps-explicit", "FTPS (explicit, AUTH TLS)", 21, "ftps"],
   ["ftps-implicit", "FTPS (implicit TLS)", 990, "ftps"],
+  ["serial", "Serial", 0, "serial"],
 ];
 const info = (p: Protocol) => PROTOCOLS.find(([x]) => x === p)!;
 export const protocolTag = (p: Protocol) => info(p)[3];
+/** Where a Profile connects, as one line: `ftp://ann@host:21`, or a serial line's settings. */
+export const address = (p: Pick<Profile, "protocol" | "user" | "host" | "port" | "serial">) =>
+  p.serial ? `serial://${serialSummary(p.serial)}` : `${p.protocol && p.protocol !== "ssh" ? `${protocolTag(p.protocol)}://` : ""}${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`;
 export const isFtp = (p: Protocol) => p.startsWith("ftp");
 
 export type Profile = {
@@ -49,7 +53,31 @@ export type Profile = {
   /** The shared Login whose user, login methods and key it uses (M6-08); the backend copies
    * them into these fields whenever either is saved. */
   login_id?: string | null;
+  /** A Serial Profile's line (M7-02); its `host` mirrors the port name. */
+  serial?: SerialSpec | null;
 };
+
+export type SerialSpec = {
+  port: string;
+  baud: number;
+  data_bits: number;
+  parity: "none" | "odd" | "even";
+  stop_bits: number;
+  flow: "none" | "rts-cts" | "xon-xoff";
+  enter: "cr" | "lf" | "cr-lf";
+};
+export const defaultSerial = (port = ""): SerialSpec => ({ port, baud: 115200, data_bits: 8, parity: "none", stop_bits: 1, flow: "none", enter: "cr" });
+export const BAUDS = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+/** `/dev/ttyUSB0 115200 8N1`, as the status bar shows a serial line. */
+export const serialSummary = (s: SerialSpec) => `${s.port} ${s.baud} ${s.data_bits}${s.parity[0]!.toUpperCase()}${s.stop_bits}`;
+
+/** Why a serial line's settings cannot be saved, or null. */
+export function serialError(s: SerialSpec | null | undefined): string | null {
+  if (!s || !s.port.trim()) return "Choose the serial port.";
+  if (/[\u0000-\u001f]/.test(s.port) || s.port.length > 256) return "That port name is not valid.";
+  if (!Number.isInteger(s.baud) || s.baud < 50 || s.baud > 12_000_000) return "The baud rate must be between 50 and 12000000.";
+  return null;
+}
 
 /** A Login (M6-08): a user, login methods and key several SSH Profiles share. */
 export type SharedLogin = { id: string; name: string; user: string; logins: Login[]; key: string | null };
@@ -197,6 +225,11 @@ export const LOGINS: [Login, string][] = [
  * the protocol uses stays (logins, key, Jump Host, folder following are SSH's).
  */
 export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
+  if (protocol === "serial") {
+    const serial = f.serial ?? defaultSerial();
+    return { ...f, protocol, host: serial.port, port: "0", user: "", logins: [], key: null, jump: null, follow: null, plain_ok: false, route: { kind: "direct" }, forwards: [], login_id: null, stats: null, serial };
+  }
+  if (f.protocol === "serial") f = { ...f, serial: null, host: "", port: "" };
   const was = String(info(f.protocol ?? "ssh")[2]);
   const port = f.port.trim() === was || f.port.trim() === "" ? String(info(protocol)[2]) : f.port;
   if (protocol === "ssh") return { ...f, protocol, port, logins: f.logins.filter((l) => l !== "anonymous").length ? f.logins.filter((l) => l !== "anonymous") : ["password"] };
@@ -208,12 +241,21 @@ export function withProtocol(f: ProfileForm, protocol: Protocol): ProfileForm {
 /** What the dialog edits: the port and tags as typed. */
 export type ProfileForm = Omit<Profile, "port" | "tags"> & { port: string; tags: string };
 
-export type FormErrors = Partial<Record<"name" | "host" | "port" | "user" | "folder" | "tags" | "logins" | "key" | "route" | "proxyHost" | "proxyPort" | "proxyUser" | "forwards" | "log", string>>;
+export type FormErrors = Partial<Record<"name" | "host" | "port" | "user" | "folder" | "tags" | "logins" | "key" | "route" | "proxyHost" | "proxyPort" | "proxyUser" | "forwards" | "log" | "serial", string>>;
 
 const control = /\p{Cc}/u;
 
 export function validate(f: ProfileForm): FormErrors {
   const e: FormErrors = {};
+  if (f.protocol === "serial") {
+    const why = serialError(f.serial);
+    if (why) e.serial = why;
+    if ([...(f.name.trim() || f.serial?.port || "")].length > 100) e.name = "Keep the name under 100 characters.";
+    if ([...f.folder.trim()].length > 100 || control.test(f.folder)) e.folder = "Keep the folder name under 100 characters.";
+    const tags = parseTags(f.tags);
+    if (tags.length > 32 || tags.some((t) => [...t].length > 32 || control.test(t))) e.tags = "Up to 32 tags, each under 32 characters.";
+    return e;
+  }
   const host = f.host.trim();
   if (!host) e.host = "Enter a host name or address.";
   else if (/\s/.test(host) || control.test(host)) e.host = "A host cannot contain spaces.";
@@ -293,9 +335,11 @@ export function toForm(p: Profile): ProfileForm {
 
 /** Call only once `validate` returned no errors. The name falls back to the host. */
 export function fromForm(f: ProfileForm): Profile {
-  const host = f.host.trim();
+  const serial = f.protocol === "serial" && f.serial ? { ...f.serial, port: f.serial.port.trim() } : null;
+  const host = serial ? serial.port : f.host.trim();
   return {
     ...f,
+    serial,
     name: f.name.trim() || host,
     host,
     port: Number(f.port.trim()),

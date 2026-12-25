@@ -71,6 +71,7 @@ fn session(b: &mut Builder, full: &str, v: &HashMap<String, Val>) {
     let protocol = match s("Protocol") {
         "" | "ssh" => Protocol::Ssh,
         "telnet" => Protocol::Telnet,
+        "serial" => return serial(b, full, v),
         other => return b.skip(full, format!("PuTTY {other} sessions are not supported")),
     };
     // PuTTY accepts `user@host` in the host field.
@@ -184,4 +185,73 @@ fn unmunge(s: &str) -> String {
         Ok(s) => s,
         Err(e) => e.into_bytes().iter().map(|&b| b as char).collect(),
     }
+}
+
+/// A PuTTY serial session (its `Serial*` settings) as a Serial Profile.
+fn serial(b: &mut Builder, full: &str, v: &HashMap<String, Val>) {
+    use crate::serial::{FlowControl, Parity, SerialSpec};
+    let s = |k: &str| match v.get(k) {
+        Some(Val::Str(s)) => s.as_str(),
+        _ => "",
+    };
+    let n = |k: &str, default: u32| match v.get(k) {
+        Some(Val::Dword(d)) => *d,
+        _ => default,
+    };
+    let line = s("SerialLine").trim();
+    if line.is_empty() {
+        return b.skip(full, "no serial line");
+    }
+    let (folder, name) = match full.rsplit_once('/') {
+        Some((f, n)) if !n.trim().is_empty() => (f, n),
+        _ => ("", full),
+    };
+    let mut p = Planned::new(name, Protocol::Serial, line, 0, "");
+    p.folder = folder.to_owned();
+    p.port = 0;
+    p.logins.clear();
+    let parity = match n("SerialParity", 0) {
+        1 => Parity::Odd,
+        2 => Parity::Even,
+        0 => Parity::None,
+        _ => {
+            p.notes
+                .push("Mark and space parity are not offered: imported without parity".into());
+            Parity::None
+        }
+    };
+    let flow = match n("SerialFlowControl", 1) {
+        0 => FlowControl::None,
+        2 => FlowControl::RtsCts,
+        3 => {
+            p.notes
+                .push("DSR/DTR flow control is not offered: imported without flow control".into());
+            FlowControl::None
+        }
+        _ => FlowControl::XonXoff,
+    };
+    // PuTTY stores stop bits in halves: 2 is one, 3 is one and a half, 4 is two.
+    let stop_bits = match n("SerialStopHalfbits", 2) {
+        4 => 2,
+        3 => {
+            p.notes
+                .push("1.5 stop bits are not offered: imported with 1".into());
+            1
+        }
+        _ => 1,
+    };
+    let spec = SerialSpec {
+        port: line.to_owned(),
+        baud: n("SerialSpeed", 9600),
+        data_bits: u8::try_from(n("SerialDataBits", 8)).unwrap_or(8),
+        parity,
+        stop_bits,
+        flow,
+        ..Default::default()
+    };
+    if spec.validate().is_err() {
+        return b.skip(full, "its serial settings are out of range");
+    }
+    p.serial = Some(spec);
+    b.add(p);
 }

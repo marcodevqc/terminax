@@ -7,7 +7,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { pointerDrag } from "@/lib/pointer-drag";
 import { useStore } from "@/store";
 import { UnlockForm } from "@/vault/vault-view";
-import { allTags, blank, buildTree, duplicate, isFtp, moveToFolder, protocolTag, routeChoice, toForm, type Profile, type ProfileForm } from "./model";
+import { address, allTags, blank, buildTree, duplicate, isFtp, moveToFolder, protocolTag, routeChoice, toForm, type Profile, type ProfileForm } from "./model";
 import { DeleteDialog, ProfileDialog } from "./profile-dialog";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -103,7 +103,7 @@ const Row = memo(function Row({ i, setSize, pos, selected, picked, act, children
       }}
       onClick={(e) => a().click(i, e)}
       onDoubleClick={(e) => !e.shiftKey && a().open(i, e.ctrlKey || e.metaKey)}
-      title={`${p.protocol && p.protocol !== "ssh" ? `${protocolTag(p.protocol)}://` : ""}${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`}
+      title={address(p)}
     >
       <div className={rowBase} style={{ paddingLeft: `calc(var(--space-xs) + ${(i.level - 1) * 16 + (i.level === 2 ? 6 : 0)}px)` }}>
         <ProfileRow p={p} />

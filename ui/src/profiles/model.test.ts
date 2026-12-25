@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blank, buildTree, forwardError, forwardText, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, OWN_TOR, parseQuick, routeChoice, routeLabel, sessionRoute, toggleLogin, validate, withProtocol, bulkApply, groupLogins, MIXED, shared, type Forward, type Profile, type SharedLogin } from "./model";
+import { address, blank, buildTree, defaultSerial, forwardError, forwardText, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, OWN_TOR, parseQuick, routeChoice, routeLabel, sessionRoute, toggleLogin, validate, withProtocol, bulkApply, groupLogins, MIXED, shared, type Forward, type Profile, type SharedLogin } from "./model";
 
 const form = (over: Partial<ReturnType<typeof blank>> = {}) => ({ ...blank(), host: "prod.example.com", ...over });
 
@@ -250,5 +250,20 @@ describe("editing many Profiles", () => {
     expect(logins[0]).toMatchObject({ name: "deploy", user: "deploy", logins: ["password"] });
     expect(profiles.map((x) => x.login_id ?? null)).toEqual([logins[0]!.id, logins[0]!.id, null, null]);
     expect(groupLogins([a, b], logins).logins).toHaveLength(0);
+  });
+});
+
+describe("Serial Profiles (M7-02)", () => {
+  it("validate the line, not a host, and drop network-only fields", () => {
+    const f = withProtocol({ ...blank(), name: "console", host: "x", logins: ["password"] }, "serial");
+    expect(f.logins).toEqual([]);
+    expect(validate(f).serial).toMatch(/port/);
+    const ok = { ...f, serial: defaultSerial("/dev/ttyUSB0") };
+    expect(validate(ok)).toEqual({});
+    const p = fromForm(ok);
+    expect(p.host).toBe("/dev/ttyUSB0");
+    expect(address(p)).toBe("serial:///dev/ttyUSB0 115200 8N1");
+    expect(validate({ ...ok, serial: { ...ok.serial, baud: 0 } }).serial).toMatch(/baud/);
+    expect(withProtocol(ok, "ssh").serial).toBeNull();
   });
 });

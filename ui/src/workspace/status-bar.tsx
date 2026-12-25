@@ -5,7 +5,7 @@ import { useShallow } from "zustand/react/shallow";
 import { describe, useEdits } from "@/files/edits";
 import { homeDir } from "@tauri-apps/api/path";
 import { inTauri } from "@/lib/ipc";
-import { LOGINS, protocolTag, routeLabel, sessionRoute } from "@/profiles/model";
+import { LOGINS, protocolTag, routeLabel, serialSummary, sessionRoute } from "@/profiles/model";
 import { ForwardsPopover } from "./forwards-popover";
 import { BURNER_NOTE } from "@/profiles/quick-connect";
 import { shown } from "./broadcast";
@@ -83,9 +83,9 @@ export function StatusBar() {
             {prettyPath(info.cwd, home)}
           </span>
         ) : (
-          <span className={profile ? "truncate font-mono" : undefined}>{profile ? `${profile.user ? `${profile.user}@` : ""}${profile.host}:${profile.port}` : "Local shell"}</span>
+          <span className={profile ? "truncate font-mono" : undefined}>{profile?.serial ? serialSummary(profile.serial) : profile ? `${profile.user ? `${profile.user}@` : ""}${profile.host}:${profile.port}` : "Local shell"}</span>
         )}
-        {profile && profile.protocol && profile.protocol !== "ssh" && (
+        {profile && profile.protocol && profile.protocol !== "ssh" && profile.protocol !== "serial" && (
           <span className={profile.protocol.startsWith("ftps") ? undefined : "text-foreground"} title={profile.protocol.startsWith("ftps") ? "Encrypted with TLS" : "Not encrypted: anyone on the network path can read this Session"}>
             {protocolTag(profile.protocol)} · {profile.protocol.startsWith("ftps") ? "encrypted" : "not encrypted"}
           </span>

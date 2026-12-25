@@ -74,6 +74,11 @@ fn session(b: &mut Builder, name: &str, val: &str, folder: &str) {
                 "12" => "Mosh",
                 _ => "this kind of",
             };
+            if kind == "8" {
+                // shortcut: no published layout for MobaXterm's serial fields (ADR 0002: no decompiling), so
+                // only the port name is known; import the settings once a public description exists.
+                return b.skip(name, "MobaXterm keeps serial settings in an unpublished layout: create it as a Serial Profile");
+            }
             return b.skip(name, format!("{what} sessions are not supported"));
         }
     };

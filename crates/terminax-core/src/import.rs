@@ -44,6 +44,8 @@ pub struct Planned {
     pub notes: Vec<String>,
     /// The Proxy Route it came with (PuTTY's SOCKS 5).
     pub route: crate::profile::Route,
+    /// A serial session's line settings (M7-02); `host` then holds the port name.
+    pub serial: Option<crate::serial::SerialSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -85,6 +87,7 @@ impl Planned {
             key_path: None,
             jump: None,
             route: Default::default(),
+            serial: None,
             duplicate: None,
             notes: Vec::new(),
         }
@@ -124,7 +127,7 @@ impl Planned {
             forwards: Vec::new(),
             log: None,
             login_id: None,
-            serial: None,
+            serial: self.serial.clone(),
         }
     }
 

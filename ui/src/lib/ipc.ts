@@ -160,6 +160,14 @@ export async function telnetOpen(p: { id: string; host: string; port: number }, 
   return invoke<number>("telnet_open", { profileId: p.id, host: p.host, port: p.port, acceptPlain, cols, rows, opts, onEvent: channel(cb) });
 }
 
+/** A serial Session for a Serial Profile (M7-01); output arrives like any Session's. */
+export async function serialOpen(profileId: string, burner: boolean, cb: SshCallbacks): Promise<number> {
+  if (!inTauri) throw { kind: "other", reason: "Serial ports need the desktop app: the browser preview cannot open one." };
+  return invoke<number>("serial_open", { profileId, burner, onEvent: channel(cb) });
+}
+export const serialBreak = (id: number) => (inTauri ? invoke<void>("serial_break", { id }) : Promise.resolve());
+export const serialLineEnding = (id: number, enter: "cr" | "lf" | "cr-lf") => (inTauri ? invoke<void>("serial_line_ending", { id, enter }) : Promise.resolve());
+
 /** A Session's port forwards (ADR 0017): changes arrive on its channel as `onForward`. */
 export const forwardAdd = (session: number, forward: Forward) => (inTauri ? invoke<number>("forward_add", { session, forward }) : demoForwards.add(session, forward));
 export const forwardRemove = (session: number, id: number) => (inTauri ? invoke<void>("forward_remove", { session, id }) : demoForwards.remove(session, id));
@@ -319,6 +327,10 @@ const demoSsh = (() => {
     },
   };
 })();
+
+/** A serial port the system offers (serial.rs `PortInfo`). */
+export type PortInfo = { name: string; description: string };
+export const serialPorts = () => (inTauri ? invoke<PortInfo[]>("serial_ports") : Promise.resolve<PortInfo[]>([{ name: "/dev/ttyUSB0", description: "USB serial (FTDI FT232R)" }, { name: "/dev/ttyACM0", description: "USB serial" }]));
 
 export const profilesList = () => (inTauri ? invoke<Profile[]>("profiles_list") : demoProfiles.list());
 export const profileSave = (profile: Profile) => (inTauri ? invoke<void>("profile_save", { profile }) : demoProfiles.save(profile));
