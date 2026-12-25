@@ -973,3 +973,74 @@ fn an_x11_channel_nobody_asked_for_is_refused() {
             .is_err()
     );
 }
+
+#[test]
+fn a_tunnel_dials_through_its_jump_hosts_once_per_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (outer, middle) = (fixture::start(90), fixture::start(91));
+    let echo = RUNTIME
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let port = echo.local_addr().unwrap().port();
+    RUNTIME.spawn(async move {
+        loop {
+            let (mut s, _) = echo.accept().await.unwrap();
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    let prompter: Prompter = Arc::new(|_| Box::pin(async { None }));
+    let (t, saves) = RUNTIME
+        .block_on(tunnel(
+            crate::net::Via::Direct,
+            vec![jump(&outer), jump(&middle)],
+            prompter,
+            |_| {},
+        ))
+        .unwrap();
+    assert!(saves.is_empty(), "the saved passwords were used");
+    let via = crate::net::Via::Ssh(t);
+    assert_eq!(via.label().as_deref(), Some("through a Jump Host"));
+    for word in [b"one", b"two"] {
+        RUNTIME.block_on(async {
+            let mut s = crate::net::dial(&via, "127.0.0.1", port).await.unwrap();
+            s.write_all(word).await.unwrap();
+            let mut got = [0u8; 3];
+            s.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, word);
+        });
+    }
+    assert_eq!(
+        *middle.seen.forwards.lock().unwrap(),
+        [format!("127.0.0.1:{port}"), format!("127.0.0.1:{port}")],
+        "the last Jump Host opens one channel per dial"
+    );
+    assert_eq!(
+        outer.seen.forwards.lock().unwrap().len(),
+        1,
+        "the chain is made once"
+    );
+}
+
+#[test]
+fn a_tunnel_names_the_jump_host_that_failed() {
+    let outer = fixture::start(92);
+    let mut hop = jump(&outer);
+    // A port nothing listens on: the hop cannot be reached.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    hop.target.port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let prompter: Prompter = Arc::new(|_| Box::pin(async { None }));
+    let r = RUNTIME.block_on(tunnel(crate::net::Via::Direct, vec![hop], prompter, |_| {}));
+    match r.err() {
+        Some(Failure::Unreachable { reason }) => {
+            assert!(
+                reason.starts_with(&format!("Jump Host {USER}@127.0.0.1")),
+                "{reason}"
+            );
+        }
+        f => panic!("{f:?}"),
+    }
+}

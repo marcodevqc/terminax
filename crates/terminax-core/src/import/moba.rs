@@ -61,12 +61,12 @@ fn session(b: &mut Builder, name: &str, val: &str, folder: &str) {
         "6" => Protocol::Ftp,
         // SFTP is an SSH server: its Profile opens the File Panel over SSH.
         "7" => Protocol::Ssh,
+        "4" => Protocol::Rdp,
+        "5" => Protocol::Vnc,
         kind => {
             let what = match kind {
                 "2" => "Rsh",
                 "3" => "XDMCP",
-                "4" => "RDP",
-                "5" => "VNC",
                 "8" => "serial",
                 "9" => "file",
                 "10" => "local shell",
@@ -86,7 +86,9 @@ fn session(b: &mut Builder, name: &str, val: &str, folder: &str) {
         return b.skip(name, "no host name");
     }
     let port = at(2).parse().unwrap_or(0);
-    let mut p = Planned::new(name, protocol, at(1), port, at(3));
+    // VNC has no user name; its fourth field is something else.
+    let user = if protocol == Protocol::Vnc { "" } else { at(3) };
+    let mut p = Planned::new(name, protocol, at(1), port, user);
     p.folder = folder.to_owned();
     match at(0) {
         "0" => {

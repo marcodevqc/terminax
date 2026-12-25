@@ -452,6 +452,159 @@ async fn open_hop(
     }
 }
 
+/// Connects and logs in to each hop in turn, outermost first, each over a `direct-tcpip`
+/// channel of the one before. With `destination` the last hop is the Session's server, the only
+/// one asked to forward or given X11; otherwise every hop is a Jump Host (a [`Tunnel`]).
+#[allow(clippy::too_many_arguments)]
+async fn open_chain(
+    route: &crate::net::Via,
+    hops: Vec<Hop>,
+    destination: bool,
+    remotes: &forward::Remotes,
+    x11: Option<Arc<crate::x11::X11>>,
+    agent_socket: Option<std::path::PathBuf>,
+    prompter: Prompter,
+    status: &(impl Fn(&str) + Send),
+) -> std::result::Result<(Vec<Handle>, Login, Vec<(usize, Save)>), Failure> {
+    let n = hops.len();
+    let no_remotes = forward::Remotes::default();
+    // Every hop so far, outermost first; each carries the next one's connection.
+    let mut chain: Vec<Handle> = Vec::with_capacity(n);
+    let mut saves = Vec::new();
+    let mut method = Login::Password;
+    for (i, hop) in hops.into_iter().enumerate() {
+        if i > 0 {
+            status("connecting");
+        }
+        let last = destination && i + 1 == n;
+        let label = hop_label(&hop.target);
+        match open_hop(
+            hop,
+            chain.last().map_or(Ok(route), Err),
+            // Only the destination is asked to forward; a Jump Host's offers are all refused.
+            if last { remotes } else { &no_remotes },
+            x11.clone().filter(|_| last),
+            agent_socket.clone(),
+            prompter.clone(),
+            status,
+        )
+        .await
+        {
+            Ok((h, m, s)) => {
+                chain.push(h);
+                method = m;
+                saves.extend(s.into_iter().map(|s| (i, s)));
+            }
+            Err(f) => {
+                for h in chain.into_iter().rev() {
+                    bye(&h).await;
+                }
+                return Err(if last { f } else { on_jump(f, &label) });
+            }
+        }
+    }
+    Ok((chain, method, saves))
+}
+
+/// Jump Hosts held open for a VNC or RDP Session: each dial through it
+/// ([`crate::net::Via::Ssh`]) opens a `direct-tcpip` channel on the last one. The hops close
+/// when the last stream and the `Via` holding it are gone.
+pub struct Tunnel {
+    chain: Vec<Handle>,
+}
+
+impl Tunnel {
+    pub(crate) async fn open(
+        self: &Arc<Self>,
+        host: &str,
+        port: u16,
+    ) -> std::result::Result<crate::net::Stream, Failure> {
+        let last = self.chain.last().expect("a Tunnel has a Jump Host");
+        let open = last.channel_open_direct_tcpip(host, port.into(), "127.0.0.1", 0);
+        let ch = tokio::time::timeout(CONNECT_TIMEOUT, open)
+            .await
+            .map_err(|_| Failure::Unreachable {
+                reason: format!("the Jump Host did not reach {host}:{port} in time"),
+            })?
+            .map_err(|e| Failure::Unreachable {
+                reason: format!("the Jump Host could not reach {host}:{port} ({e})"),
+            })?;
+        Ok(Box::new(Tunneled {
+            inner: ch.into_stream(),
+            _tunnel: self.clone(),
+        }))
+    }
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        let chain = std::mem::take(&mut self.chain);
+        // Innermost first: each Jump Host carries the connection inside it.
+        RUNTIME.spawn(async move {
+            for h in chain.into_iter().rev() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), bye(&h)).await;
+            }
+        });
+    }
+}
+
+/// A stream through a [`Tunnel`], keeping its Jump Hosts open while it lives.
+struct Tunneled {
+    inner: russh::ChannelStream<client::Msg>,
+    _tunnel: Arc<Tunnel>,
+}
+
+impl tokio::io::AsyncRead for Tunneled {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for Tunneled {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// Logs in to `hops` (Jump Hosts, outermost first) for a VNC or RDP Session, and what the
+/// user asked to save at each.
+pub async fn tunnel(
+    route: crate::net::Via,
+    hops: Vec<Hop>,
+    prompter: Prompter,
+    status: impl Fn(&str) + Send,
+) -> std::result::Result<(Arc<Tunnel>, Vec<(usize, Save)>), Failure> {
+    if hops.is_empty() {
+        return Err(Failure::Other {
+            reason: "no Jump Host to go through".into(),
+        });
+    }
+    let none = forward::Remotes::default();
+    let (chain, _, saves) =
+        open_chain(&route, hops, false, &none, None, None, prompter, &status).await?;
+    Ok((Arc::new(Tunnel { chain }), saves))
+}
+
 // shortcut: an unknown host key ends the attempt (UnknownHost) and trusting it reconnects the
 // whole chain, so a Jump Host's login is asked again once per new hop behind it; ask inside the
 // key exchange instead if that repeat bothers users of MFA Jump Hosts.
@@ -487,41 +640,18 @@ pub async fn connect(
             reason: "nothing to connect to".into(),
         });
     }
-    let (remotes, no_remotes) = (forward::Remotes::default(), forward::Remotes::default());
-    // Every hop so far, outermost first; each carries the next one's connection.
-    let mut chain: Vec<Handle> = Vec::with_capacity(n);
-    let mut saves = Vec::new();
-    let mut method = Login::Password;
-    for (i, hop) in hops.into_iter().enumerate() {
-        if i > 0 {
-            status("connecting");
-        }
-        let label = hop_label(&hop.target);
-        match open_hop(
-            hop,
-            chain.last().map_or(Ok(&route), Err),
-            // Only the destination is asked to forward; a Jump Host's offers are all refused.
-            if i + 1 == n { &remotes } else { &no_remotes },
-            x11.clone().filter(|_| i + 1 == n),
-            agent_socket.clone(),
-            prompter.clone(),
-            &status,
-        )
-        .await
-        {
-            Ok((h, m, s)) => {
-                chain.push(h);
-                method = m;
-                saves.extend(s.into_iter().map(|s| (i, s)));
-            }
-            Err(f) => {
-                for h in chain.into_iter().rev() {
-                    bye(&h).await;
-                }
-                return Err(if i + 1 < n { on_jump(f, &label) } else { f });
-            }
-        }
-    }
+    let remotes = forward::Remotes::default();
+    let (mut chain, method, saves) = open_chain(
+        &route,
+        hops,
+        true,
+        &remotes,
+        x11.clone(),
+        agent_socket,
+        prompter,
+        &status,
+    )
+    .await?;
     let session = Arc::new(chain.pop().expect("one Handle per hop"));
     let jumps = chain;
     let link = Link(session.clone(), remotes);

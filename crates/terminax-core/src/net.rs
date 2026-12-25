@@ -60,6 +60,9 @@ pub enum Via {
         isolation: String,
         progress: Progress,
     },
+    /// Through Jump Hosts already logged in to: for VNC and RDP (their own route carried the
+    /// first hop).
+    Ssh(Arc<crate::ssh::Tunnel>),
 }
 
 impl Via {
@@ -69,6 +72,7 @@ impl Via {
             Via::Direct => None,
             Via::Socks5 { host, port, .. } => Some(format!("through {host}:{port}")),
             Via::Tor { .. } => Some("through Tor".into()),
+            Via::Ssh(_) => Some("through a Jump Host".into()),
         }
     }
 }
@@ -141,6 +145,7 @@ pub async fn dial_tcp(via: &Via, host: &str, port: u16) -> Result<TcpStream, Fai
         Via::Tor { .. } => Err(unreachable(
             "FTP cannot use the built-in Tor client; choose \"My own Tor service\"".into(),
         )),
+        Via::Ssh(_) => Err(unreachable("FTP cannot go through a Jump Host".into())),
     }
 }
 
@@ -172,6 +177,7 @@ pub async fn dial(via: &Via, host: &str, port: u16) -> Result<Stream, Failure> {
             .connect(host.into(), port, isolation.clone(), progress.clone())
             .await
             .map_err(|e| unreachable(format!("Tor could not reach {host}:{port}: {e}"))),
+        Via::Ssh(t) => t.open(host, port).await,
         _ => Ok(Box::new(dial_tcp(via, host, port).await?)),
     }
 }

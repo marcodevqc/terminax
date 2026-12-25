@@ -244,7 +244,24 @@ fn mobaxterm_sessions() {
         (Protocol::Ftp, &[Login::Anonymous][..])
     );
     assert_eq!(named(&plan, "backup").protocol, Protocol::Ssh);
-    assert!(skipped(&plan, "desktop").contains("RDP"));
+    let rdp = named(&plan, "desktop");
+    assert_eq!(
+        (rdp.protocol, rdp.host.as_str(), rdp.port, rdp.user.as_str()),
+        (Protocol::Rdp, "win.example.net", 3389, "ann")
+    );
+    assert!(
+        rdp.logins.is_empty(),
+        "the password is asked when connecting"
+    );
+    let vnc = named(&plan, "kiosk");
+    assert_eq!(
+        (vnc.protocol, vnc.port, vnc.user.as_str()),
+        (Protocol::Vnc, 5901, "")
+    );
+    for p in [rdp, vnc] {
+        p.to_profile("x".into(), None, None).validate().unwrap();
+    }
+    assert!(skipped(&plan, "xdm").contains("XDMCP"));
     assert!(skipped(&plan, "broken").contains("not a MobaXterm"));
     assert!(plan.notes[0].contains("not imported"));
     assert!(moba::parse(b"[Other]\na=b").is_err());

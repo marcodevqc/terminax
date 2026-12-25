@@ -29,6 +29,10 @@ pub enum Protocol {
     FtpsImplicit,
     /// A device on a serial port (M7-01); the settings are in `Profile::serial`.
     Serial,
+    /// A Windows desktop (M7-04); settings in `Profile::desktop`.
+    Rdp,
+    /// A VNC desktop (M7-06); settings in `Profile::desktop`.
+    Vnc,
 }
 
 impl Protocol {
@@ -39,7 +43,14 @@ impl Protocol {
             Protocol::Ftp | Protocol::FtpsExplicit => 21,
             Protocol::FtpsImplicit => 990,
             Protocol::Serial => 0,
+            Protocol::Rdp => 3389,
+            Protocol::Vnc => 5900,
         }
+    }
+
+    /// A remote desktop, shown on a canvas instead of a terminal.
+    pub fn is_desktop(self) -> bool {
+        matches!(self, Protocol::Rdp | Protocol::Vnc)
     }
 
     pub fn is_ftp(self) -> bool {
@@ -106,6 +117,42 @@ pub struct Profile {
     /// X11 forwarding (M7-03); `None` is off.
     #[serde(default)]
     pub x11: Option<X11Forward>,
+    /// RDP and VNC settings; `None` is the defaults.
+    #[serde(default)]
+    pub desktop: Option<DesktopSpec>,
+}
+
+/// RDP and VNC settings (M7-04, M7-06).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopSpec {
+    /// RDP: the Windows domain; empty for none.
+    #[serde(default)]
+    pub domain: String,
+    /// RDP: Network Level Authentication, the password checked before the server draws.
+    #[serde(default = "yes")]
+    pub nla: bool,
+    /// Clipboard text shared with the desktop; never for a Burner Session.
+    #[serde(default)]
+    pub clipboard: bool,
+    /// VNC: watch only, no keys or pointer sent.
+    #[serde(default)]
+    pub view_only: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for DesktopSpec {
+    fn default() -> Self {
+        DesktopSpec {
+            domain: String::new(),
+            nla: true,
+            clipboard: false,
+            view_only: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +228,7 @@ fn probe() -> Profile {
         login_id: None,
         serial: None,
         x11: None,
+        desktop: None,
     }
 }
 
@@ -407,6 +455,31 @@ impl Profile {
         if self.x11.is_some() && self.protocol != Protocol::Ssh {
             return Err(bad("only SSH Profiles forward X11"));
         }
+        if self.protocol.is_desktop() {
+            if !self.logins.is_empty() {
+                return Err(bad(
+                    "RDP and VNC ask for the password when connecting: no login method",
+                ));
+            }
+            if self.protocol == Protocol::Vnc && !self.user.is_empty() {
+                return Err(bad("VNC has no user name"));
+            }
+        }
+        match (&self.desktop, self.protocol) {
+            (Some(_), p) if !p.is_desktop() => {
+                return Err(bad("only RDP and VNC Profiles have desktop settings"));
+            }
+            (Some(d), Protocol::Vnc) if !d.domain.is_empty() || !d.nla => {
+                return Err(bad("VNC has no domain or NLA"));
+            }
+            (Some(d), Protocol::Rdp) if d.view_only => {
+                return Err(bad("view-only is for VNC"));
+            }
+            (Some(d), _) if !text(&d.domain, 255) || d.domain.contains(char::is_whitespace) => {
+                return Err(bad("the domain cannot contain spaces"));
+            }
+            _ => {}
+        }
         if self.login_id.is_some() && self.protocol != Protocol::Ssh {
             return Err(bad("only SSH Profiles can use a shared Login"));
         }
@@ -420,7 +493,7 @@ impl Profile {
             Protocol::Telnet if !self.logins.is_empty() => {
                 return Err(bad("Telnet logs in inside the terminal: no login method"));
             }
-            Protocol::Telnet | Protocol::Serial => {}
+            Protocol::Telnet | Protocol::Serial | Protocol::Rdp | Protocol::Vnc => {}
             _ => {
                 if !matches!(self.logins[..], [Login::Password] | [Login::Anonymous]) {
                     return Err(bad("FTP logs in with a password or anonymously"));
@@ -434,8 +507,8 @@ impl Profile {
             if self.key.is_some() {
                 return Err(bad("only SSH Profiles use a key"));
             }
-            if self.jump.is_some() {
-                return Err(bad("only SSH Profiles go through a Jump Host"));
+            if self.jump.is_some() && !self.protocol.is_desktop() {
+                return Err(bad("only SSH, RDP and VNC Profiles go through a Jump Host"));
             }
             if self.follow.is_some() {
                 return Err(bad("only SSH Profiles follow the shell's folder"));
@@ -551,6 +624,7 @@ pub(crate) fn sample(id: &str) -> Profile {
         login_id: None,
         serial: None,
         x11: None,
+        desktop: None,
     }
 }
 
@@ -841,5 +915,83 @@ mod tests {
             MAX_JUMPS + 1,
             "exactly the limit is fine"
         );
+    }
+
+    fn desktop(protocol: Protocol) -> Profile {
+        Profile {
+            protocol,
+            port: protocol.default_port(),
+            user: if protocol == Protocol::Rdp {
+                "alice".into()
+            } else {
+                String::new()
+            },
+            logins: Vec::new(),
+            ..sample("desk")
+        }
+    }
+
+    #[test]
+    fn rdp_and_vnc_profiles_have_desktop_settings_and_may_jump() {
+        let mut rdp = desktop(Protocol::Rdp);
+        assert_eq!(rdp.port, 3389);
+        rdp.validate().unwrap();
+        rdp.desktop = Some(DesktopSpec {
+            domain: "CORP".into(),
+            clipboard: true,
+            ..DesktopSpec::default()
+        });
+        rdp.jump = Some("bastion".into());
+        rdp.validate().unwrap();
+        let mut vnc = desktop(Protocol::Vnc);
+        assert_eq!(vnc.port, 5900);
+        vnc.desktop = Some(DesktopSpec {
+            view_only: true,
+            ..DesktopSpec::default()
+        });
+        vnc.validate().unwrap();
+        let old: DesktopSpec = serde_json::from_str("{}").unwrap();
+        assert!(old.nla, "NLA is on unless turned off");
+    }
+
+    #[test]
+    fn desktop_settings_are_checked() {
+        let bad = |p: Profile| p.validate().unwrap_err().to_string();
+        let mut p = desktop(Protocol::Vnc);
+        p.user = "bob".into();
+        assert!(bad(p).contains("no user"));
+        let mut p = desktop(Protocol::Rdp);
+        p.logins = vec![Login::Password];
+        assert!(bad(p).contains("no login method"));
+        let mut p = desktop(Protocol::Vnc);
+        p.desktop = Some(DesktopSpec {
+            domain: "CORP".into(),
+            ..DesktopSpec::default()
+        });
+        assert!(bad(p).contains("no domain"));
+        let mut p = desktop(Protocol::Rdp);
+        p.desktop = Some(DesktopSpec {
+            view_only: true,
+            ..DesktopSpec::default()
+        });
+        assert!(bad(p).contains("view-only"));
+        let mut p = desktop(Protocol::Rdp);
+        p.desktop = Some(DesktopSpec {
+            domain: "my domain".into(),
+            ..DesktopSpec::default()
+        });
+        assert!(bad(p).contains("domain"));
+        let mut p = sample("s");
+        p.desktop = Some(DesktopSpec::default());
+        assert!(bad(p).contains("only RDP and VNC"));
+        let mut p = desktop(Protocol::Rdp);
+        p.forwards = vec![Forward {
+            kind: ForwardKind::Local,
+            listen_port: 8080,
+            all_interfaces: false,
+            target_host: "x".into(),
+            target_port: 80,
+        }];
+        assert!(bad(p).contains("forward"));
     }
 }

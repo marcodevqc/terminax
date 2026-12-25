@@ -80,7 +80,7 @@ impl Planned {
             user: user.trim().to_owned(),
             logins: match protocol {
                 Protocol::Ssh => vec![Login::Password],
-                Protocol::Telnet => vec![],
+                Protocol::Telnet | Protocol::Rdp | Protocol::Vnc => vec![],
                 _ if user.trim().is_empty() => vec![Login::Anonymous],
                 _ => vec![Login::Password],
             },
@@ -129,6 +129,7 @@ impl Planned {
             login_id: None,
             serial: self.serial.clone(),
             x11: None,
+            desktop: None,
         }
     }
 
