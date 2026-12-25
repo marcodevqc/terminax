@@ -27,6 +27,8 @@ pub enum Protocol {
     FtpsExplicit,
     /// TLS from the first byte, usually on port 990.
     FtpsImplicit,
+    /// A device on a serial port (M7-01); the settings are in `Profile::serial`.
+    Serial,
 }
 
 impl Protocol {
@@ -36,6 +38,7 @@ impl Protocol {
             Protocol::Telnet => 23,
             Protocol::Ftp | Protocol::FtpsExplicit => 21,
             Protocol::FtpsImplicit => 990,
+            Protocol::Serial => 0,
         }
     }
 
@@ -97,6 +100,9 @@ pub struct Profile {
     /// when either is saved, so everything that connects reads the Profile's own fields.
     #[serde(default)]
     pub login_id: Option<String>,
+    /// A Serial Profile's port and line settings.
+    #[serde(default)]
+    pub serial: Option<crate::serial::SerialSpec>,
 }
 
 /// A Login (M6-08): a user, login methods and key that several SSH Profiles share.
@@ -163,6 +169,7 @@ fn probe() -> Profile {
         forwards: Vec::new(),
         log: None,
         login_id: None,
+        serial: None,
     }
 }
 
@@ -330,10 +337,30 @@ impl Profile {
         if self.name.trim().is_empty() || !text(&self.name, 100) {
             return Err(bad("a name of up to 100 characters is required"));
         }
-        if !host_ok(&self.host) {
+        if self.protocol == Protocol::Serial {
+            // No host, user or login: the device is the port, and it logs in inside the terminal.
+            let spec = self
+                .serial
+                .as_ref()
+                .ok_or_else(|| bad("choose a serial port"))?;
+            spec.validate()?;
+            if !self.logins.is_empty()
+                || self.jump.is_some()
+                || self.route != Route::Direct
+                || !self.forwards.is_empty()
+                || self.login_id.is_some()
+            {
+                return Err(bad(
+                    "a Serial Profile has no login, Jump Host, route or forwards",
+                ));
+            }
+        } else if self.serial.is_some() {
+            return Err(bad("only Serial Profiles have serial settings"));
+        }
+        if self.protocol != Protocol::Serial && !host_ok(&self.host) {
             return Err(bad("the host is required and cannot contain spaces"));
         }
-        if self.port == 0 {
+        if self.protocol != Protocol::Serial && self.port == 0 {
             return Err(bad("the port must be between 1 and 65535"));
         }
         if self.user.starts_with('-')
@@ -379,7 +406,7 @@ impl Profile {
             Protocol::Telnet if !self.logins.is_empty() => {
                 return Err(bad("Telnet logs in inside the terminal: no login method"));
             }
-            Protocol::Telnet => {}
+            Protocol::Telnet | Protocol::Serial => {}
             _ => {
                 if !matches!(self.logins[..], [Login::Password] | [Login::Anonymous]) {
                     return Err(bad("FTP logs in with a password or anonymously"));
@@ -508,6 +535,7 @@ pub(crate) fn sample(id: &str) -> Profile {
         forwards: Vec::new(),
         log: None,
         login_id: None,
+        serial: None,
     }
 }
 

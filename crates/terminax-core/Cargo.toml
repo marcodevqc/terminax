@@ -26,6 +26,7 @@ suppaftp = { version = "13", default-features = false, features = ["deprecated",
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 ring = "0.17"
+serialport = { version = "4", default-features = false }
 
 [dev-dependencies]
 ring = "0.17"

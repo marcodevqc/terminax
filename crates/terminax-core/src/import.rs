@@ -124,6 +124,7 @@ impl Planned {
             forwards: Vec::new(),
             log: None,
             login_id: None,
+            serial: None,
         }
     }
 

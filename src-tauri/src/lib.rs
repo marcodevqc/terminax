@@ -4,6 +4,7 @@ mod edit_cmd;
 mod ftp_cmd;
 mod import_cmd;
 mod route;
+mod serial_cmd;
 mod sftp_cmd;
 mod ssh_cmd;
 mod stats_cmd;
@@ -381,6 +382,10 @@ pub fn run() {
             vault_cmd::key_delete,
             edit_cmd::edit_subscribe,
             log_start,
+            serial_cmd::serial_ports,
+            serial_cmd::serial_open,
+            serial_cmd::serial_break,
+            serial_cmd::serial_line_ending,
             log_stop,
             edit_cmd::edit_open,
             edit_cmd::edit_answer,
