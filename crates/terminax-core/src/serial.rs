@@ -294,7 +294,11 @@ impl SerialSession {
 /// A device path, never a file or network path: an imported `\\host\share` would make Windows
 /// connect out over SMB. `/dev/...` without `..`, or `COMn` (optionally `\\.\COMn`).
 pub fn port_ok(port: &str) -> bool {
-    if port.len() > 256 || port.chars().any(char::is_control) {
+    // A backslash is a separator on Windows: `/dev/x\..\..\UNC\host` would leave /dev/.
+    if port.len() > 256
+        || port.contains('\\') && !port.starts_with(r"\\.\")
+        || port.chars().any(char::is_control)
+    {
         return false;
     }
     if let Some(rest) = port.strip_prefix("/dev/") {
@@ -303,12 +307,11 @@ pub fn port_ok(port: &str) -> bool {
                 .split('/')
                 .all(|c| !c.is_empty() && c != "." && c != "..");
     }
-    let com = port.strip_prefix(r"\\.\").unwrap_or(port);
-    com.len() > 3
-        && com.len() <= 6
-        && com[..3].eq_ignore_ascii_case("com")
-        && com[3..].bytes().all(|b| b.is_ascii_digit())
-        && !com[3..].starts_with('0')
+    let b = port.strip_prefix(r"\\.\").unwrap_or(port).as_bytes();
+    (4..=6).contains(&b.len())
+        && b[..3].eq_ignore_ascii_case(b"com")
+        && b[3] != b'0'
+        && b[3..].iter().all(u8::is_ascii_digit)
 }
 
 /// Enter (a carriage return from the terminal) as the device wants it.
@@ -462,6 +465,12 @@ mod tests {
             "C:\\x",
             "tty\n",
             "//host/share",
+            r"/dev/x\..\..\UNC\host\share",
+            r"\\.\COM1\..\x",
+            "éé",
+            "aaé",
+            "😀",
+            "coé1",
         ] {
             assert!(!port_ok(bad), "{bad}");
         }

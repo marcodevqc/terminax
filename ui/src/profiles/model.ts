@@ -74,7 +74,7 @@ export const serialSummary = (s: SerialSpec) => `${s.port} ${s.baud} ${s.data_bi
 /** A device, never a file or network path (serial.rs `port_ok`). */
 export function serialPortOk(port: string): boolean {
   if (port.length > 256 || /\p{Cc}/u.test(port)) return false;
-  if (port.startsWith("/dev/")) return port.slice(5).split("/").every((c) => c !== "" && c !== "." && c !== "..");
+  if (port.startsWith("/dev/")) return !port.includes("\\") && port.slice(5).split("/").every((c) => c !== "" && c !== "." && c !== "..");
   return /^(\\\\\.\\)?com[1-9]\d{0,2}$/i.test(port);
 }
 

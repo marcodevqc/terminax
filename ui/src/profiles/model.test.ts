@@ -270,5 +270,5 @@ describe("Serial Profiles (M7-02)", () => {
 
 it("accepts only device paths as serial ports", () => {
   for (const ok of ["/dev/ttyUSB0", "COM3", "com10", "\\\\.\\COM12"]) expect(serialPortOk(ok)).toBe(true);
-  for (const bad of ["\\\\host\\share", "UNC\\host\\x", "/etc/passwd", "/dev/../etc", "COM0", "COM1234", "//h/s"]) expect(serialPortOk(bad)).toBe(false);
+  for (const bad of ["\\\\host\\share", "UNC\\host\\x", "/etc/passwd", "/dev/../etc", "/dev/x\\..\\..\\UNC\\h\\s", "COM0", "COM1234", "//h/s"]) expect(serialPortOk(bad)).toBe(false);
 });
