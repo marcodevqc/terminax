@@ -168,10 +168,11 @@ struct Server {
 
 /// A server for `user`/`password` on a free port; it serves every connection made to it.
 fn server(user: &str, password: &str) -> Server {
-    server_with(user, password, None)
+    server_with(user, password, None, true)
 }
 
-fn server_with(user: &str, password: &str, resize: Option<(u16, u16)>) -> Server {
+/// `hybrid` false: TLS only, no NLA.
+fn server_with(user: &str, password: &str, resize: Option<(u16, u16)>, hybrid: bool) -> Server {
     let key = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let der = key.cert.der().clone();
     let pub_key = {
@@ -215,9 +216,13 @@ fn server_with(user: &str, password: &str, resize: Option<(u16, u16)>) -> Server
             loop {
                 let (s, _) = l.accept().await.unwrap();
                 let acceptor = identity.make_acceptor().unwrap();
-                let mut srv = RdpServer::builder()
-                    .with_addr(([127, 0, 0, 1], port))
-                    .with_hybrid(acceptor, identity.pub_key.clone())
+                let b = RdpServer::builder().with_addr(([127, 0, 0, 1], port));
+                let b = if hybrid {
+                    b.with_hybrid(acceptor, identity.pub_key.clone())
+                } else {
+                    b.with_tls(acceptor)
+                };
+                let mut srv = b
                     .with_input_handler(d.clone())
                     .with_display_handler(d.clone())
                     .with_cliprdr_factory(Some(Box::new(c.clone())))
@@ -474,7 +479,7 @@ fn clipboard_text_goes_both_ways() {
 
 #[test]
 fn a_server_resize_reactivates_at_the_new_size() {
-    let srv = server_with("alice", "wonderland", Some((320, 240)));
+    let srv = server_with("alice", "wonderland", Some((320, 240)), true);
     let known = trust(srv.port);
     let r = run(srv.port, Some(known), Some("wonderland"), "");
     let c = r.connected.unwrap_or_else(|e| panic!("{e:?}"));
@@ -494,4 +499,27 @@ fn a_server_resize_reactivates_at_the_new_size() {
         2,
         "a new display after reactivation"
     );
+}
+
+#[test]
+fn nla_is_never_given_up_for_plain_tls() {
+    let srv = server_with("alice", "wonderland", None, false);
+    let r = run(srv.port, None, Some("wonderland"), "");
+    match r.connected {
+        Err(Failure::Other { reason }) => assert!(reason.contains("NLA"), "{reason}"),
+        r => panic!("a server without NLA must be refused: {:?}", r.err()),
+    }
+}
+
+#[test]
+fn clipboard_data_past_the_cap_is_cut() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut b = ClipBackend(tx);
+    assert_eq!(b.max_message_size(), Some(MAX_CLIP_BYTES));
+    let big = vec![b'a'; MAX_CLIP_BYTES + 10];
+    b.on_format_data_response(FormatDataResponse::new_data(&big[..]));
+    let Ok(Clip::Data(d)) = rx.try_recv() else {
+        panic!("no data")
+    };
+    assert_eq!(d.len(), MAX_CLIP_BYTES);
 }

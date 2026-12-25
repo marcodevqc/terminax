@@ -47,6 +47,11 @@ const HANDSHAKE: Duration = Duration::from_secs(30);
 /// Desktop sizes outside this are clamped: RDP servers refuse smaller, and larger is not a screen.
 const MIN_SIDE: u16 = 200;
 const MAX_SIDE: u16 = 8192;
+/// Clipboard text in UTF-16 at most, with room for the PDU around it; more is refused while
+/// being reassembled instead of buffered.
+const MAX_CLIP_BYTES: usize = MAX_CLIPBOARD * 4 + 64;
+/// Dynamic channel messages (Display Control) are small; this only bounds reassembly.
+const MAX_DVC: usize = 1 << 20;
 
 pub struct Options {
     pub via: Via,
@@ -351,7 +356,8 @@ fn config(opts: &Options, user: String, password: String) -> ironrdp_connector::
             password,
         },
         domain: opts.domain.clone().filter(|d| !d.is_empty()),
-        enable_tls: true,
+        // NLA offers CredSSP alone, so a server cannot pick plain TLS and skip it.
+        enable_tls: !opts.nla,
         enable_credssp: opts.nla,
         enable_standard_rdp_security: false,
         keyboard_type: KeyboardType::IBM_ENHANCED,
@@ -432,6 +438,9 @@ struct ClipBackend(mpsc::UnboundedSender<Clip>);
 ironrdp_core::impl_as_any!(ClipBackend);
 
 impl CliprdrBackend for ClipBackend {
+    fn max_message_size(&self) -> Option<usize> {
+        Some(MAX_CLIP_BYTES)
+    }
     fn temporary_directory(&self) -> &str {
         ""
     }
@@ -453,7 +462,10 @@ impl CliprdrBackend for ClipBackend {
     }
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
         if !response.is_error() {
-            let _ = self.0.send(Clip::Data(response.data().to_vec()));
+            let d = response.data();
+            let _ = self
+                .0
+                .send(Clip::Data(d[..d.len().min(MAX_CLIP_BYTES)].to_vec()));
         }
     }
     fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
@@ -534,15 +546,30 @@ async fn login(opts: &Options, user: &str, password: &str) -> Result<LoggedIn, F
     )
     .with_static_channel(
         ironrdp_dvc::DrdynvcClient::new()
+            .with_max_transport_message_size(MAX_DVC)
+            .with_max_message_size(MAX_DVC)
             .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new()))),
     );
     let (clip_tx, clip_rx) = mpsc::unbounded_channel();
     if opts.clipboard {
         connector = connector.with_static_channel(Cliprdr::new(Box::new(ClipBackend(clip_tx))));
     }
+    const NO_NLA: &str =
+        "the server would not use NLA; turn NLA off in the Profile to log in on its screen";
     let upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
         .await
-        .map_err(other)?;
+        .map_err(|e| match e.kind() {
+            ConnectorErrorKind::Negotiation(_) if opts.nla => other(NO_NLA),
+            _ => other(e),
+        })?;
+    if let ironrdp_connector::ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol } =
+        &connector.state
+    {
+        use ironrdp_pdu::nego::SecurityProtocol as P;
+        if opts.nla && !selected_protocol.intersects(P::HYBRID | P::HYBRID_EX) {
+            return Err(other(NO_NLA));
+        }
+    }
     let stream = framed.into_inner_no_leftover();
 
     let pin = Pinned::new(opts.known.clone());
