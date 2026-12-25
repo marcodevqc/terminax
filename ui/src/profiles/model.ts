@@ -71,10 +71,17 @@ export const BAUDS = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 
 /** `/dev/ttyUSB0 115200 8N1`, as the status bar shows a serial line. */
 export const serialSummary = (s: SerialSpec) => `${s.port} ${s.baud} ${s.data_bits}${s.parity[0]!.toUpperCase()}${s.stop_bits}`;
 
+/** A device, never a file or network path (serial.rs `port_ok`). */
+export function serialPortOk(port: string): boolean {
+  if (port.length > 256 || /\p{Cc}/u.test(port)) return false;
+  if (port.startsWith("/dev/")) return port.slice(5).split("/").every((c) => c !== "" && c !== "." && c !== "..");
+  return /^(\\\\\.\\)?com[1-9]\d{0,2}$/i.test(port);
+}
+
 /** Why a serial line's settings cannot be saved, or null. */
 export function serialError(s: SerialSpec | null | undefined): string | null {
   if (!s || !s.port.trim()) return "Choose the serial port.";
-  if (/[\u0000-\u001f]/.test(s.port) || s.port.length > 256) return "That port name is not valid.";
+  if (!serialPortOk(s.port.trim())) return "Use a device under /dev/, or COM1 to COM999.";
   if (!Number.isInteger(s.baud) || s.baud < 50 || s.baud > 12_000_000) return "The baud rate must be between 50 and 12000000.";
   return null;
 }

@@ -73,8 +73,11 @@ impl Default for SerialSpec {
 impl SerialSpec {
     pub fn validate(&self) -> Result<()> {
         let bad = |m: &str| Err(Error::Config(format!("serial: {m}")));
-        if self.port.trim().is_empty() || self.port.len() > 256 || self.port.contains('\0') {
+        if self.port.trim().is_empty() {
             return bad("choose a port");
+        }
+        if !port_ok(&self.port) {
+            return bad("the port must be a device under /dev/ or COM1 to COM999");
         }
         if !(50..=12_000_000).contains(&self.baud) {
             return bad("the baud rate must be between 50 and 12000000");
@@ -288,6 +291,26 @@ impl SerialSession {
     }
 }
 
+/// A device path, never a file or network path: an imported `\\host\share` would make Windows
+/// connect out over SMB. `/dev/...` without `..`, or `COMn` (optionally `\\.\COMn`).
+pub fn port_ok(port: &str) -> bool {
+    if port.len() > 256 || port.chars().any(char::is_control) {
+        return false;
+    }
+    if let Some(rest) = port.strip_prefix("/dev/") {
+        return !rest.is_empty()
+            && rest
+                .split('/')
+                .all(|c| !c.is_empty() && c != "." && c != "..");
+    }
+    let com = port.strip_prefix(r"\\.\").unwrap_or(port);
+    com.len() > 3
+        && com.len() <= 6
+        && com[..3].eq_ignore_ascii_case("com")
+        && com[3..].bytes().all(|b| b.is_ascii_digit())
+        && !com[3..].starts_with('0')
+}
+
 /// Enter (a carriage return from the terminal) as the device wants it.
 fn translate(data: &[u8], enter: LineEnding) -> Vec<u8> {
     let with: &[u8] = match enter {
@@ -397,6 +420,8 @@ mod tests {
             .ok()?;
         for _ in 0..50 {
             if std::path::Path::new(&a).exists() && std::path::Path::new(&b).exists() {
+                // Opened by its /dev/pts path: a port must be a device (port_ok).
+                let a = std::fs::canonicalize(&a).ok()?.display().to_string();
                 return Some(Pair { socat, a, b });
             }
             thread::sleep(Duration::from_millis(50));
@@ -410,6 +435,36 @@ mod tests {
             .write(true)
             .open(path)
             .unwrap()
+    }
+
+    #[test]
+    fn only_device_paths_are_ports() {
+        for ok in [
+            "/dev/ttyUSB0",
+            "/dev/serial/by-id/usb-FTDI-if00",
+            "COM3",
+            "com10",
+            r"\\.\COM12",
+            "/dev/cu.usbserial-1",
+        ] {
+            assert!(port_ok(ok), "{ok}");
+        }
+        for bad in [
+            r"\\host\share",
+            r"\\?\UNC\host\x",
+            r"UNC\host\share",
+            "/etc/passwd",
+            "/dev/../etc/shadow",
+            "/dev/",
+            "COM",
+            "COM0",
+            "COM1234",
+            "C:\\x",
+            "tty\n",
+            "//host/share",
+        ] {
+            assert!(!port_ok(bad), "{bad}");
+        }
     }
 
     type Got = Arc<std::sync::Mutex<Vec<u8>>>;

@@ -72,6 +72,10 @@ fn putty_sessions_from_a_reg_export() {
 
     assert!(skipped(&plan, "Default Settings").contains("defaults"));
     assert!(skipped(&plan, "console").contains("no serial line"));
+    assert!(
+        skipped(&plan, "smb").contains("out of range"),
+        "a UNC path is never a port"
+    );
     let usb = named(&plan, "switch console");
     assert_eq!(
         (usb.folder.as_str(), usb.protocol, usb.host.as_str()),

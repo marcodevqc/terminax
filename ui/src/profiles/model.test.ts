@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { address, blank, buildTree, defaultSerial, forwardError, forwardText, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, OWN_TOR, parseQuick, routeChoice, routeLabel, sessionRoute, toggleLogin, validate, withProtocol, bulkApply, groupLogins, MIXED, shared, type Forward, type Profile, type SharedLogin } from "./model";
+import { address, serialPortOk, blank, buildTree, defaultSerial, forwardError, forwardText, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, OWN_TOR, parseQuick, routeChoice, routeLabel, sessionRoute, toggleLogin, validate, withProtocol, bulkApply, groupLogins, MIXED, shared, type Forward, type Profile, type SharedLogin } from "./model";
 
 const form = (over: Partial<ReturnType<typeof blank>> = {}) => ({ ...blank(), host: "prod.example.com", ...over });
 
@@ -266,4 +266,9 @@ describe("Serial Profiles (M7-02)", () => {
     expect(validate({ ...ok, serial: { ...ok.serial, baud: 0 } }).serial).toMatch(/baud/);
     expect(withProtocol(ok, "ssh").serial).toBeNull();
   });
+});
+
+it("accepts only device paths as serial ports", () => {
+  for (const ok of ["/dev/ttyUSB0", "COM3", "com10", "\\\\.\\COM12"]) expect(serialPortOk(ok)).toBe(true);
+  for (const bad of ["\\\\host\\share", "UNC\\host\\x", "/etc/passwd", "/dev/../etc", "COM0", "COM1234", "//h/s"]) expect(serialPortOk(bad)).toBe(false);
 });

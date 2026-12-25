@@ -250,7 +250,10 @@ fn serial(b: &mut Builder, full: &str, v: &HashMap<String, Val>) {
         ..Default::default()
     };
     if spec.validate().is_err() {
-        return b.skip(full, "its serial settings are out of range");
+        return b.skip(
+            full,
+            "its serial line is not a device, or its settings are out of range",
+        );
     }
     p.serial = Some(spec);
     b.add(p);
