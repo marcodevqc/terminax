@@ -1,5 +1,7 @@
 # M2-02 Unlock screen, lock and keychain unlock
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M2-01
 
 - First run: a "Create your Vault" view (password, confirmation, a strength meter, and a plain warning that a lost password cannot be recovered).

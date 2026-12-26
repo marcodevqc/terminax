@@ -77,6 +77,39 @@ after a resize, that vim and htop see the size and follow a resize while they ru
 `&lines`/`&columns`; every cursor move of htop's redraw stays inside the new size), that 0xFF
 goes through unharmed in both directions, and that `exit` ends the Session. Without the script, `cargo test` skips it.
 
+## Proxy Routes (SOCKS5)
+
+Each interop script above also starts a SOCKS5 proxy (Dante, `scripts/conformance/socks/`, on
+the host network, listening on 127.0.0.1:1080 with no login and :1081 with `proxyuser` /
+`proxy-pw`), and each suite has a `through_a_socks5_proxy` test: SSH and SFTP through both
+ports and a wrong proxy password refused; FTP control and data connections, plain and explicit
+TLS, through both ports; Telnet through the port with a login. The proxy needs host networking,
+so on Docker Desktop (macOS, Windows) these tests run in CI only.
+
+## Tor
+
+```sh
+cargo test -p terminax-tor --test live -- --ignored --nocapture
+```
+
+Bootstraps arti against the live Tor network, fetches an SSH banner through an exit and reaches
+an onion service. The nightly workflow runs it; it reports and does not block, because the Tor
+network is not ours. A Tor Profile, built in and through your own Tor service, is checked by
+hand before each release (`docs/release-checklist.md`).
+
+## Burner exit check
+
+```sh
+scripts/conformance/burner-diff.sh
+```
+
+Snapshots the app's config, data and cache folders (hashing every file) and marks the time,
+waits while you use a Burner SSH Session with SFTP and close Terminax, then lists every file in
+those folders or the home folder that is new or changed. Pass when it prints
+`Nothing new or changed.` Tor's own directory cache (`tor/` in the data folder) is left out.
+`BURNER_IGNORE` takes a regex of paths that change on their own, such as a browser profile.
+Run it on Linux and on Windows 11 (Git Bash).
+
 ## Server Stats
 
 The SSH interop suite also runs Server Stats against its OpenSSH container

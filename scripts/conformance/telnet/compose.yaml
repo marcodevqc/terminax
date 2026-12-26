@@ -1,5 +1,8 @@
 # The Telnet interop suite's server, bound to 127.0.0.1 only.
 name: terminax-telnet-interop
+# The SOCKS5 proxy each suite also runs its Sessions through (M5-09).
+include:
+  - ../socks/compose.yaml
 services:
   telnetd:
     build: { context: ../../.., dockerfile: scripts/conformance/telnet/Dockerfile }

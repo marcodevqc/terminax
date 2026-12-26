@@ -1,6 +1,10 @@
 # The SSH interop suite's servers: `target`, and `jump` (a Jump Host that reaches `target`
-# by name on the private network). Bound to 127.0.0.1 only.
+# by name on the private network). Bound to 127.0.0.1 only. `web` is reachable only on that
+# network, for the dynamic port forward test.
 name: terminax-ssh-interop
+# The SOCKS5 proxy each suite also runs its Sessions through (M5-09).
+include:
+  - ../socks/compose.yaml
 services:
   target:
     build: { context: ../../.., dockerfile: scripts/conformance/ssh/Dockerfile }
@@ -10,3 +14,17 @@ services:
     image: terminax-ssh-interop
     depends_on: [target]
     ports: ["127.0.0.1:2232:22"]
+  # A headless X server for the X11 forwarding test (M7-03): display 99 on TCP, its cookie
+  # fixed (test-only) so the test can write the matching Xauthority file.
+  xvfb:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM debian:bookworm-slim
+        RUN apt-get update && apt-get install -y --no-install-recommends xvfb xauth && rm -rf /var/lib/apt/lists/*
+    image: terminax-xvfb
+    command: ["sh", "-c", "xauth -f /tmp/xa add :99 . ab$(printf 'ab%.0s' $(seq 15)) && exec Xvfb :99 -listen tcp -nolisten unix -auth /tmp/xa"]
+    ports: ["127.0.0.1:6099:6099"]
+  web:
+    image: busybox:1.36
+    command: ["httpd", "-f", "-p", "8080", "-h", "/etc"]

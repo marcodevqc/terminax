@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use russh::keys::PrivateKey;
 #[cfg(unix)]
 use russh::keys::agent::client::AgentClient;
+use terminax_core::edit::{EditDir, Stamp, Watch};
 use terminax_core::flow::Flow;
 use terminax_core::profile::Login;
 use terminax_core::session::{Event, Size, TerminalSession};
@@ -19,7 +20,7 @@ use terminax_core::ssh::{
     Target,
 };
 use terminax_core::stats;
-use terminax_core::transfer::{Direction, Queue, Request, State as TransferState};
+use terminax_core::transfer::{Direction, Queue, Request, Resolve, State as TransferState};
 use zeroize::Zeroizing;
 
 /// The servers from `scripts/conformance/ssh/compose.yaml`.
@@ -89,8 +90,37 @@ fn connect(
     agent: Option<std::path::PathBuf>,
     prompter: Prompter,
 ) -> (Result<Connected, Failure>, Receiver<Event>) {
+    connect_via(Default::default(), hops, agent, prompter)
+}
+
+/// The SOCKS5 proxy of scripts/conformance/socks: port 1080 open, 1081 with a login.
+fn socks(login: Option<&str>) -> terminax_core::net::Via {
+    terminax_core::net::Via::Socks5 {
+        host: "127.0.0.1".into(),
+        port: if login.is_some() { 1081 } else { 1080 },
+        login: login.map(|pw| ("proxyuser".into(), Zeroizing::new(pw.into()))),
+    }
+}
+
+fn connect_via(
+    route: terminax_core::net::Via,
+    hops: Vec<Hop>,
+    agent: Option<std::path::PathBuf>,
+    prompter: Prompter,
+) -> (Result<Connected, Failure>, Receiver<Event>) {
+    connect_x11(route, hops, agent, prompter, None)
+}
+
+fn connect_x11(
+    route: terminax_core::net::Via,
+    hops: Vec<Hop>,
+    agent: Option<std::path::PathBuf>,
+    prompter: Prompter,
+    x11: Option<Arc<terminax_core::x11::X11>>,
+) -> (Result<Connected, Failure>, Receiver<Event>) {
     let (tx, rx) = mpsc::channel();
     let opts = Options {
+        route,
         hops,
         agent_socket: agent,
         prompter,
@@ -99,6 +129,7 @@ fn connect(
             rows: 40,
         },
         flow: Arc::new(Flow::default()),
+        x11: x11.map(Ok),
     };
     let r = ssh::runtime().block_on(ssh::connect(opts, |_| {}, move |e| drop(tx.send(e))));
     (r, rx)
@@ -737,6 +768,77 @@ fn transfers_survive_cut_connections_byte_identical() {
     in_target("rm -rf /home/carol/up /home/carol/big.bin");
 }
 
+/// M6-05: open a 10 MB file for editing, save it, and see it arrive byte for byte; then see
+/// the server's own change to it, which a save must ask about.
+#[test]
+fn editing_a_10_mb_file_round_trips_and_sees_the_servers_changes() {
+    if !enabled() {
+        return;
+    }
+    let _alone = timed();
+    let path: &[u8] = b"/home/carol/edit/data.bin";
+    in_target(
+        "rm -rf /home/carol/edit && mkdir /home/carol/edit \
+         && head -c 10M /dev/urandom > /home/carol/edit/data.bin && chown -R carol:carol /home/carol/edit",
+    );
+    let want = remote_sha256("/home/carol/edit/data.bin");
+    let dir = EditDir::new(
+        std::env::temp_dir().join(format!("terminax-edit-interop-{}", std::process::id())),
+    )
+    .unwrap();
+    let copy = dir.make(1).unwrap();
+    let q: Queue<SftpSession> = Queue::new(|_| {});
+    let (_c, s) = carol_sftp();
+    q.attach("carol", s.clone(), "carol@target:22");
+    let req = |direction, remote: &[u8], local: std::path::PathBuf| Request {
+        group: "carol".into(),
+        session: "carol@target".into(),
+        profile: None,
+        direction,
+        remote: remote.to_vec(),
+        local,
+    };
+    let stamp = || Stamp::from(&block(s.stat(path, true)).unwrap());
+    let base = stamp();
+
+    let down = q.add(req(Direction::Download, path, copy.clone()));
+    run_with_cuts(&q, down, 0, &mut Vec::new());
+    let local = copy.join("data.bin");
+    assert_eq!(sha256_file(&local), want, "the copy is byte for byte");
+
+    let mut w = Watch::new(local.clone()).unwrap();
+    let mut bytes = std::fs::read(&local).unwrap();
+    bytes.extend_from_slice(b"edited\n");
+    std::fs::write(&local, &bytes).unwrap();
+    assert!(w.poll().unwrap().is_none(), "just written");
+    let saved = w.poll().unwrap().expect("a save");
+    assert_eq!(
+        stamp(),
+        base,
+        "the server's file did not change: no question"
+    );
+    let up = q.add_with(
+        req(Direction::Upload, b"/home/carol/edit", local.clone()),
+        Some(Resolve::Overwrite),
+    );
+    run_with_cuts(&q, up, 0, &mut Vec::new());
+    w.uploaded(&saved);
+    assert_eq!(
+        remote_sha256("/home/carol/edit/data.bin"),
+        sha256_file(&local),
+        "the save is byte for byte"
+    );
+    assert!(w.poll().unwrap().is_none(), "uploaded once");
+
+    let base = stamp();
+    in_target("echo other >> /home/carol/edit/data.bin");
+    assert_ne!(stamp(), base, "someone else's change on the server is seen");
+
+    drop(dir);
+    assert!(!copy.exists(), "the copy is gone with the app");
+    in_target("rm -rf /home/carol/edit");
+}
+
 /// Uncut download through the engine against OpenSSH's own `sftp` client, same file.
 fn compare_with_openssh(
     q: &Queue<SftpSession>,
@@ -966,10 +1068,11 @@ fn server_stats_match_the_server_and_leave_nothing_behind() {
 
     // Nothing written on the server: no file newer than the mark outside /proc, /sys, /run, /dev
     // and the logs (sshd records the login there). Other tests running alongside write alice's
-    // shell history (which also touches her home folder's own time) and carol's transfers.
+    // shell history (which also touches her home folder's own time), her .Xauthority (sshd, for
+    // the X11 test) and carol's transfers.
     let newer = in_target(
         "find / -xdev \\( -path /proc -o -path /sys -o -path /run -o -path /dev -o -path /var/log \\) \
-         -prune -o -path /home/carol -prune -o -newer /tmp/.stats-mark ! -name .bash_history ! -path /home/alice -print 2>/dev/null; rm -f /tmp/.stats-mark",
+         -prune -o -path /home/carol -prune -o -newer /tmp/.stats-mark ! -name .bash_history ! -name .Xauthority ! -path /home/alice -print 2>/dev/null; rm -f /tmp/.stats-mark",
     );
     assert_eq!(newer.trim(), "", "files appeared on the server");
 
@@ -1022,4 +1125,236 @@ fn server_stats_match_the_server_and_leave_nothing_behind() {
         );
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+mod forwards {
+    use super::*;
+    use terminax_core::profile::{Forward, ForwardKind};
+    use terminax_core::ssh::forward::{Forwards, State, Status};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    fn fwd(kind: ForwardKind, listen_port: u16, host: &str, target_port: u16) -> Forward {
+        Forward {
+            kind,
+            listen_port,
+            all_interfaces: false,
+            target_host: host.into(),
+            target_port,
+        }
+    }
+
+    /// Start `f` on `c`, waiting until it listens.
+    fn listening(c: &Connected, f: Forward) -> Forwards {
+        let (tx, rx) = mpsc::channel::<Status>();
+        let fw = Forwards::new(c.link.clone(), Arc::new(move |s| drop(tx.send(s.clone()))));
+        fw.add(f).unwrap();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)).unwrap().state {
+                State::Listening => return fw,
+                State::Failed { reason } => panic!("{reason}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// The first bytes `port` sends after `send`, through SOCKS5 to `socks` if given.
+    fn first_bytes(port: u16, socks: Option<(&str, u16)>, send: &[u8]) -> String {
+        block(async {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            if let Some((host, p)) = socks {
+                // A SOCKS5 client written out by hand, independent of ours (net.rs).
+                s.write_all(&[5, 1, 0]).await.unwrap();
+                let mut r = [0u8; 2];
+                s.read_exact(&mut r).await.unwrap();
+                let mut req = vec![5, 1, 0, 3, host.len() as u8];
+                req.extend(host.as_bytes());
+                req.extend(p.to_be_bytes());
+                s.write_all(&req).await.unwrap();
+                let mut r = [0u8; 10];
+                s.read_exact(&mut r).await.unwrap();
+                assert_eq!(r[1], 0, "the server reached {host}:{p}");
+            }
+            s.write_all(send).await.unwrap();
+            let mut b = vec![0u8; 256];
+            let n = tokio::time::timeout(Duration::from_secs(10), s.read(&mut b))
+                .await
+                .unwrap()
+                .unwrap();
+            String::from_utf8_lossy(&b[..n]).into_owned()
+        })
+    }
+
+    #[test]
+    fn local_forward_reaches_a_service_inside_the_server() {
+        if !enabled() {
+            return;
+        }
+        let mut h = alice(&[Login::Key]);
+        h.key = Some(key(ED25519));
+        let (c, _rx) = up(connect(vec![h], None, no_prompts()));
+        let port = free_port();
+        let _fw = listening(&c, fwd(ForwardKind::Local, port, "127.0.0.1", 22));
+        let banner = first_bytes(port, None, b"");
+        assert!(banner.starts_with("SSH-2.0-OpenSSH"), "{banner:?}");
+    }
+
+    #[test]
+    fn remote_forward_reaches_a_listener_here() {
+        if !enabled() {
+            return;
+        }
+        // An echo server here, reached from inside the container.
+        let l = block(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let echo = l.local_addr().unwrap().port();
+        ssh::runtime().spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let (mut r, mut w) = s.split();
+                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                });
+            }
+        });
+        let mut h = alice(&[Login::Key]);
+        h.key = Some(key(ED25519));
+        let (mut c, rx) = up(connect(vec![h], None, no_prompts()));
+        let remote = 7000 + (std::process::id() % 1000) as u16;
+        let _fw = listening(&c, fwd(ForwardKind::Remote, remote, "127.0.0.1", echo));
+        // The arithmetic only happens on the far side of the forward, so an echoed command line
+        // cannot match.
+        let cmd = format!(
+            "exec 3<>/dev/tcp/127.0.0.1/{remote}; echo REMOTE-$((6*7)) >&3; head -1 <&3; exec 3>&-\n"
+        );
+        c.session.write(cmd.as_bytes()).unwrap();
+        let (out, _) = read_until(&c, &rx, "REMOTE-42", Duration::from_secs(10));
+        assert!(out.contains("REMOTE-42"), "{out}");
+    }
+
+    #[test]
+    fn dynamic_forward_serves_an_http_client() {
+        if !enabled() {
+            return;
+        }
+        // `web` resolves only on the containers' network: the server makes the connection.
+        let mut h = trusted(hop("127.0.0.1", JUMP, "alice", &[Login::Key]));
+        h.key = Some(key(ED25519));
+        let (c, _rx) = up(connect(vec![h], None, no_prompts()));
+        let port = free_port();
+        let _fw = listening(&c, fwd(ForwardKind::Dynamic, port, "", 0));
+        let reply = first_bytes(
+            port,
+            Some(("web", 8080)),
+            b"GET /hostname HTTP/1.0\r\nHost: web\r\n\r\n",
+        );
+        assert!(
+            reply.starts_with("HTTP/1.") && reply.contains(" 200 "),
+            "{reply:?}"
+        );
+    }
+}
+
+/// SSH and SFTP through a SOCKS5 proxy, without and with a login; a wrong proxy password
+/// never reaches the server (ADR 0013).
+#[test]
+fn through_a_socks5_proxy() {
+    if !enabled() {
+        return;
+    }
+    for proxy in [socks(None), socks(Some("proxy-pw"))] {
+        let mut h = alice(&[Login::Password]);
+        h.password = Some(Zeroizing::new(PASSWORD.into()));
+        let (c, rx) = up(connect_via(proxy, vec![h], None, no_prompts()));
+        let s = sftp_on(&c);
+        assert!(
+            !list(&s, b"/").unwrap().is_empty(),
+            "SFTP lists through the proxy"
+        );
+        drop(s);
+        shell_works(c, rx);
+    }
+    let mut h = alice(&[Login::Password]);
+    h.password = Some(Zeroizing::new(PASSWORD.into()));
+    let r = connect_via(socks(Some("wrong")), vec![h], None, no_prompts()).0;
+    assert!(r.is_err(), "a wrong proxy password must fail");
+}
+
+/// X11 forwarding (M7-03) to the Xvfb container's display 99 (cookie ab×16): xdpyinfo on the
+/// server reaches it through the Session, and a client that does not present the Session's
+/// fake cookie is refused. Untrusted needs a cookie the X server makes (SECURITY extension),
+/// which Xvfb does not honour; it runs against a real display when
+/// TERMINAX_X11_UNTRUSTED_DISPLAY names one (e.g. `:0`, with its usual XAUTHORITY).
+#[test]
+fn x11_forwarding_reaches_xvfb() {
+    if !enabled() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("terminax-x11-interop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Xauthority");
+    let mut auth = 0u16.to_be_bytes().to_vec(); // FamilyInternet, 127.0.0.1, display 99
+    for f in [
+        &[127u8, 0, 0, 1][..],
+        b"99",
+        b"MIT-MAGIC-COOKIE-1",
+        &[0xAB; 16],
+    ] {
+        auth.extend_from_slice(&(f.len() as u16).to_be_bytes());
+        auth.extend_from_slice(f);
+    }
+    // Xlib (and so xauth) looks a loopback display up as FamilyLocal under this host's name.
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    auth.extend_from_slice(&256u16.to_be_bytes());
+    for f in [
+        host.trim().as_bytes(),
+        b"99",
+        b"MIT-MAGIC-COOKIE-1",
+        &[0xAB; 16],
+    ] {
+        auth.extend_from_slice(&(f.len() as u16).to_be_bytes());
+        auth.extend_from_slice(f);
+    }
+    std::fs::write(&file, auth).unwrap();
+    let mut runs = vec![(true, "127.0.0.1:99".to_owned(), Some(file.clone()))];
+    match std::env::var("TERMINAX_X11_UNTRUSTED_DISPLAY") {
+        Ok(d) => runs.push((false, d, None)),
+        Err(_) => eprintln!("untrusted X11: set TERMINAX_X11_UNTRUSTED_DISPLAY to test it"),
+    }
+    for (trusted, display, cookies) in runs {
+        let x = terminax_core::x11::X11::prepare(Some(&display), trusted, cookies, |_| {})
+            .unwrap_or_else(|e| panic!("trusted={trusted}: {e}"));
+        let mut h = alice(&[Login::Password]);
+        h.password = Some(Zeroizing::new(PASSWORD.into()));
+        let (mut c, rx) = up(connect_x11(
+            Default::default(),
+            vec![h],
+            None,
+            no_prompts(),
+            Some(x),
+        ));
+        c.session
+            .write(b"xdpyinfo | grep -c 'vendor string'; XAUTHORITY=/dev/null xdpyinfo >/dev/null 2>&1; echo refused=$?; exit\n")
+            .unwrap();
+        let (out, _) = read_until(&c, &rx, "refused=", Duration::from_secs(20));
+        let (out2, _) = read_until(&c, &rx, "", Duration::from_secs(2));
+        let out = out + &out2;
+        assert!(
+            out.contains(&format!("X11 forwarding to {display}")),
+            "{out}"
+        );
+        assert!(
+            out.split(['\r', '\n']).any(|l| l == "1"),
+            "trusted={trusted}: xdpyinfo reached Xvfb: {out}"
+        );
+        assert!(out.contains("refused=1"), "no cookie, no display: {out}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

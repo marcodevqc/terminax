@@ -86,7 +86,9 @@ impl LocalShell {
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "Terminax");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-        match &spec.cwd {
+        // A folder from shell output (OSC 7, restored after a restart) is never a network
+        // path: on Windows even looking at one sends the user's credentials to its server.
+        match spec.cwd.as_deref().filter(|d| !is_network_path(d)) {
             Some(d) => cmd.cwd(d),
             None => {
                 if let Some(home) = home_dir() {
@@ -310,8 +312,30 @@ fn find_in_path(exe: &str) -> Option<std::path::PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// A UNC or device path (`\\server\share`, `//server/share`, `\\?\…`, in any mix of slashes).
+pub fn is_network_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 2 && matches!(b[0], b'/' | b'\\') && matches!(b[1], b'/' | b'\\')
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn network_paths_are_never_a_start_folder() {
+        for p in [
+            "//evil/share",
+            "\\\\evil\\share",
+            "/\\evil",
+            "\\/evil",
+            "\\\\?\\UNC\\x",
+        ] {
+            assert!(super::is_network_path(p), "{p}");
+        }
+        for p in ["/home/me", "C:\\Users\\me", "C:/Users", "/", "relative"] {
+            assert!(!super::is_network_path(p), "{p}");
+        }
+    }
+
     use super::*;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};

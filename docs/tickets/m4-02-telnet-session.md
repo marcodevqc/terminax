@@ -1,5 +1,7 @@
 # M4-02 Telnet Session
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** M4-01
 
 A terminal-style Session over Telnet, per ADR 0011.

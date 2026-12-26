@@ -1,5 +1,7 @@
 # M1-09 Terminal conformance suite and M1 sign-off
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M1-03, M1-05, M1-07, M1-08
 
 Turn the spec's release checks into something we can run again and again:

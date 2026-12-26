@@ -19,6 +19,12 @@ describe("command palette ranking", () => {
     ]);
   });
 
+  it("lists a Profile's variants only once typed for, under the Profile", () => {
+    const tor: Entry = { id: "variant:tor:b", kind: "variant", label: "prod-db through Tor", detail: "deploy@prod-db.example.net:22", run: noop };
+    expect(labels(rank([...entries, tor], "", []))).not.toContainEqual(expect.stringContaining("through Tor"));
+    expect(rank([...entries, tor], "prod-db", []).groups[0]!.items.map((i) => i.entry.label)).toEqual(["prod-db", "prod-db through Tor"]);
+  });
+
   it("ranks matches, lifts recent Profiles, and highlights the matched characters", () => {
     const r = rank(entries, "prod", []);
     expect(r.groups[0]!.items.map((i) => i.entry.label)).toEqual(["prod-db", "prod-web-1"]);
@@ -48,5 +54,10 @@ describe("command palette ranking", () => {
     expect(typed.groups[0]!.items).toHaveLength(LIMIT);
     expect(typed.more).toBe(500 - LIMIT);
     expect(rank(many, "host-499", []).more).toBe(0);
+  });
+  it("lists the Pane's Snippets after Recent, and finds one by its text", () => {
+    const snip: Entry = { id: "snippet:disk", kind: "snippet", label: "Disk use", detail: "df -h {{path:/}}", run: noop };
+    expect(labels(rank([...entries, snip], "", []))[0]).toBe("Snippets: Disk use");
+    expect(rank([...entries, snip], "df -h", []).groups[0]!.items[0]!.entry.id).toBe("snippet:disk");
   });
 });

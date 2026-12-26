@@ -1,13 +1,17 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { FollowShell } from "@/files/model";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { keysList, type KeyEntry } from "@/lib/ipc";
+import { pickDownloadFolder } from "@/files/ipc";
+import { LOG_NOTE } from "@/terminal/log-dialog";
 import { useStore } from "@/store";
-import { allFolders, fromForm, isFtp, jumpCandidates, loginRows, LOGINS, moveLogin, PROTOCOLS, toggleLogin, validate, withProtocol, type FormErrors, type Profile, type ProfileForm, type Protocol } from "./model";
+import { ForwardsField, RouteField } from "./route-fields";
+import { LoginMethods } from "./login-methods";
+import { SerialFields } from "./serial-fields";
+import { defaultDesktop, defaultSerial, allFolders, fromForm, isDesktop, isFtp, isPlain, jumpCandidates, PROTOCOLS, validate, withProtocol, type FormErrors, type Profile, type ProfileForm, type Protocol } from "./model";
 
 export const SWATCHES = ["#e06c75", "#d19a66", "#e5c07b", "#98c379", "#56b6c2", "#61afef", "#c678dd", "#abb2bf"];
 
@@ -83,10 +87,15 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
   };
 
   const jumps = jumpCandidates(profiles, f.id);
-  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow`, protocol: `${id}-protocol`, stats: `${id}-stats` };
+  const ids = { name: `${id}-name`, host: `${id}-host`, port: `${id}-port`, user: `${id}-user`, key: `${id}-key`, logins: `${id}-logins`, jump: `${id}-jump`, folder: `${id}-folder`, tags: `${id}-tags`, follow: `${id}-follow`, protocol: `${id}-protocol`, stats: `${id}-stats`, shared: `${id}-shared`, log: `${id}-log`, logFolder: `${id}-logfolder`, x11: `${id}-x11`, domain: `${id}-domain`, nla: `${id}-nla`, clipboard: `${id}-clipboard`, viewOnly: `${id}-viewonly` };
+  const desktop = isDesktop(f.protocol);
+  const d = f.desktop ?? defaultDesktop(f.protocol);
+  const setD = (patch: Partial<typeof d>) => set("desktop", { ...d, ...patch });
   const ssh = f.protocol === "ssh";
   const serverStats = useStore((s) => s.config.terminal.server_stats);
-  const plain = f.protocol === "telnet" || f.protocol === "ftp";
+  const logins = useStore((s) => s.logins) ?? [];
+  const shared = f.login_id ? logins.find((l) => l.id === f.login_id) : undefined;
+  const plain = isPlain(f.protocol);
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -112,6 +121,9 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
             </Select>
           </Field>
 
+          {f.protocol === "serial" ? (
+            <SerialFields spec={f.serial ?? defaultSerial()} error={errors.serial} onChange={(serial) => update({ ...f, serial, host: serial.port })} />
+          ) : (
           <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-[var(--space-sm)]">
             <Field id={ids.host} label="Host" error={errors.host}>
               <Input id={ids.host} value={f.host} onChange={(e) => set("host", e.target.value)} placeholder="server.example.com" spellCheck={false} autoComplete="off" required className="font-mono" {...described(ids.host, errors.host)} />
@@ -120,14 +132,47 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
               <Input id={ids.port} value={f.port} onChange={(e) => set("port", e.target.value)} inputMode="numeric" autoComplete="off" className="font-mono tabular-nums" {...described(ids.port, errors.port)} />
             </Field>
           </div>
+          )}
 
-          {f.protocol === "telnet" ? (
+          {ssh && !!logins.length && (
+            <Field id={ids.shared} label="Login" hint={shared ? `User, login methods and key come from the Login “${shared.name}”. Change them there, in the Vault Tab, for every Profile that uses it.` : "A Login shares one user, login methods and key between Profiles."}>
+              <Select
+                value={shared?.id ?? "__own"}
+                onValueChange={(v) => {
+                  const l = logins.find((x) => x.id === v);
+                  update(l ? { ...f, login_id: l.id, user: l.user, logins: l.logins, key: l.key } : { ...f, login_id: null });
+                }}
+              >
+                <SelectTrigger id={ids.shared} className="w-full" aria-describedby={`${ids.shared}-hint`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__own">Its own, set below</SelectItem>
+                  {logins.map((l) => (
+                    <SelectItem key={l.id} value={l.id}>
+                      {l.name} ({l.user})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
+
+          <fieldset disabled={!!shared} className="contents">
+          {f.protocol === "serial" ? null : f.protocol === "telnet" ? (
             <p className="text-muted-foreground">The server asks for your user name and password in the terminal. Terminax never types them for you over Telnet.</p>
+          ) : f.protocol === "vnc" ? (
+            <p className="text-muted-foreground">VNC asks only for the desktop's password, when you connect. You can save it in the Vault then.</p>
           ) : (
           <div className="grid grid-cols-2 gap-[var(--space-sm)]">
             <Field id={ids.user} label="User" error={errors.user}>
-              <Input id={ids.user} value={f.user} onChange={(e) => set("user", e.target.value)} placeholder={ssh ? "Your local user name" : f.logins[0] === "anonymous" ? "anonymous" : "Required"} spellCheck={false} autoComplete="off" className="font-mono" {...described(ids.user, errors.user)} />
+              <Input id={ids.user} value={f.user} onChange={(e) => set("user", e.target.value)} placeholder={ssh ? "Your local user name" : desktop ? "Asked when connecting" : f.logins[0] === "anonymous" ? "anonymous" : "Required"} spellCheck={false} autoComplete="off" className="font-mono" {...described(ids.user, errors.user)} />
             </Field>
+            {desktop && (
+            <Field id={ids.domain} label="Domain" error={errors.domain}>
+              <Input id={ids.domain} value={d.domain} onChange={(e) => setD({ domain: e.target.value })} placeholder="None" spellCheck={false} autoComplete="off" className="font-mono" {...described(ids.domain, errors.domain)} />
+            </Field>
+            )}
             {ssh && (
             <Field id={ids.key} label="Key" error={errors.key} hint={keys.length ? undefined : "Add keys in the Vault tab."}>
               <Select value={f.key ?? "__none"} onValueChange={(v) => set("key", v === "__none" ? null : v)}>
@@ -170,33 +215,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
           {ssh && (
           <fieldset className="grid gap-[var(--space-3xs)]" aria-describedby={errors.logins ? `${ids.logins}-err` : `${ids.logins}-hint`}>
             <legend className="mb-[var(--space-3xs)] text-foreground">Log in with</legend>
-            <ol className="m-0 grid list-none rounded-[var(--radius-sm)] border border-border p-0">
-              {loginRows(f.logins).map(({ login, on }, i) => {
-                const label = LOGINS.find(([l]) => l === login)![1];
-                const pos = f.logins.indexOf(login);
-                return (
-                  <li key={login} className="flex items-center gap-[var(--space-xs)] border-border px-[var(--space-sm)] py-[var(--space-3xs)] not-first:border-t">
-                    <label className="flex flex-1 items-center gap-[var(--space-xs)]">
-                      <input
-                        type="checkbox"
-                        checked={on}
-                        onChange={() => set("logins", toggleLogin(f.logins, login))}
-                        aria-invalid={errors.logins && i === 0 ? true : undefined}
-                        className="size-4 accent-[var(--color-accent)]"
-                      />
-                      <span className={on ? "text-foreground" : "text-muted-foreground"}>{label}</span>
-                    </label>
-                    {on && <span className="font-mono text-muted-foreground tabular-nums">{pos + 1}</span>}
-                    <Button type="button" variant="ghost" size="icon-sm" aria-label={`Try ${label} earlier`} disabled={!on || pos === 0} className={on ? undefined : "invisible"} onClick={() => set("logins", moveLogin(f.logins, login, -1))}>
-                      <ChevronUp aria-hidden />
-                    </Button>
-                    <Button type="button" variant="ghost" size="icon-sm" aria-label={`Try ${label} later`} disabled={!on || pos === f.logins.length - 1} className={on ? undefined : "invisible"} onClick={() => set("logins", moveLogin(f.logins, login, 1))}>
-                      <ChevronDown aria-hidden />
-                    </Button>
-                  </li>
-                );
-              })}
-            </ol>
+            <LoginMethods value={f.logins} onChange={(v) => set("logins", v)} invalid={!!errors.logins} />
             {errors.logins ? (
               <p id={`${ids.logins}-err`} className="text-[var(--color-error)]">
                 {errors.logins}
@@ -208,12 +227,13 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
             )}
           </fieldset>
           )}
+          </fieldset>
 
           <Field id={ids.name} label="Name" error={errors.name} hint="Shown in the sidebar and on the Tab. Empty uses the host.">
             <Input id={ids.name} value={f.name} onChange={(e) => set("name", e.target.value)} placeholder={f.host.trim() || "prod-web-1"} autoComplete="off" {...described(ids.name, errors.name, true)} />
           </Field>
 
-          <div className={ssh ? "grid grid-cols-2 gap-[var(--space-sm)]" : "grid"}>
+          <div className={ssh || desktop ? "grid grid-cols-2 gap-[var(--space-sm)]" : "grid"}>
             <Field id={ids.folder} label="Folder" error={errors.folder}>
               <Input id={ids.folder} value={f.folder} onChange={(e) => set("folder", e.target.value)} list={`${id}-folders`} placeholder="None" autoComplete="off" {...described(ids.folder, errors.folder)} />
               <datalist id={`${id}-folders`}>
@@ -222,7 +242,7 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
                 ))}
               </datalist>
             </Field>
-            {ssh && (
+            {(ssh || desktop) && (
             <Field id={ids.jump} label="Jump Host">
               <Select value={f.jump ?? "__none"} onValueChange={(v) => set("jump", v === "__none" ? null : v)}>
                 <SelectTrigger id={ids.jump} className="w-full">
@@ -241,6 +261,21 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
             )}
           </div>
 
+          {f.protocol !== "serial" && <RouteField route={f.route} protocol={f.protocol} errors={errors} onChange={(r) => set("route", r)} />}
+
+          {desktop && (
+            <fieldset className="grid gap-[var(--space-2xs)]">
+              <legend className="mb-[var(--space-3xs)] text-foreground">Desktop</legend>
+              {f.protocol === "rdp" && (
+                <Check id={ids.nla} checked={d.nla} onChange={(nla) => setD({ nla })} label="Network Level Authentication" hint={d.nla ? "The password is checked before the server shows its login screen." : "Off: the server shows its login screen to anyone who connects. Only for servers that cannot do NLA."} />
+              )}
+              <Check id={ids.clipboard} checked={d.clipboard} onChange={(clipboard) => setD({ clipboard })} label="Share the clipboard" hint={f.protocol === "vnc" ? "Copied text goes both ways, unencrypted like the rest of VNC: whatever you copy, a password too, is sent when the Pane gets focus. Never in a Burner Session." : "Copied text goes both ways. Never in a Burner Session."} />
+              {f.protocol === "vnc" && <Check id={ids.viewOnly} checked={d.view_only} onChange={(view_only) => setD({ view_only })} label="View only" hint="Watch the desktop; no keys or pointer are sent." />}
+            </fieldset>
+          )}
+
+          {ssh && <ForwardsField forwards={f.forwards ?? []} error={errors.forwards} shown={tried} onChange={(fw) => set("forwards", fw)} />}
+
           {ssh && (
           <>
           <Field id={ids.follow} label="Set up folder following after login" hint="Types a line into the shell so the File Panel can follow cd. It stays out of the shell history.">
@@ -252,6 +287,19 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
                 <SelectItem value="__none">No</SelectItem>
                 <SelectItem value="bash">Yes, the shell is bash</SelectItem>
                 <SelectItem value="zsh">Yes, the shell is zsh</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+
+          <Field id={ids.x11} label="Forward X11" hint={f.x11?.trusted ? "Remote windows get full access to your display: they can read keystrokes and screen of every window. Only for servers you trust completely." : "Remote programs open windows on your screen. Untrusted keeps them from reading other windows; it needs xauth here."}>
+            <Select value={!f.x11 ? "off" : f.x11.trusted ? "trusted" : "untrusted"} onValueChange={(v) => set("x11", v === "off" ? null : { trusted: v === "trusted" })}>
+              <SelectTrigger id={ids.x11} className="w-full" aria-describedby={`${ids.x11}-hint`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">Off</SelectItem>
+                <SelectItem value="untrusted">On, untrusted</SelectItem>
+                <SelectItem value="trusted">On, trusted</SelectItem>
               </SelectContent>
             </Select>
           </Field>
@@ -267,6 +315,34 @@ export function ProfileDialog({ initial, mode, onClose }: { initial: ProfileForm
               </SelectContent>
             </Select>
           </Field>
+          </>
+          )}
+
+          {!isFtp(f.protocol) && !desktop && (
+          <>
+          <Field id={ids.log} label="Session log" hint={`Saves what each Session from this Profile shows, never a Burner one. ${LOG_NOTE}`}>
+            <Select value={!f.log ? "off" : f.log.raw ? "raw" : f.log.stamps ? "stamps" : "plain"} onValueChange={(v) => set("log", v === "off" ? null : { folder: f.log?.folder ?? "", raw: v === "raw", stamps: v === "stamps" })}>
+              <SelectTrigger id={ids.log} className="w-full" aria-describedby={`${ids.log}-hint`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">Off</SelectItem>
+                <SelectItem value="plain">Plain text</SelectItem>
+                <SelectItem value="stamps">Plain text, each line timed</SelectItem>
+                <SelectItem value="raw">Raw, for replay</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          {f.log && (
+            <Field id={ids.logFolder} label="Log folder" error={errors.log}>
+              <div className="flex gap-[var(--space-2xs)]">
+                <Input id={ids.logFolder} className="font-mono" value={f.log.folder} onChange={(e) => set("log", { ...f.log!, folder: e.target.value })} spellCheck={false} autoComplete="off" {...described(ids.logFolder, errors.log, false)} />
+                <Button type="button" variant="outline" onClick={() => void pickDownloadFolder(f.log!.folder || null).then((d) => d && set("log", { ...f.log!, folder: d }))}>
+                  Choose…
+                </Button>
+              </div>
+            </Field>
+          )}
           </>
           )}
 
@@ -346,5 +422,19 @@ export function DeleteDialog({ profile, onClose, onDeleted }: { profile: Profile
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function Check({ id, checked, onChange, label, hint }: { id: string; checked: boolean; onChange: (v: boolean) => void; label: string; hint: string }) {
+  return (
+    <div className="grid grid-cols-[auto_1fr] items-start gap-x-[var(--space-xs)]">
+      <input id={id} type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} aria-describedby={`${id}-hint`} className="mt-[3px] size-4 accent-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-focus)]" />
+      <label htmlFor={id} className="text-foreground">
+        {label}
+      </label>
+      <p id={`${id}-hint`} className="col-start-2 text-muted-foreground">
+        {hint}
+      </p>
+    </div>
   );
 }

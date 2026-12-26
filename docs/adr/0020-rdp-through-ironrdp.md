@@ -1,0 +1,10 @@
+# RDP through IronRDP, drawn on a canvas
+
+MobaXterm and Xshell 8 open RDP in a Tab. Writing RDP ourselves is out of reach (MS-RDPBCGR and its codecs run to thousands of pages), and FreeRDP is C with a large attack surface behind an FFI. IronRDP is Rust, MIT/Apache-2.0, maintained by Devolutions, and splits the protocol into crates we can take one by one: the connector (negotiation, CredSSP, licensing, capabilities), the session (fast-path, bitmap codecs), input, clipboard and display control. Terminax uses it over its own dial seam (ADR 0013), so a Jump Host, SOCKS5 and Tor all carry RDP, and over its own TLS: the certificate is pinned like a host key (trusted on first use, ADR 0010's `tls-sha256` entry) rather than checked against a CA, because RDP servers almost always present a self-signed one. NLA (CredSSP) is on by default and then never quietly given up for plain TLS; turning it off is a Profile setting, for xrdp and old servers. The desktop is decoded in the backend into an RGBA image; dirty rectangles go to the Pane over a Tauri channel as raw bytes, one batch at a time, the next only after the Pane acknowledges the last, so a slow canvas slows the server instead of filling memory. We rejected FreeRDP through FFI (memory safety), a browser RDP client in the webview (it would need a WebSocket gateway, a listening port), and launching the system's mstsc (not in a Tab, not on Linux, and no Proxy Routes).
+
+## Consequences
+
+- IronRDP's `connect_finalize` future is not Send, so the handshake runs on its own current-thread runtime; the session itself runs on the shared one.
+- xrdp before 0.10 signs licensing with a key under 512 bits, which IronRDP refuses; Terminax says to update xrdp.
+- No Kerberos (NLA uses NTLM), audio, drive or printer redirection, RemoteApp or gateway in this release; the clipboard is text only, capped at 1 MiB, and off for Burner Sessions.
+- Interop runs against xrdp in CI (`scripts/conformance/desktop-interop.sh`); Windows servers are a release hand check.

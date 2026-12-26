@@ -1,0 +1,9 @@
+# Proxy Routes go through one dial function, and the proxy resolves names
+
+Every protocol reaches the network through one function in `terminax-core`, `net::dial(route, host, port)`. It returns a byte stream: a direct TCP connection, a SOCKS5 connection, or a Tor stream (ADR 0014). SSH (and so SFTP and Server Stats on its connection), FTP and FTPS (control and every data connection, through the `passive_stream_builder` ADR 0010 kept for this) and Telnet all call it, so a Proxy Route covers a whole Session and cannot be bypassed by one code path forgetting it. A Profile has at most one Proxy Route. With Jump Hosts, the route carries the first hop only, and the later hops travel inside SSH as before. Through a proxy, the host name goes to the proxy as a name (SOCKS5 address type 3) and is never resolved on this machine, so a routed Session makes no local DNS query that would reveal the host. A Profile that names an IP address sends the address. SOCKS5 (RFC 1928, with RFC 1929 username and password) is written in-house: the client handshake is about a hundred lines, and dynamic port forwarding needs a SOCKS5 server, which can share the same message parsing. A SOCKS5 password is a Vault secret, like a login password. We rejected `tokio-socks` (client only, so the server half would still be ours) and `ProxyCommand` (it runs a local program built from Profile text, which import must never turn into code execution; it stays refused).
+
+## Consequences
+
+- A failed proxy is reported as the proxy's fault ("The SOCKS5 proxy refused the connection: …"), not as the host's.
+- The Known Host for a routed Profile is still keyed by the Profile's host and port, so the route can change without asking about trust again.
+- FTP active mode stays out: it would need an inbound connection, which no proxy offers.

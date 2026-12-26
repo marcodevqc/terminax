@@ -1,5 +1,7 @@
 # M1-02 Local shell end to end in one Pane
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M1-01
 
 The first real vertical slice. In `terminax-core`:

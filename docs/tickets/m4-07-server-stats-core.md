@@ -1,5 +1,7 @@
 # M4-07 Server Stats core
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** none
 
 The data behind Server Stats, per ADR 0012, in `terminax-core`.

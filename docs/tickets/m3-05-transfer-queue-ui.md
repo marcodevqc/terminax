@@ -1,5 +1,7 @@
 # M3-05 Transfer Queue and drag and drop
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** M3-02, M3-04
 
 - Drag files or folders from the desktop onto the File Panel to upload into the folder shown (or onto a folder row). Download with the context menu or Ctrl+Shift+S: choose a local folder (native dialog), last one remembered.

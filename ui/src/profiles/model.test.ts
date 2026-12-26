@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blank, buildTree, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, toggleLogin, validate, withProtocol, type Profile } from "./model";
+import { address, defaultDesktop, serialPortOk, blank, buildTree, defaultSerial, forwardError, forwardText, fromForm, jumpCandidates, loginRows, moveLogin, moveToFolder, OWN_TOR, parseQuick, routeChoice, routeLabel, sessionRoute, toggleLogin, validate, withProtocol, bulkApply, groupLogins, MIXED, shared, type Forward, type Profile, type SharedLogin } from "./model";
 
 const form = (over: Partial<ReturnType<typeof blank>> = {}) => ({ ...blank(), host: "prod.example.com", ...over });
 
@@ -10,6 +10,14 @@ const p = (id: string, name: string, folder = "", tags: string[] = []): Profile 
 describe("Profile validation", () => {
   it("accepts a host with the default port", () => {
     expect(validate(form())).toEqual({});
+  });
+
+  it("a Session log needs a full folder path, and FTP Profiles have none", () => {
+    expect(validate(form({ log: { folder: "", raw: false, stamps: false } })).log).toBeDefined();
+    expect(validate(form({ log: { folder: "logs", raw: false, stamps: false } })).log).toBeDefined();
+    expect(validate(form({ log: { folder: "/var/log/me", raw: false, stamps: false } })).log).toBeUndefined();
+    expect(validate(form({ log: { folder: "C:\\Logs", raw: true, stamps: false } })).log).toBeUndefined();
+    expect(withProtocol(form({ log: { folder: "/l", raw: false, stamps: false } }), "ftp").log).toBeNull();
   });
 
   it("requires a host without spaces or a leading dash", () => {
@@ -133,5 +141,168 @@ describe("Protocols", () => {
   it("offers only SSH Profiles as Jump Hosts", () => {
     const all = [p("a", "a"), { ...p("t", "t"), protocol: "telnet" as const }];
     expect(jumpCandidates(all, "x").map((x) => x.id)).toEqual(["a"]);
+  });
+});
+
+describe("routes", () => {
+  const socks = { kind: "socks5" as const, host: "proxy.lan", port: 1080, user: "", ownTor: false };
+
+  it("checks the proxy like the backend does", () => {
+    expect(validate(form({ route: socks }))).toEqual({});
+    expect(validate(form({ route: { ...socks, host: "a b" } })).proxyHost).toBeDefined();
+    expect(validate(form({ route: { ...socks, port: 0 } })).proxyPort).toBeDefined();
+    expect(validate(form({ route: { ...socks, user: "a b" } })).proxyUser).toBeDefined();
+  });
+
+  it("sends onion addresses through Tor only, and FTP never through the built-in client", () => {
+    expect(validate(form({ host: "abc.onion" })).route).toBeDefined();
+    expect(validate(form({ host: "abc.onion", route: { kind: "tor" } }))).toEqual({});
+    expect(validate(form({ host: "abc.onion", route: OWN_TOR }))).toEqual({});
+    expect(validate(withProtocol(form({ route: { kind: "tor" } }), "ftp")).route).toBeUndefined();
+    expect(validate({ ...withProtocol(form(), "ftp"), route: { kind: "tor" } }).route).toBeDefined();
+  });
+
+  it("a Session goes the way the backend sends it", () => {
+    const jump = { ...p("j", "bastion"), route: socks };
+    const dest = { ...p("d", "app"), jump: "j" };
+    expect(sessionRoute(dest, [jump, dest])).toEqual(socks);
+    expect(sessionRoute(dest, [jump, dest], true)).toEqual({ kind: "tor" });
+    expect(sessionRoute({ ...dest, route: { kind: "tor" } }, [jump, dest])).toEqual({ kind: "tor" });
+    expect(sessionRoute(p("x", "plain"), null)).toEqual({ kind: "direct" });
+    const loop = { ...p("l", "loop"), jump: "l" };
+    expect(sessionRoute(loop, [loop])).toEqual({ kind: "direct" });
+  });
+
+  it("names each route for the status bar", () => {
+    expect([undefined, { kind: "tor" } as const, OWN_TOR, socks].map(routeLabel)).toEqual([null, "via Tor", "via own Tor", "via proxy.lan:1080"]);
+    expect([undefined, { kind: "tor" } as const, OWN_TOR, socks].map(routeChoice)).toEqual(["direct", "tor", "own-tor", "socks5"]);
+  });
+});
+
+describe("quick connect", () => {
+  it("reads user@host:port, with IPv6 in brackets", () => {
+    expect(parseQuick("root@10.0.0.5:2222", "ssh")).toMatchObject({ user: "root", host: "10.0.0.5", port: 2222, protocol: "ssh" });
+    expect(parseQuick("box", "telnet")).toMatchObject({ user: "", host: "box", port: 23, logins: [] });
+    expect(parseQuick("me@[::1]:22", "ssh")).toMatchObject({ host: "::1", port: 22 });
+  });
+
+  it("says what is wrong instead", () => {
+    for (const bad of ["", "a b", "me@host:0", "me@host:99999", "-oProxyCommand=x", "x.onion"]) expect(typeof parseQuick(bad, "ssh"), bad).toBe("string");
+  });
+});
+
+describe("forwards", () => {
+  const f = (over: Partial<Forward> = {}): Forward => ({ kind: "local", listenPort: 8080, allInterfaces: false, targetHost: "db", targetPort: 5432, ...over });
+
+  it("needs a target except for dynamic forwards", () => {
+    expect(forwardError(f())).toBeNull();
+    expect(forwardError(f({ targetHost: "" }))).not.toBeNull();
+    expect(forwardError(f({ targetPort: 70000 }))).not.toBeNull();
+    expect(forwardError(f({ listenPort: 0 }))).not.toBeNull();
+    expect(forwardError(f({ kind: "dynamic", targetHost: "", targetPort: 0 }))).toBeNull();
+  });
+
+  it("are for SSH only, and marked when one is wrong", () => {
+    expect(validate(form({ forwards: [f()] }))).toEqual({});
+    expect(validate(form({ forwards: [f({ targetHost: "" })] })).forwards).toBeDefined();
+    expect(withProtocol(form({ forwards: [f()] }), "telnet").forwards).toEqual([]);
+  });
+
+  it("read as ssh writes them", () => {
+    expect(forwardText(f())).toBe("-L 8080:db:5432");
+    expect(forwardText(f({ kind: "remote", allInterfaces: true }))).toBe("-R *:8080:db:5432");
+    expect(forwardText(f({ kind: "dynamic" }))).toBe("-D 8080");
+  });
+});
+
+describe("editing many Profiles", () => {
+  const a: Profile = { ...p("a", "web1", "Prod", ["web", "eu"]), color: "#d9a441", stats: true };
+  const b: Profile = { ...p("b", "web2", "Prod", ["eu", "web"]), color: null, route: { kind: "tor" } };
+  const ftp: Profile = { ...p("f", "files", "Prod"), protocol: "ftp", port: 21 };
+
+  it("shows shared values, and mixed ones as mixed", () => {
+    expect(shared([a, b], "folder")).toBe("Prod");
+    expect(shared([a, b], "tags")).toEqual(["web", "eu"]);
+    expect(shared([a, b], "color")).toBe(MIXED);
+    expect(shared([a, b], "route")).toBe(MIXED);
+  });
+
+  it("changes only the fields edited, leaving every other one exactly as it was", () => {
+    const [na, nb] = bulkApply([a, b], { folder: " Staging " });
+    expect(na).toEqual({ ...a, folder: "Staging" });
+    expect(nb).toEqual({ ...b, folder: "Staging" });
+    expect(bulkApply([a, b], {})).toEqual([a, b]);
+  });
+
+  it("a Login goes to SSH Profiles only and brings its fields; Tor never to FTP", () => {
+    const ops: SharedLogin = { id: "ops", name: "Ops", user: "root", logins: ["agent"], key: null };
+    const [na, nf] = bulkApply([a, ftp], { login_id: "ops", route: { kind: "tor" } }, [ops]);
+    expect(na).toMatchObject({ login_id: "ops", user: "root", logins: ["agent"], route: { kind: "tor" } });
+    expect(nf).toEqual(ftp);
+    const [own] = bulkApply([na!], { login_id: null }, [ops]);
+    expect(own).toMatchObject({ login_id: null, user: "root" });
+  });
+
+  it("groups imported Profiles that share a user and login into one Login", () => {
+    const c = { ...p("c", "db"), user: "admin" };
+    const { logins, profiles } = groupLogins([a, b, c, ftp]);
+    expect(logins).toHaveLength(1);
+    expect(logins[0]).toMatchObject({ name: "deploy", user: "deploy", logins: ["password"] });
+    expect(profiles.map((x) => x.login_id ?? null)).toEqual([logins[0]!.id, logins[0]!.id, null, null]);
+    expect(groupLogins([a, b], logins).logins).toHaveLength(0);
+  });
+});
+
+describe("Serial Profiles (M7-02)", () => {
+  it("validate the line, not a host, and drop network-only fields", () => {
+    const f = withProtocol({ ...blank(), name: "console", host: "x", logins: ["password"] }, "serial");
+    expect(f.logins).toEqual([]);
+    expect(validate(f).serial).toMatch(/port/);
+    const ok = { ...f, serial: defaultSerial("/dev/ttyUSB0") };
+    expect(validate(ok)).toEqual({});
+    const p = fromForm(ok);
+    expect(p.host).toBe("/dev/ttyUSB0");
+    expect(address(p)).toBe("serial:///dev/ttyUSB0 115200 8N1");
+    expect(validate({ ...ok, serial: { ...ok.serial, baud: 0 } }).serial).toMatch(/baud/);
+    expect(withProtocol(ok, "ssh").serial).toBeNull();
+  });
+});
+
+it("accepts only device paths as serial ports", () => {
+  for (const ok of ["/dev/ttyUSB0", "COM3", "com10", "\\\\.\\COM12"]) expect(serialPortOk(ok)).toBe(true);
+  for (const bad of ["\\\\host\\share", "UNC\\host\\x", "/etc/passwd", "/dev/../etc", "/dev/x\\..\\..\\UNC\\h\\s", "COM0", "COM1234", "//h/s"]) expect(serialPortOk(bad)).toBe(false);
+});
+
+it("X11 forwarding is for SSH only", () => {
+  const f = { ...blank(), host: "h", x11: { trusted: false } };
+  expect(withProtocol(f, "telnet").x11).toBeNull();
+  expect(withProtocol(f, "serial").x11).toBeNull();
+  expect(withProtocol(f, "ssh").x11).toEqual({ trusted: false });
+});
+
+describe("desktop Profiles", () => {
+  const ssh = { ...blank(), host: "box", user: "ann", key: "k1", forwards: [{ kind: "local" as const, listenPort: 1, allInterfaces: false, targetHost: "h", targetPort: 2 }] };
+
+  it("RDP keeps the user and Jump Host, drops what only SSH uses, and gets desktop settings", () => {
+    const f = withProtocol({ ...ssh, jump: "j" }, "rdp");
+    expect([f.port, f.user, f.jump, f.key, f.logins, f.forwards]).toEqual(["3389", "ann", "j", null, [], []]);
+    expect(f.desktop).toEqual({ domain: "", nla: true, clipboard: true, view_only: false });
+    expect(validate(f)).toEqual({});
+    expect(validate({ ...f, desktop: { ...f.desktop!, domain: "CORP LAN" } }).domain).toBeTruthy();
+  });
+
+  it("VNC has no user, domain or NLA off, and leaving desktops drops the settings", () => {
+    const f = withProtocol({ ...withProtocol(ssh, "rdp"), desktop: { domain: "CORP", nla: false, clipboard: true, view_only: false } }, "vnc");
+    expect([f.port, f.user, f.desktop]).toEqual(["5900", "", { domain: "", nla: true, clipboard: false, view_only: false }]);
+    expect(validate({ ...f, user: "x" }).user).toBeTruthy();
+    expect(withProtocol(f, "ssh").desktop).toBeNull();
+  });
+});
+
+describe("desktop defaults", () => {
+  it("a VNC Profile without settings keeps the clipboard off when another switch changes", () => {
+    const d = defaultDesktop("vnc");
+    expect({ ...d, view_only: true }.clipboard).toBe(false);
+    expect(defaultDesktop("rdp").clipboard).toBe(true);
   });
 });

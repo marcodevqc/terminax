@@ -26,6 +26,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
+use crate::net::{self, Via};
 use crate::sftp::{Entry, FileSession, FsError, FsResult, Kind, MAX_CHUNK, Reason, basename, join};
 use crate::ssh::{Failure, TLS_PREFIX};
 
@@ -151,6 +152,8 @@ pub struct Target {
     pub user: Option<String>,
     pub password: Zeroizing<String>,
     pub known: Option<String>,
+    /// The Proxy Route, for the control and every data connection.
+    pub via: Via,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -209,10 +212,55 @@ struct Open {
 /// Trusts exactly the certificate the user trusted, like an SSH host key (ADR 0010). The
 /// handshake signature is still checked, so the certificate alone proves nothing.
 #[derive(Debug)]
-struct Pinned {
+pub(crate) struct Pinned {
     known: Option<String>,
     seen: Mutex<Option<String>>,
     provider: Arc<CryptoProvider>,
+}
+
+impl Pinned {
+    pub(crate) fn new(known: Option<String>) -> Arc<Self> {
+        // The ring provider has no post-quantum key exchange; FTPS and RDP servers do not offer one either.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        Arc::new(Self {
+            known,
+            seen: Mutex::new(None),
+            provider,
+        })
+    }
+
+    /// A client config that trusts only this certificate.
+    pub(crate) fn config(self: &Arc<Self>) -> rustls::ClientConfig {
+        rustls::ClientConfig::builder_with_provider(self.provider.clone())
+            .with_safe_default_protocol_versions()
+            .expect("ring supports the default versions")
+            .dangerous()
+            .with_custom_certificate_verifier(self.clone())
+            .with_no_client_auth()
+    }
+
+    /// Why the handshake failed, when it was the certificate: not trusted yet, or changed.
+    pub(crate) fn failure(&self, host: &str, port: u16) -> Option<Failure> {
+        let seen = self.seen.lock().unwrap().clone()?;
+        match &self.known {
+            None => Some(Failure::UnknownHost {
+                host: host.into(),
+                port,
+                key_type: "TLS certificate".into(),
+                fingerprint: shown(&seen[TLS_PREFIX.len()..]),
+                key: seen,
+            }),
+            Some(known) if &seen != known => Some(Failure::ChangedHost {
+                host: host.into(),
+                port,
+                key_type: "TLS certificate".into(),
+                fingerprint: shown(&seen[TLS_PREFIX.len()..]),
+                known_fingerprint: shown(known.strip_prefix(TLS_PREFIX).unwrap_or(known)),
+            }),
+            Some(_) => None,
+        }
+    }
 }
 
 fn sha256_hex(der: &[u8]) -> String {
@@ -383,30 +431,18 @@ fn now() -> u32 {
         .map_or(0, |d| d.as_secs() as u32)
 }
 
-async fn tcp(host: &str, port: u16) -> io::Result<TcpStream> {
-    let s = tokio::time::timeout(TIMEOUT, TcpStream::connect((host, port)))
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("{host} did not answer within 15 seconds"),
-            )
-        })??;
-    let _ = s.set_nodelay(true);
-    Ok(s)
-}
-
-/// Data connections, with a timeout. The address is already the control connection's.
+/// Data connections, with a timeout, on the Session's route (ADR 0013).
 fn passive(
+    via: Via,
+    host: String,
     addr: SocketAddr,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = suppaftp::FtpResult<TcpStream>> + Send + Sync>,
 > {
     Box::pin(async move {
-        match tokio::time::timeout(TIMEOUT, TcpStream::connect(addr)).await {
-            Ok(r) => r.map_err(FtpError::ConnectionError),
-            Err(_) => Err(FtpError::ConnectionError(io::ErrorKind::TimedOut.into())),
-        }
+        net::dial_data(&via, &host, addr)
+            .await
+            .map_err(FtpError::ConnectionError)
     })
 }
 
@@ -430,25 +466,11 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
         },
     };
     let tls_fail = |e: FtpError| match &cfg.tls {
-        Some(pin) => match (pin.seen.lock().unwrap().clone(), &t.known) {
-            (Some(seen), None) => Failure::UnknownHost {
-                host: t.host.clone(),
-                port: t.port,
-                key_type: "TLS certificate".into(),
-                fingerprint: shown(&seen[TLS_PREFIX.len()..]),
-                key: seen,
-            },
-            (Some(seen), Some(known)) if &seen != known => Failure::ChangedHost {
-                host: t.host.clone(),
-                port: t.port,
-                key_type: "TLS certificate".into(),
-                fingerprint: shown(&seen[TLS_PREFIX.len()..]),
-                known_fingerprint: shown(known.strip_prefix(TLS_PREFIX).unwrap_or(known)),
-            },
-            _ => Failure::Unreachable {
+        Some(pin) => pin
+            .failure(&t.host, t.port)
+            .unwrap_or_else(|| Failure::Unreachable {
                 reason: format!("the secure connection failed: {e}"),
-            },
-        },
+            }),
         None => Failure::Unreachable {
             reason: e.to_string(),
         },
@@ -462,7 +484,7 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
             reason: e.to_string(),
         },
     };
-    let stream = tcp(&t.host, t.port).await.map_err(net)?;
+    let stream = net::dial_tcp(&t.via, &t.host, t.port).await?;
     // A config per control connection, shared with its data connections: servers want each
     // data connection to resume its own control connection's TLS session, not another's.
     let tickets = cfg.tls.as_ref().map(|_| {
@@ -474,12 +496,7 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
     });
     let connector = || {
         let pin = cfg.tls.clone().expect("FTPS has a verifier");
-        let mut config = rustls::ClientConfig::builder_with_provider(pin.provider.clone())
-            .with_safe_default_protocol_versions()
-            .expect("ring supports the default versions")
-            .dangerous()
-            .with_custom_certificate_verifier(pin)
-            .with_no_client_auth();
+        let mut config = pin.config();
         config.resumption =
             rustls::client::Resumption::store(tickets.clone().expect("FTPS has a store"));
         AsyncRustlsConnector::from(tokio_rustls::TlsConnector::from(Arc::new(config)))
@@ -504,7 +521,8 @@ async fn dial(cfg: &Cfg) -> Result<(Ftp, Feats), Failure> {
             f
         }
     };
-    let mut ftp = ftp.passive_stream_builder(passive);
+    let (via, host) = (t.via.clone(), t.host.clone());
+    let mut ftp = ftp.passive_stream_builder(move |addr| passive(via.clone(), host.clone(), addr));
     let user = t.user.as_deref().unwrap_or("anonymous");
     let pass: &str = if t.user.is_some() {
         &secret
@@ -598,16 +616,7 @@ fn site_refused(e: &FtpError) -> Option<bool> {
 /// with the certificate's fingerprint, as for SSH.
 pub async fn connect(mut target: Target) -> Result<FtpSession, Failure> {
     let password = std::mem::take(&mut target.password);
-    let tls = (target.security != Security::None).then(|| {
-        // The ring provider has no post-quantum key exchange; FTPS servers do not offer one either.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        Arc::new(Pinned {
-            known: target.known.clone(),
-            seen: Mutex::new(None),
-            provider,
-        })
-    });
+    let tls = (target.security != Security::None).then(|| Pinned::new(target.known.clone()));
     let cfg = Arc::new(Cfg {
         target,
         tls,

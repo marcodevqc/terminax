@@ -1,5 +1,7 @@
 # M1-06 Theme engine and importers
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M1-04
 
 - A theme format: the 16 ANSI colors, foreground, background, cursor and selection, plus optional window color overrides.

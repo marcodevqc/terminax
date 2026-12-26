@@ -1,9 +1,11 @@
 import { create } from "zustand";
-import { configLoad, configSave, profileDelete, profileSave, profilesList, recentProfiles, themeDelete, themeImport, themesList, vaultLock, vaultStatus, vaultUnlockKeychain, type VaultStatus } from "@/lib/ipc";
-import type { Profile } from "@/profiles/model";
+import { autoLog, forget, startLog } from "@/terminal/logs";
+import { configLoad, configSave, loginsList, loginsSave, profileDelete, profileSave, profilesList, profilesSave, recentProfiles, themeDelete, themeImport, themesList, vaultLock, vaultStatus, vaultUnlockKeychain, type ForwardStatus, type OpenOpts, type VaultStatus } from "@/lib/ipc";
+import { noTerminal, type Profile, type SharedLogin } from "@/profiles/model";
+import { toggle, toggleAll } from "@/workspace/broadcast";
 import { applyChrome, deriveChrome, type Chrome } from "@/theme/chrome";
 import { DEFAULT_CONFIG, type Config, type Theme } from "@/theme/types";
-import { allHosts, disposeHost, getHost, type PaneInfo } from "@/terminal/host";
+import { allHosts, disposeHost, getHost, type PaneInfo, type PasteRequest } from "@/terminal/host";
 import { useFiles } from "@/files/store";
 import { close, neighbor, pane, paneIds, resize, split, type Dir, type Direction, type LayoutNode } from "@/workspace/layout";
 
@@ -22,7 +24,7 @@ type State = {
   tabs: Tab[];
   activeTab: string;
   panes: Record<string, Partial<PaneInfo>>;
-  pasteRequests: Record<string, string>;
+  pasteRequests: Record<string, PasteRequest>;
   bells: Record<string, number>;
   hud: boolean;
   vault: VaultStatus | null;
@@ -30,6 +32,9 @@ type State = {
   profiles: Profile[] | null;
   /** The Profile each Pane was opened from, as it was then: it outlives a lock or a delete. */
   paneProfiles: Record<string, Profile>;
+  /** How a Pane was opened, when not plainly: through Tor once, as a Burner (ADR 0015). */
+  paneOpts: Record<string, OpenOpts>;
+  setForward: (paneId: string, f: ForwardStatus) => void;
   sidebar: boolean;
   /** Profile ids connected to, most recent first (from the Vault). */
   recent: string[];
@@ -40,6 +45,13 @@ type State = {
   reveal: string | null;
   revealFolder: (name: string | null) => void;
   palette: boolean;
+  /** Each Tab's Panes that take Broadcast Input (workspace/broadcast.ts). */
+  broadcast: Record<string, string[]>;
+  /** Toggle one Pane (the active one by default), or with `all` every Pane of the active Tab. */
+  toggleBroadcast: (paneId?: string, all?: boolean) => void;
+  /** The Burner quick-connect dialog is open (profiles/quick-connect.tsx). */
+  quick: boolean;
+  setQuick: (open: boolean) => void;
 
   init: () => Promise<void>;
   newTab: (paneId?: string) => void;
@@ -60,7 +72,7 @@ type State = {
   setPaneInfo: (paneId: string, info: Partial<PaneInfo>) => void;
   markActivity: (paneId: string) => void;
   ringBell: (paneId: string) => void;
-  requestPaste: (paneId: string, text: string | null) => void;
+  requestPaste: (paneId: string, req: PasteRequest | null) => void;
   updateConfig: (fn: (c: Config) => void) => void;
   importTheme: (file: File) => Promise<Theme>;
   deleteTheme: (id: string) => Promise<void>;
@@ -71,9 +83,15 @@ type State = {
   /** Re-read the recent Profiles after a connection. */
   refreshRecent: () => Promise<void>;
   saveProfile: (p: Profile) => Promise<void>;
+  /** Shared Logins (M6-08); null while the Vault is locked. */
+  logins: SharedLogin[] | null;
+  saveProfiles: (list: Profile[]) => Promise<void>;
+  saveLogins: (list: SharedLogin[]) => Promise<void>;
   deleteProfile: (id: string) => Promise<void>;
   /** In a new Tab, or with `split` beside the active Pane. `null` opens the local shell. */
-  openProfile: (id: string | null, split: boolean) => void;
+  openProfile: (id: string | null, split: boolean, opts?: OpenOpts) => void;
+  /** A Burner Session to a host with no Profile (SSH or Telnet). */
+  quickConnect: (p: Profile) => void;
 };
 
 const uid = () => crypto.randomUUID().slice(0, 8);
@@ -133,7 +151,8 @@ export const useStore = create<State>((set, get) => {
     disposeHost(id);
     useFiles.getState().forget(id);
     const { [id]: _p, ...paneProfiles } = get().paneProfiles;
-    set({ paneProfiles });
+    const { [id]: _o, ...paneOpts } = get().paneOpts;
+    set({ paneProfiles, paneOpts });
   };
 
   return {
@@ -151,7 +170,11 @@ export const useStore = create<State>((set, get) => {
     hud: false,
     vault: null,
     profiles: null,
+    logins: null,
     paneProfiles: {},
+    paneOpts: {},
+    quick: false,
+    broadcast: {},
     sidebar: true,
     recent: [],
     importing: false,
@@ -168,7 +191,7 @@ export const useStore = create<State>((set, get) => {
       const vault = await vaultStatus();
       // Keychain unlock is silent: on any failure the user just sees the password field later.
       if (vault.exists && vault.keychain && (await vaultUnlockKeychain().catch(() => false))) vault.unlocked = true;
-      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null, recent: vault.unlocked ? await recentProfiles().catch(() => []) : [] });
+      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null, logins: vault.unlocked ? await loginsList().catch(() => []) : null, recent: vault.unlocked ? await recentProfiles().catch(() => []) : [] });
     },
 
     newTab(paneId) {
@@ -214,7 +237,7 @@ export const useStore = create<State>((set, get) => {
 
     async refreshVault() {
       const vault = await vaultStatus();
-      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null, recent: vault.unlocked ? await recentProfiles().catch(() => []) : [] });
+      set({ vault, profiles: vault.unlocked ? await profilesList().catch(() => null) : null, logins: vault.unlocked ? await loginsList().catch(() => []) : null, recent: vault.unlocked ? await recentProfiles().catch(() => []) : [] });
     },
 
     async lockVault() {
@@ -276,7 +299,13 @@ export const useStore = create<State>((set, get) => {
     setPaneInfo(paneId, info) {
       const before = get().panes[paneId]?.session;
       set((s) => ({ panes: { ...s.panes, [paneId]: { ...s.panes[paneId], ...info } } }));
-      if (info.session !== undefined && info.session !== before) useFiles.getState().sessionChanged(paneId, info.session);
+      if (info.session !== undefined && info.session !== before) {
+        useFiles.getState().sessionChanged(paneId, info.session);
+        forget(paneId);
+        const p = get().paneProfiles[paneId];
+        const log = autoLog(p?.log, !!get().paneOpts[paneId]?.burner);
+        if (p && log && info.session !== null) void startLog(paneId, info.session, p.name, log);
+      }
     },
 
     markActivity(paneId) {
@@ -289,10 +318,10 @@ export const useStore = create<State>((set, get) => {
       set((s) => ({ bells: { ...s.bells, [paneId]: (s.bells[paneId] ?? 0) + 1 } }));
     },
 
-    requestPaste(paneId, text) {
+    requestPaste(paneId, req) {
       set((s) => {
         const { [paneId]: _old, ...rest } = s.pasteRequests;
-        return { pasteRequests: text === null ? rest : { ...rest, [paneId]: text } };
+        return { pasteRequests: req === null ? rest : { ...rest, [paneId]: req } };
       });
     },
 
@@ -334,6 +363,22 @@ export const useStore = create<State>((set, get) => {
       set((s) => ({ sidebar: !s.sidebar }));
     },
 
+    toggleBroadcast(paneId, all) {
+      const tab = currentTerminal();
+      if (!tab) return;
+      const chosen = get().broadcast[tab.id] ?? [];
+      // File Panels, desktops and ended Sessions are never chosen (M5-06).
+      const ids = paneIds(tab.layout).filter((id) => !noTerminal(get().paneProfiles[id]?.protocol ?? "ssh") && !get().panes[id]?.exited);
+      const id = paneId ?? tab.activePane;
+      if (!all && !ids.includes(id) && !chosen.includes(id)) return;
+      const next = all ? toggleAll(chosen, ids) : toggle(chosen, id);
+      set((s) => ({ broadcast: { ...s.broadcast, [tab.id]: next } }));
+    },
+
+    setQuick(quick) {
+      set({ quick });
+    },
+
     setPalette(open) {
       set((s) => ({ palette: open ?? !s.palette }));
     },
@@ -347,17 +392,37 @@ export const useStore = create<State>((set, get) => {
       set({ profiles: await profilesList() });
     },
 
+    async saveProfiles(list) {
+      await profilesSave(list);
+      set({ profiles: await profilesList() });
+    },
+
+    async saveLogins(list) {
+      await loginsSave(list);
+      // Profiles using a changed or deleted Login changed with it.
+      set({ logins: list, profiles: await profilesList() });
+    },
+
     async deleteProfile(id) {
       await profileDelete(id);
       set({ profiles: await profilesList() });
     },
 
-    openProfile(id, splitIt) {
-      const profile = id === null ? undefined : get().profiles?.find((p) => p.id === id);
+    setForward(paneId, f) {
+      set((s) => ({ panes: { ...s.panes, [paneId]: { ...s.panes[paneId], forwards: { ...s.panes[paneId]?.forwards, [f.id]: f } } } }));
+    },
+
+    quickConnect(profile) {
+      get().openProfile(null, false, { burner: true, adhoc: profile });
+    },
+
+    openProfile(id, splitIt, opts) {
+      const profile = opts?.adhoc ?? (id === null ? undefined : get().profiles?.find((p) => p.id === id));
       if (id !== null && !profile) return;
       const p = uid();
-      // Recorded before the Pane mounts: its host reads it when it starts the Session.
+      // Recorded before the Pane mounts: its host reads them when it starts the Session.
       if (profile) set((s) => ({ paneProfiles: { ...s.paneProfiles, [p]: profile } }));
+      if (opts && (opts.burner || opts.torOnce)) set((s) => ({ paneOpts: { ...s.paneOpts, [p]: opts } }));
       if (splitIt && currentTerminal()) get().splitPane("row", undefined, p);
       else get().newTab(p);
       requestAnimationFrame(() => getHost(p)?.focus());

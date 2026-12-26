@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { useStore } from "@/store";
-import { activePane, SHORTCUTS } from "./shortcuts";
+import { activePane, keysOf, SHORTCUTS } from "./shortcuts";
+import { display } from "./keymap";
 import { rank, type Entry } from "./palette";
-import { protocolTag } from "@/profiles/model";
+import { address, isFtp } from "@/profiles/model";
+import { ADD_FORWARD } from "./forwards-popover";
+import { offered } from "@/snippets/model";
+import { newSnippet, useSnippets } from "@/snippets/store";
 
 /** Characters of `text` at `hits` are shown as matched. */
 function Marked({ text, hits, className }: { text: string; hits: number[]; className?: string }) {
@@ -36,31 +40,61 @@ function Marked({ text, hits, className }: { text: string; hits: number[]; class
 const hideCheck = "[&>svg:last-child]:hidden!";
 
 /** Focus the Pane that is active now: the one the palette came from, or one an action opened. */
-const refocus = () => requestAnimationFrame(() => activePane()?.focus());
+const refocus = () =>
+  requestAnimationFrame(() => {
+    // An action that opened a dialog keeps the focus it took.
+    if (document.activeElement === document.body || !document.activeElement) activePane()?.focus();
+  });
 
 function useEntries(): Entry[] {
   const profiles = useStore((s) => s.profiles);
   const themes = useStore((s) => s.themes);
   const current = useStore((s) => s.config.appearance.theme);
+  const snippets = useSnippets((s) => s.list);
+  // The Pane the palette came from: its Profile picks the Snippets offered.
+  const paneProfile = useStore((s) => {
+    const tab = s.tabs.find((t) => t.id === s.activeTab);
+    return tab?.kind === "terminal" ? (s.paneProfiles[tab.activePane]?.id ?? null) : undefined;
+  });
+  const bindings = useStore((s) => s.config.keys.bindings);
   return useMemo(() => {
     const st = () => useStore.getState();
     const actions: Entry[] = [
       { id: "action:new-local", kind: "action", label: "New local shell", run: () => st().openProfile(null, false) },
       // The shortcut table, as Settings shows it; the palette's own entry would only close it.
-      ...SHORTCUTS.filter((s) => s.label !== "Command palette").map((s): Entry => ({ id: `action:${s.keys}`, kind: "action", label: s.label, keys: s.keys, run: s.run })),
+      ...SHORTCUTS.filter((s) => s.id !== "palette").map((s): Entry => ({ id: `action:${s.id}`, kind: "action", label: s.label, keys: display(keysOf(s, bindings)) || undefined, run: s.run })),
       { id: "action:vault", kind: "action", label: "Open the Vault", run: () => st().openVault() },
       { id: "action:import", kind: "action", label: "Import Profiles from PuTTY, ssh config or MobaXterm…", run: () => st().setImporting(true) },
+      { id: "action:broadcast-pane", kind: "action", label: "Broadcast Input to this Pane, or stop", run: () => st().toggleBroadcast() },
+      { id: "action:quick", kind: "action", label: "Burner quick connect…", run: () => st().setQuick(true) },
+      { id: "action:add-forward", kind: "action", label: "Add port forward to this Session…", run: () => window.dispatchEvent(new CustomEvent(ADD_FORWARD)) },
+      ...(snippets
+        ? [
+            { id: "action:new-snippet", kind: "action", label: "New Snippet…", run: () => useSnippets.getState().edit(newSnippet()) } satisfies Entry,
+            { id: "action:snippet-bar", kind: "action", label: "Show or hide the Snippet bar", run: () => st().updateConfig((c) => void (c.appearance.snippet_bar = !c.appearance.snippet_bar)) } satisfies Entry,
+          ]
+        : []),
     ];
+    const snippetEntries =
+      snippets && paneProfile !== undefined
+        ? offered(snippets, paneProfile).map((s): Entry => ({ id: `snippet:${s.id}`, kind: "snippet", label: s.name, detail: s.body.split("\n")[0], keys: s.keys ? display(s.keys) : undefined, run: () => useSnippets.getState().run(s) }))
+        : [];
     const profileEntries = (profiles ?? []).map(
       (p): Entry => ({
         id: `profile:${p.id}`,
         kind: "profile",
         label: p.name,
-        detail: `${p.protocol && p.protocol !== "ssh" ? `${protocolTag(p.protocol)}://` : ""}${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`,
+        detail: address(p),
         color: p.color,
         run: () => st().openProfile(p.id, false),
       }),
     );
+    // Found by typing a Profile's name; never listed in full.
+    const variants = (profiles ?? []).flatMap((p): Entry[] => {
+      const detail = `${p.user ? `${p.user}@` : ""}${p.host}:${p.port}`;
+      const tor: Entry[] = isFtp(p.protocol ?? "ssh") || p.route?.kind === "tor" ? [] : [{ id: `variant:tor:${p.id}`, kind: "variant", label: `${p.name} through Tor`, detail, color: p.color, run: () => st().openProfile(p.id, false, { torOnce: true }) }];
+      return [...tor, { id: `variant:burner:${p.id}`, kind: "variant", label: `${p.name} as Burner`, detail, color: p.color, run: () => st().openProfile(p.id, false, { burner: true }) }];
+    });
     const themeEntries = themes.map(
       (t): Entry => ({
         id: `theme:${t.id}`,
@@ -69,8 +103,8 @@ function useEntries(): Entry[] {
         run: () => st().updateConfig((c) => void (c.appearance.theme = t.id)),
       }),
     );
-    return [...profileEntries, ...actions, ...themeEntries];
-  }, [profiles, themes, current]);
+    return [...profileEntries, ...snippetEntries, ...actions, ...variants, ...themeEntries];
+  }, [profiles, themes, current, snippets, paneProfile, bindings]);
 }
 
 function Palette() {
@@ -114,17 +148,17 @@ function Palette() {
         }}
       >
         <p id="palette-help" className="sr-only">
-          Search Profiles, actions and themes. Enter runs the selected one; Escape goes back to the Pane.
+          Search Profiles, Snippets, actions and themes. Enter runs the selected one; Escape goes back to the Pane.
         </p>
         <Command shouldFilter={false} value={selected} onValueChange={setSelected} loop className="rounded-none! p-0">
-          <CommandInput autoFocus value={query} onValueChange={setQuery} placeholder="Search Profiles, actions, themes…" className="text-[length:var(--text-md)] outline-none!" />
+          <CommandInput autoFocus value={query} onValueChange={setQuery} placeholder="Search Profiles, Snippets, actions, themes…" className="text-[length:var(--text-md)] outline-none!" />
           <CommandList className="max-h-[min(60vh,30rem)] p-1">
             <CommandEmpty className="py-[var(--space-lg)] text-center text-muted-foreground">Nothing matches “{query.trim()}”.</CommandEmpty>
             {groups.map((g) => (
               <CommandGroup key={g.heading} heading={g.heading}>
                 {g.items.map(({ entry: e, hits, detailHits }) => (
                   <CommandItem key={e.id} value={e.id} onSelect={() => run(e)} className={`gap-[var(--space-xs)] ${hideCheck}`}>
-                    {e.kind === "profile" && (
+                    {(e.kind === "profile" || e.kind === "variant") && (
                       <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: e.color ?? "transparent", boxShadow: e.color ? undefined : "inset 0 0 0 1px var(--color-rule)" }} />
                     )}
                     <Marked text={e.label} hits={hits} className="truncate text-foreground" />

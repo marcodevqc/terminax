@@ -5,7 +5,9 @@ import { fuzzy } from "@/lib/fuzzy";
 export type Entry = {
   /** Unique across kinds, e.g. `profile:<id>`. */
   id: string;
-  kind: "profile" | "action" | "theme";
+  /** `variant`: a Profile opened another way (through Tor, as a Burner); listed only once typed for.
+   * `snippet`: a Snippet offered in the active Pane (M6-02). */
+  kind: "profile" | "action" | "theme" | "variant" | "snippet";
   label: string;
   /** Profiles: `user@host:port`. */
   detail?: string;
@@ -24,7 +26,7 @@ const RECENT_SHOWN = 5;
 const plain = (entry: Entry): Ranked => ({ entry, hits: [], detailHits: [] });
 
 /**
- * Empty query: recent Profiles, actions, other Profiles (alphabetical), themes. Otherwise one
+ * Empty query: recent Profiles, Snippets, actions, other Profiles (alphabetical), themes. Otherwise one
  * list by match score, recent Profiles lifted. `recent` holds entry ids, most recent first.
  * `more` counts Profiles left out by the limit.
  */
@@ -37,6 +39,7 @@ export function rank(entries: Entry[], query: string, recent: string[]): { group
     const profiles = entries.filter((e) => e.kind === "profile" && !shown.has(e.id)).sort((a, b) => a.label.localeCompare(b.label));
     const groups: Group[] = [
       { heading: "Recent", items: recents.map(plain) },
+      { heading: "Snippets", items: entries.filter((e) => e.kind === "snippet").map(plain) },
       { heading: "Actions", items: entries.filter((e) => e.kind === "action").map(plain) },
       { heading: "Profiles", items: profiles.slice(0, LIMIT).map(plain) },
       { heading: "Themes", items: entries.filter((e) => e.kind === "theme").map(plain) },
@@ -56,7 +59,8 @@ export function rank(entries: Entry[], query: string, recent: string[]): { group
       entry,
       hits: useLabel ? label.hits : [],
       detailHits: useLabel ? [] : detail!.hits,
-      score: (useLabel ? label.score : detail!.score * 0.9) + lift,
+      // A variant ranks just under its Profile.
+      score: ((useLabel ? label.score : detail!.score * 0.9) + lift) * (entry.kind === "variant" ? 0.95 : 1),
     });
   }
   scored.sort((a, b) => b.score - a.score || a.entry.label.localeCompare(b.entry.label));

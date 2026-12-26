@@ -36,3 +36,10 @@ path = "fuzz_targets/ssh_config.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "vnc"
+path = "fuzz_targets/vnc.rs"
+test = false
+doc = false
+bench = false

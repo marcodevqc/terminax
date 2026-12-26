@@ -1,5 +1,7 @@
 # M4-04 FTP and FTPS in the workspace
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** M4-03
 
 - Opening an FTP or FTPS Profile opens a Tab whose Pane is a full-width File Panel (no terminal), with the same toolbar, keyboard, context menu, drag and drop, and Transfer Queue as beside an SSH Pane.

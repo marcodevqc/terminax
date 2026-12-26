@@ -1,5 +1,7 @@
 # M4-06 Import in the UI
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** M4-05
 
 - "Import…" in the Profiles sidebar menu and the command palette: choose PuTTY (on Windows, "From this computer's registry" or a `.reg` file), OpenSSH config (defaults to `~/.ssh/config`) or MobaXterm (a `.mxtsessions` or `MobaXterm.ini` file), with the native file dialog.

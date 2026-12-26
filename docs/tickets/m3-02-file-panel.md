@@ -1,5 +1,7 @@
 # M3-02 File Panel
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** M3-01
 
 A File Panel docked beside an SSH Pane (Ctrl+Shift+J toggles it; also in the command palette and the shortcut table).

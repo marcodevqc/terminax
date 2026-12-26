@@ -1,22 +1,33 @@
 //! Terminax core: Sessions, PTY, settings and themes. No UI or Tauri dependency.
 
 pub mod config;
+pub mod desktop;
+pub mod edit;
 pub mod flow;
 pub mod fsutil;
 pub mod ftp;
+pub mod highlight;
 pub mod import;
 pub mod keys;
 pub mod local;
+pub mod net;
 pub mod profile;
+pub mod rdp;
 pub mod remote;
+pub mod serial;
 pub mod session;
+pub mod sessionlog;
 pub mod sftp;
+pub mod snippet;
 pub mod ssh;
 pub mod stats;
 pub mod telnet;
 pub mod theme;
 pub mod transfer;
 pub mod vault;
+pub mod vnc;
+pub mod workspace;
+pub mod x11;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

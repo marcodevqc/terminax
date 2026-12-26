@@ -9,7 +9,10 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use tauri::{AppHandle, Manager, State};
 use terminax_core::Error;
-use terminax_core::profile::Profile;
+use terminax_core::highlight::Rules;
+use terminax_core::profile::{Profile, SharedLogin};
+use terminax_core::snippet::Snippet;
+use terminax_core::workspace::Workspace;
 
 use terminax_core::keys::{self, KeyEntry};
 use terminax_core::profile;
@@ -174,8 +177,10 @@ pub fn vault_lock(
     state: State<'_, VaultState>,
     prompts: State<'_, crate::ssh_cmd::Prompts>,
     sftps: State<'_, crate::sftp_cmd::Sftps>,
+    burner_keys: State<'_, crate::ssh_cmd::BurnerKeys>,
 ) {
     let mut open = state.open.lock().unwrap();
+    burner_keys.clear();
     // Under the same lock that logins read secrets under: none finishes on a pre-lock read.
     prompts.cancel_all();
     // FTP Sessions keep their password to open more connections; it goes with the Vault.
@@ -281,6 +286,7 @@ pub struct Edit<'a> {
     /// Profile ids connected to, most recent first.
     pub history: &'a mut Vec<String>,
     pub transfers: &'a mut Vec<terminax_core::transfer::Transfer>,
+    pub logins: &'a mut Vec<SharedLogin>,
     pub secrets: Secrets<'a>,
 }
 
@@ -303,6 +309,7 @@ pub fn edit_vault<R>(
         v.store.keys.clone(),
         v.store.history.clone(),
         v.store.transfers.clone(),
+        v.store.logins.clone(),
     );
     let Store {
         profiles,
@@ -310,7 +317,11 @@ pub fn edit_vault<R>(
         keys,
         history,
         transfers,
+        logins,
         secrets,
+        workspace: _,
+        snippets: _,
+        rules: _,
     } = &mut v.store;
     let mut e = Edit {
         profiles,
@@ -318,6 +329,7 @@ pub fn edit_vault<R>(
         keys,
         history,
         transfers,
+        logins,
         secrets: Secrets {
             map: secrets,
             undo: Vec::new(),
@@ -333,6 +345,7 @@ pub fn edit_vault<R>(
             v.store.keys,
             v.store.history,
             v.store.transfers,
+            v.store.logins,
         ) = before;
         for (key, previous) in undo.into_iter().rev() {
             // The value being replaced is wiped as it drops.
@@ -377,51 +390,158 @@ pub fn profile_save(
 }
 
 /// True when an existing Profile now points at another server.
-fn save_profile(state: &VaultState, mut profile: Profile) -> CmdResult<bool> {
-    profile.validate().map_err(|e| e.to_string())?;
-    let mut moved = false;
+fn save_profile(state: &VaultState, profile: Profile) -> CmdResult<bool> {
+    Ok(!save_profiles(state, vec![profile])?.is_empty())
+}
+
+/// Insert or replace each by id, all or none (bulk edit, M6-08).
+#[tauri::command]
+pub fn profiles_save(
+    state: State<'_, VaultState>,
+    transfers: State<'_, crate::transfer_cmd::Transfers>,
+    profiles: Vec<Profile>,
+) -> CmdResult<()> {
+    for id in save_profiles(&state, profiles)? {
+        transfers.cancel_profile(&id);
+    }
+    Ok(())
+}
+
+/// The ids of existing Profiles that now point at another server.
+fn save_profiles(state: &VaultState, list: Vec<Profile>) -> CmdResult<Vec<String>> {
+    if list.len() > 10_000 {
+        return Err("Too many Profiles at once".into());
+    }
+    for p in &list {
+        p.validate().map_err(|e| e.to_string())?;
+    }
     edit_vault(state, |e| {
-        if let Some(k) = &profile.key
-            && !e.keys.iter().any(|x| &x.id == k)
-        {
-            return Err("That key is no longer in the Vault".into());
-        }
-        match e.profiles.iter_mut().find(|p| p.id == profile.id) {
-            Some(p) => {
-                // Consent to an unencrypted protocol was given for that protocol and server only.
-                if (p.protocol, &p.host, p.port) != (profile.protocol, &profile.host, profile.port)
-                {
-                    profile.plain_ok = false;
-                }
-                // A saved password belongs to one destination and one protocol: never send it
-                // to a new one, nor in the clear where it was encrypted (FTPS to FTP).
-                if (p.protocol, &p.host, p.port, &p.user)
-                    != (profile.protocol, &profile.host, profile.port, &profile.user)
-                {
-                    moved = true;
-                    e.secrets.remove(&password_key(&profile.id));
-                    // Nor resume a kept Transfer against another server.
-                    e.transfers
-                        .retain(|t| t.profile.as_deref() != Some(profile.id.as_str()));
-                }
-                *p = profile;
+        let mut moved = Vec::new();
+        for mut profile in list {
+            if let Some(id) = &profile.login_id {
+                let l = e
+                    .logins
+                    .iter()
+                    .find(|l| &l.id == id)
+                    .ok_or("That Login is no longer in the Vault")?;
+                profile = profile.with_login(l);
             }
-            None => e.profiles.push(profile),
+            if put(e, profile.clone())? {
+                moved.push(profile.id);
+            }
         }
-        // One change can close a loop or lengthen chains through it: check every chain. A
-        // failure here puts the Profiles back.
-        for p in e.profiles.iter() {
-            profile::chain(e.profiles, &p.id).map_err(|err| {
-                let m = crate::ssh_cmd::reason(err);
-                let mut c = m.chars();
-                c.next()
-                    .map(|f| f.to_uppercase().chain(c).collect())
-                    .unwrap_or(m)
-            })?;
+        check_chains(e)?;
+        Ok(moved)
+    })
+}
+
+/// Insert or replace one Profile by id; true when an existing one now points at another
+/// server. What belonged to the old destination goes with it.
+fn put(e: &mut Edit, mut profile: Profile) -> CmdResult<bool> {
+    if let Some(k) = &profile.key
+        && !e.keys.iter().any(|x| &x.id == k)
+    {
+        return Err("That key is no longer in the Vault".into());
+    }
+    let mut moved = false;
+    match e.profiles.iter_mut().find(|p| p.id == profile.id) {
+        Some(p) => {
+            // Consent to an unencrypted protocol was given for that protocol and server only.
+            if (p.protocol, &p.host, p.port) != (profile.protocol, &profile.host, profile.port) {
+                profile.plain_ok = false;
+            }
+            // A saved password belongs to one destination and one protocol: never send it
+            // to a new one, nor in the clear where it was encrypted (FTPS to FTP).
+            if (p.protocol, &p.host, p.port, &p.user)
+                != (profile.protocol, &profile.host, profile.port, &profile.user)
+            {
+                moved = true;
+                e.secrets.remove(&password_key(&profile.id));
+                // Nor resume a kept Transfer against another server.
+                e.transfers
+                    .retain(|t| t.profile.as_deref() != Some(profile.id.as_str()));
+            }
+            // A proxy password goes only to the proxy and user it was saved for.
+            if p.route != profile.route
+                && let Some(k) = p.route.password_key(&p.id)
+            {
+                e.secrets.remove(&k);
+            }
+            *p = profile;
         }
-        Ok(())
-    })?;
+        None => e.profiles.push(profile),
+    }
     Ok(moved)
+}
+
+/// One change can close a loop or lengthen chains through it: check every chain. A failure
+/// puts the Profiles back (edit_vault).
+fn check_chains(e: &Edit) -> CmdResult<()> {
+    for p in e.profiles.iter() {
+        profile::chain(e.profiles, &p.id).map_err(|err| {
+            let m = crate::ssh_cmd::reason(err);
+            let mut c = m.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or(m)
+        })?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn logins_list(state: State<'_, VaultState>) -> CmdResult<Vec<SharedLogin>> {
+    let open = state.open.lock().unwrap();
+    Ok(open
+        .as_ref()
+        .ok_or("Unlock the Vault first")?
+        .store
+        .logins
+        .clone())
+}
+
+/// Replace the Logins and copy each into the Profiles that use it. A Profile whose Login is
+/// gone keeps the fields it had and uses them as its own.
+#[tauri::command]
+pub fn logins_save(
+    state: State<'_, VaultState>,
+    transfers: State<'_, crate::transfer_cmd::Transfers>,
+    logins: Vec<SharedLogin>,
+) -> CmdResult<()> {
+    for id in save_logins(&state, logins)? {
+        transfers.cancel_profile(&id);
+    }
+    Ok(())
+}
+
+fn save_logins(state: &VaultState, all: Vec<SharedLogin>) -> CmdResult<Vec<String>> {
+    terminax_core::profile::validate_logins(&all).map_err(|e| e.to_string())?;
+    edit_vault(state, |e| {
+        if *e.logins == all {
+            return Ok(Vec::new());
+        }
+        *e.logins = all;
+        let mut moved = Vec::new();
+        let using: Vec<Profile> = e
+            .profiles
+            .iter()
+            .filter(|p| p.login_id.is_some())
+            .cloned()
+            .collect();
+        for p in using {
+            let next = match e.logins.iter().find(|l| Some(&l.id) == p.login_id.as_ref()) {
+                Some(l) => p.with_login(l),
+                None => Profile {
+                    login_id: None,
+                    ..p.clone()
+                },
+            };
+            if next != p && put(e, next)? {
+                moved.push(p.id);
+            }
+        }
+        Ok(moved)
+    })
 }
 
 /// "Don't ask again" on the plaintext warning: sets only that flag, and only while the stored
@@ -464,6 +584,14 @@ pub fn profile_delete(
 ) -> CmdResult<()> {
     transfers.cancel_profile(&id);
     edit_vault(&state, |e| {
+        if let Some(k) = e
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.route.password_key(&p.id))
+        {
+            e.secrets.remove(&k);
+        }
         e.profiles.retain(|p| p.id != id);
         for p in e
             .profiles
@@ -477,6 +605,113 @@ pub fn profile_delete(
         e.transfers
             .retain(|t| t.profile.as_deref() != Some(id.as_str()));
         Ok(())
+    })
+}
+
+/// The layout saved for restoring (ADR 0016), or `None`.
+#[tauri::command]
+pub fn workspace_load(state: State<'_, VaultState>) -> CmdResult<Option<Workspace>> {
+    let open = state.open.lock().unwrap();
+    Ok(open
+        .as_ref()
+        .ok_or("Unlock the Vault first")?
+        .store
+        .workspace
+        .clone())
+}
+
+#[tauri::command]
+pub fn workspace_save(state: State<'_, VaultState>, workspace: Option<Workspace>) -> CmdResult<()> {
+    save_workspace(&state, workspace)
+}
+
+/// Keep `w` (`None` clears it). The same layout again writes nothing, so opening a Burner Pane,
+/// which the UI leaves out, never changes the Vault file.
+fn save_workspace(state: &VaultState, w: Option<Workspace>) -> CmdResult<()> {
+    if let Some(w) = &w {
+        w.validate().map_err(|e| e.to_string())?;
+    }
+    let mut open = state.open.lock().unwrap();
+    if state.changing.load(Ordering::SeqCst) {
+        return Err("The master password is being changed; try again in a moment".into());
+    }
+    let v = open.as_mut().ok_or("Unlock the Vault first")?;
+    if v.store.workspace == w {
+        return Ok(());
+    }
+    let before = std::mem::replace(&mut v.store.workspace, w);
+    v.save().map_err(|e| {
+        v.store.workspace = before;
+        e.to_string()
+    })
+}
+
+#[tauri::command]
+pub fn snippets_list(state: State<'_, VaultState>) -> CmdResult<Vec<Snippet>> {
+    let open = state.open.lock().unwrap();
+    Ok(open
+        .as_ref()
+        .ok_or("Unlock the Vault first")?
+        .store
+        .snippets
+        .clone())
+}
+
+/// Replace every Snippet at once (the list is small, and the UI edits it as a whole).
+#[tauri::command]
+pub fn snippets_save(state: State<'_, VaultState>, snippets: Vec<Snippet>) -> CmdResult<()> {
+    save_snippets(&state, snippets)
+}
+
+fn save_snippets(state: &VaultState, all: Vec<Snippet>) -> CmdResult<()> {
+    terminax_core::snippet::validate(&all).map_err(|e| e.to_string())?;
+    let mut open = state.open.lock().unwrap();
+    if state.changing.load(Ordering::SeqCst) {
+        return Err("The master password is being changed; try again in a moment".into());
+    }
+    let v = open.as_mut().ok_or("Unlock the Vault first")?;
+    if v.store.snippets == all {
+        return Ok(());
+    }
+    let before = std::mem::replace(&mut v.store.snippets, all);
+    v.save().map_err(|e| {
+        v.store.snippets = before;
+        e.to_string()
+    })
+}
+
+#[tauri::command]
+pub fn rules_list(state: State<'_, VaultState>) -> CmdResult<Rules> {
+    let open = state.open.lock().unwrap();
+    Ok(open
+        .as_ref()
+        .ok_or("Unlock the Vault first")?
+        .store
+        .rules
+        .clone())
+}
+
+/// Replace the highlight rules and triggers at once.
+#[tauri::command]
+pub fn rules_save(state: State<'_, VaultState>, rules: Rules) -> CmdResult<()> {
+    save_rules(&state, rules)
+}
+
+fn save_rules(state: &VaultState, mut all: Rules) -> CmdResult<()> {
+    terminax_core::highlight::validate(&all).map_err(|e| e.to_string())?;
+    let mut open = state.open.lock().unwrap();
+    if state.changing.load(Ordering::SeqCst) {
+        return Err("The master password is being changed; try again in a moment".into());
+    }
+    let v = open.as_mut().ok_or("Unlock the Vault first")?;
+    terminax_core::highlight::revoke_changed(&mut all, &v.store.rules);
+    if v.store.rules == all {
+        return Ok(());
+    }
+    let before = std::mem::replace(&mut v.store.rules, all);
+    v.save().map_err(|e| {
+        v.store.rules = before;
+        e.to_string()
     })
 }
 
@@ -643,6 +878,86 @@ pub(crate) mod tests {
         state
     }
 
+    #[test]
+    fn snippets_save_validate_and_skip_unchanged_lists() {
+        let state = unlocked("snippets");
+        let file = std::env::temp_dir()
+            .join(format!("terminax-cmd-{}-snippets", std::process::id()))
+            .join("vault.bin");
+        let one: Vec<Snippet> = serde_json::from_value(serde_json::json!([
+            {"id": "a", "name": "Disk", "body": "df -h {{path:/}}", "run": true}
+        ]))
+        .unwrap();
+        save_snippets(&state, one.clone()).unwrap();
+        let saved = std::fs::read(&file).unwrap();
+        save_snippets(&state, one.clone()).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), saved, "not rewritten");
+        let mut bad = one.clone();
+        bad.push(one[0].clone());
+        assert!(save_snippets(&state, bad).is_err(), "repeated ids");
+        let open = state.open.lock().unwrap();
+        assert_eq!(open.as_ref().unwrap().store.snippets, one);
+    }
+
+    #[test]
+    fn rules_save_validate_and_skip_unchanged() {
+        let state = unlocked("rules");
+        let file = std::env::temp_dir()
+            .join(format!("terminax-cmd-{}-rules", std::process::id()))
+            .join("vault.bin");
+        let one: Rules = serde_json::from_value(serde_json::json!({
+            "highlights": [{"id": "a", "pattern": "error", "color": "#ff5555"}]
+        }))
+        .unwrap();
+        save_rules(&state, one.clone()).unwrap();
+        let saved = std::fs::read(&file).unwrap();
+        save_rules(&state, one.clone()).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), saved, "not rewritten");
+        let mut bad = one.clone();
+        bad.highlights[0].color = "red".into();
+        assert!(save_rules(&state, bad).is_err());
+        let open = state.open.lock().unwrap();
+        assert_eq!(open.as_ref().unwrap().store.rules, one);
+    }
+
+    #[test]
+    fn the_same_workspace_again_writes_nothing() {
+        let state = unlocked("workspace-same");
+        let file = std::env::temp_dir()
+            .join(format!(
+                "terminax-cmd-{}-workspace-same",
+                std::process::id()
+            ))
+            .join("vault.bin");
+        let w: Workspace = serde_json::from_value(serde_json::json!({
+            "tabs": [{"layout": {"type": "pane", "id": "a"}, "activePane": "a"}],
+            "activeTab": 0,
+        }))
+        .unwrap();
+        save_workspace(&state, Some(w.clone())).unwrap();
+        let saved = std::fs::read(&file).unwrap();
+        save_workspace(&state, Some(w)).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), saved, "not rewritten");
+        save_workspace(&state, None).unwrap();
+        assert!(
+            state
+                .open
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .store
+                .workspace
+                .is_none()
+        );
+        let bad: Workspace = serde_json::from_value(serde_json::json!({
+            "tabs": [{"layout": {"type": "pane", "id": "a"}, "activePane": "gone"}],
+            "activeTab": 0,
+        }))
+        .unwrap();
+        assert!(save_workspace(&state, Some(bad)).is_err());
+    }
+
     fn secrets(s: &VaultState) -> BTreeMap<String, String> {
         s.open
             .lock()
@@ -735,6 +1050,93 @@ pub(crate) mod tests {
             "logins": ["password"], "jump": jump,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_login_is_copied_into_its_profiles_and_its_removal_leaves_their_fields() {
+        use terminax_core::profile::Login;
+        let s = unlocked("logins");
+        let ops = |user: &str| SharedLogin {
+            id: "ops".into(),
+            name: "Ops".into(),
+            user: user.into(),
+            logins: vec![Login::Agent, Login::Password],
+            key: None,
+        };
+        save_logins(&s, vec![ops("deploy")]).unwrap();
+        let a = Profile {
+            login_id: Some("ops".into()),
+            ..profile("a", None)
+        };
+        let b = Profile {
+            login_id: Some("ops".into()),
+            ..profile("b", None)
+        };
+        let c = profile("c", None);
+        save_profiles(&s, vec![a, b, c.clone()]).unwrap();
+        let store = |s: &VaultState| s.open.lock().unwrap().as_ref().unwrap().store.clone();
+        let st = store(&s);
+        assert!(
+            st.profiles[..2]
+                .iter()
+                .all(|p| p.user == "deploy" && p.logins == [Login::Agent, Login::Password])
+        );
+        assert_eq!(
+            st.profiles[2], c,
+            "a Profile with its own fields is untouched"
+        );
+
+        // A new user moves the Profiles: their saved passwords go, as for an edit.
+        edit_vault(&s, |e| {
+            e.secrets.set(password_key("a"), "pw");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(save_logins(&s, vec![ops("root")]).unwrap(), ["a", "b"]);
+        let st = store(&s);
+        assert!(st.profiles[..2].iter().all(|p| p.user == "root"));
+        assert!(!st.secrets.contains_key(&password_key("a")));
+
+        // Deleted: each keeps the fields it had, as its own.
+        save_logins(&s, vec![]).unwrap();
+        let st = store(&s);
+        assert!(
+            st.profiles[..2]
+                .iter()
+                .all(|p| p.user == "root" && p.login_id.is_none())
+        );
+        assert!(st.logins.is_empty());
+
+        // A Profile cannot name a Login that is not there, nor can a non-SSH one use one.
+        let ghost = Profile {
+            login_id: Some("ops".into()),
+            ..profile("d", None)
+        };
+        assert!(save_profiles(&s, vec![ghost]).is_err());
+        assert!(
+            save_logins(
+                &s,
+                vec![SharedLogin {
+                    logins: vec![Login::Anonymous],
+                    ..ops("x")
+                }]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn bulk_saves_are_all_or_none() {
+        let s = unlocked("bulk");
+        save_profiles(&s, vec![profile("a", None)]).unwrap();
+        let loop_ = vec![profile("a", Some("b")), profile("b", Some("a"))];
+        assert!(save_profiles(&s, loop_).is_err());
+        let st = s.open.lock().unwrap().as_ref().unwrap().store.clone();
+        assert_eq!(
+            st.profiles,
+            [profile("a", None)],
+            "nothing of a failed batch is kept"
+        );
     }
 
     #[test]

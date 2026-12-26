@@ -31,8 +31,17 @@ pub(crate) type Live = (u32, Arc<Remote>, String);
 
 impl Sftps {
     /// Forget every SFTP Session on `session` (it is closing).
-    pub(crate) fn drop_session(&self, session: u32) {
-        self.live.lock().unwrap().retain(|_, (s, ..)| *s != session);
+    /// Returns the ids of the SFTP Sessions forgotten.
+    pub(crate) fn drop_session(&self, session: u32) -> Vec<u32> {
+        let mut gone = Vec::new();
+        self.live.lock().unwrap().retain(|id, (s, ..)| {
+            let keep = *s != session;
+            if !keep {
+                gone.push(*id);
+            }
+            keep
+        });
+        gone
     }
 
     /// Ids come from the Sessions' counter: a Pane holds an FTP File Session's id where an SSH
@@ -105,7 +114,13 @@ pub async fn sftp_open(
 }
 
 #[tauri::command]
-pub fn sftp_close(sftps: State<'_, Sftps>, transfers: State<'_, Transfers>, id: u32) {
+pub fn sftp_close(
+    sftps: State<'_, Sftps>,
+    transfers: State<'_, Transfers>,
+    edits: State<'_, crate::edit_cmd::Edits>,
+    id: u32,
+) {
+    edits.close_sftp(id);
     let gone = sftps.live.lock().unwrap().remove(&id);
     // An FTP Session has no SSH Session whose end closes it: wipe its password and let the
     // queue drop it, so it does not outlive its Tab.

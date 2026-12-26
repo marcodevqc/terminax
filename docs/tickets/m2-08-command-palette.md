@@ -1,5 +1,7 @@
 # M2-08 Command palette
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M2-03
 
 Ctrl+Shift+P (plain Ctrl+K is readline's kill-line and stays with the shell) opens one fuzzy list of Profiles and app actions (every entry of the shortcut table, plus New local shell, Lock Vault, switch theme, open Settings).

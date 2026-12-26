@@ -5,11 +5,12 @@ import { inTauri, vaultChangePassword, vaultSetKeychain } from "@/lib/ipc";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
+import { setRestore } from "@/workspace/persist";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { activeTheme, useStore } from "@/store";
 import { fontStack, FONT_STACKS } from "@/terminal/host";
 import type { Config } from "@/theme/types";
-import { SHORTCUTS } from "@/workspace/shortcuts";
+import { Keyboard } from "./key-bindings";
 import { ThemeGallery } from "./theme-gallery";
 
 const set = (fn: (c: Config) => void) => useStore.getState().updateConfig(fn);
@@ -78,6 +79,8 @@ function FontPreview() {
 function Appearance() {
   const accent = useStore((s) => s.config.appearance.accent);
   const density = useStore((s) => s.config.appearance.density);
+  const bar = useStore((s) => s.config.appearance.snippet_bar);
+  const id = useId();
   const theme = useStore((s) => activeTheme(s));
   const swatches = Array.from(new Set([theme.accent, ...theme.ansi.slice(9, 15)].filter((c): c is string => !!c)));
   return (
@@ -111,6 +114,9 @@ function Appearance() {
         </Row>
         <Row label="Density" hint="Height of the tab and status bars.">
           <Choice label="Density" value={density} options={[["comfortable", "Comfortable"], ["compact", "Compact"]]} onChange={(v) => set((c) => void (c.appearance.density = v))} />
+        </Row>
+        <Row label="Snippet button bar" htmlFor={`${id}-bar`} hint="Pinned Snippets under the Tabs, one click to type them. Needs the Vault unlocked.">
+          <Switch id={`${id}-bar`} checked={bar} onCheckedChange={(v) => set((c) => void (c.appearance.snippet_bar = v))} />
         </Row>
       </div>
     </Section>
@@ -201,6 +207,12 @@ function Terminal() {
         <Row label="Show Server Stats for SSH Panes" htmlFor={`${id}-stats`} hint="CPU, memory, network and disk of the server, from a read-only command on it. Each Profile can override this.">
           <Switch id={`${id}-stats`} checked={t.server_stats} onCheckedChange={(v) => set((c) => void (c.terminal.server_stats = v))} />
         </Row>
+        <Row label="Built-in highlights" htmlFor={`${id}-hl`} hint="Colours errors, warnings, IP addresses and UUIDs in what Panes print. Your own highlights and triggers are in the Vault.">
+          <Switch id={`${id}-hl`} checked={t.builtin_highlights} onCheckedChange={(v) => set((c) => void (c.terminal.builtin_highlights = v))} />
+        </Row>
+        <Row label="X display" htmlFor={`${id}-x11`} hint="Where X11 forwarding opens remote windows. Empty uses DISPLAY, or localhost:0 on Windows (VcXsrv, Xming, WSLg).">
+          <Input id={`${id}-x11`} className="w-40 font-mono" value={t.x11_display} placeholder=":0" spellCheck={false} autoComplete="off" onChange={(e) => set((c) => void (c.terminal.x11_display = e.target.value.trim()))} />
+        </Row>
         <Row label="Renderer" hint="Auto uses the GPU and falls back to the DOM if WebGL fails.">
           <Choice label="Renderer" value={t.renderer} options={[["auto", "Auto"], ["webgl", "WebGL"], ["dom", "DOM"]]} onChange={(v) => set((c) => void (c.terminal.renderer = v))} />
         </Row>
@@ -236,6 +248,30 @@ function Shell() {
             defaultValue={sh.args.join(" ")}
             // shortcut: splits on spaces, so an argument cannot contain one; add quoting if anyone needs it.
             onBlur={(e) => set((c) => void (c.shell.args = e.target.value.split(/\s+/).filter(Boolean)))}
+          />
+        </Row>
+      </div>
+    </Section>
+  );
+}
+
+function Editor() {
+  const f = useStore((s) => s.config.files);
+  const id = useId();
+  return (
+    <Section id="s-editor" title="Editing remote files" intro="“Edit in your editor” in the File Panel opens a copy here; each save goes back to the server. Leave empty for the program your system opens that kind of file with.">
+      <div>
+        <Row label="Editor" htmlFor={`${id}-ed`}>
+          <Input id={`${id}-ed`} className="w-64 font-mono" placeholder="System default" spellCheck={false} autoComplete="off" defaultValue={f.editor} onBlur={(e) => set((c) => void (c.files.editor = e.target.value.trim()))} />
+        </Row>
+        <Row label="Arguments" htmlFor={`${id}-edargs`} hint="Before the file. Separated by spaces, e.g. --new-window.">
+          <Input
+            id={`${id}-edargs`}
+            className="w-64 font-mono"
+            spellCheck={false}
+            autoComplete="off"
+            defaultValue={f.editor_args.join(" ")}
+            onBlur={(e) => set((c) => void (c.files.editor_args = e.target.value.split(/\s+/).filter(Boolean)))}
           />
         </Row>
       </div>
@@ -305,6 +341,7 @@ function ChangePassword() {
 function VaultSettings() {
   const id = useId();
   const minutes = useStore((s) => s.config.vault.auto_lock_minutes);
+  const restoreOn = useStore((s) => s.config.vault.restore_workspace);
   const vault = useStore((s) => s.vault);
   const [keychainError, setKeychainError] = useState<string | null>(null);
   const toggleKeychain = async (on: boolean) => {
@@ -336,36 +373,10 @@ function VaultSettings() {
       >
         <Switch id={`${id}-kc`} disabled={!inTauri || !vault?.unlocked} checked={!!vault?.keychain} onCheckedChange={(v) => void toggleKeychain(v)} />
       </Row>
+      <Row label="Restore my workspace on restart" hint="Tabs, splits and File Panels come back after unlock; remote Panes wait for Reconnect. Kept in the Vault. Burner Panes are never kept. Off forgets what was saved." htmlFor={`${id}-ws`}>
+        <Switch id={`${id}-ws`} checked={restoreOn} onCheckedChange={setRestore} />
+      </Row>
       {vault?.unlocked && <ChangePassword />}
-    </Section>
-  );
-}
-
-function Keyboard() {
-  return (
-    <Section id="s-keys" title="Keyboard" intro="Ctrl+C, Ctrl+D and other plain control keys always go to the shell.">
-      <table className="w-full border-collapse">
-        <thead>
-          <tr className="text-left text-muted-foreground">
-            <th scope="col" className="border-b border-border py-[var(--space-xs)] font-normal">
-              Action
-            </th>
-            <th scope="col" className="border-b border-border py-[var(--space-xs)] text-right font-normal">
-              Keys
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {SHORTCUTS.map((s) => (
-            <tr key={s.keys}>
-              <td className="border-b border-border py-[var(--space-xs)] text-foreground">{s.label}</td>
-              <td className="border-b border-border py-[var(--space-xs)] text-right">
-                <kbd className="font-mono text-xs text-[var(--color-ink-2)]">{s.keys}</kbd>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </Section>
   );
 }
@@ -384,6 +395,7 @@ export function Settings() {
         <Appearance />
         <Terminal />
         <Shell />
+        <Editor />
         <VaultSettings />
         <Keyboard />
       </div>

@@ -87,6 +87,12 @@ pub struct Store {
     pub history: Vec<String>,
     /// Transfers left unfinished when the app closed, to offer resuming them.
     pub transfers: Vec<crate::transfer::Transfer>,
+    /// The layout to restore after unlock (ADR 0016); `None` when nothing was saved.
+    pub workspace: Option<crate::workspace::Workspace>,
+    pub snippets: Vec<crate::snippet::Snippet>,
+    pub rules: crate::highlight::Rules,
+    /// Logins shared by Profiles (M6-08).
+    pub logins: Vec<crate::profile::SharedLogin>,
 }
 
 impl Store {
@@ -393,11 +399,10 @@ mod tests {
             let [bastion, web, pi] = &s.profiles[..] else {
                 unreachable!()
             };
-            assert!(
-                s.profiles
-                    .iter()
-                    .all(|p| p.protocol == Protocol::Ssh && !p.plain_ok && p.stats.is_none())
-            );
+            assert!(s.profiles.iter().all(|p| p.protocol == Protocol::Ssh
+                && !p.plain_ok
+                && p.stats.is_none()
+                && p.route == crate::profile::Route::Direct));
             assert_eq!(bastion.logins, [Login::Key, Login::Password]);
             assert_eq!(bastion.key.as_deref(), Some("k1"));
             assert_eq!(
@@ -424,6 +429,19 @@ mod tests {
             let t = &s.transfers[0];
             assert_eq!((t.id, t.dest.as_str()), (7, "deploy@10.0.0.5:2222"));
             assert_eq!((t.items[0].size, t.items[0].done), (1000, 400));
+            assert!(
+                s.workspace.is_none(),
+                "a Vault from before M5 has no workspace"
+            );
+            assert!(s.snippets.is_empty(), "nor Snippets");
+            assert_eq!(s.rules, Default::default(), "nor highlight rules");
+            assert!(
+                s.logins.is_empty()
+                    && s.profiles
+                        .iter()
+                        .all(|p| p.login_id.is_none() && p.log.is_none()),
+                "nor Logins or session logs"
+            );
             v.save().unwrap();
         }
     }
@@ -452,6 +470,28 @@ mod tests {
             !raw.windows(7).any(|w| w == b"hunter2"),
             "no plaintext on disk"
         );
+    }
+
+    #[test]
+    fn a_saved_workspace_reopens_with_the_same_layout() {
+        let p = temp("workspace");
+        let mut v = sample(&p);
+        let w: crate::workspace::Workspace = serde_json::from_value(serde_json::json!({
+            "tabs": [{
+                "title": null, "activePane": "b", "zoomed": true,
+                "layout": {"type": "split", "dir": "row", "sizes": [0.4, 0.6], "children": [
+                    {"type": "pane", "id": "a", "cwd": "/home/me"},
+                    {"type": "pane", "id": "b", "profile": "p1", "files": "/var/www"},
+                ]},
+            }],
+            "activeTab": 0,
+        }))
+        .unwrap();
+        w.validate().unwrap();
+        v.store.workspace = Some(w.clone());
+        v.save().unwrap();
+        let back = Vault::unlock(&p, "correct horse").unwrap();
+        assert_eq!(back.store.workspace, Some(w));
     }
 
     #[test]

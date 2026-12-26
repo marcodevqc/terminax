@@ -109,6 +109,8 @@ pub struct Hop {
 }
 
 pub struct Options {
+    /// The Proxy Route, for the first hop only: later hops travel inside SSH (ADR 0013).
+    pub route: crate::net::Via,
     /// Jump Hosts first, outermost first; the destination last. Each inner hop's connection
     /// runs over a `direct-tcpip` channel of the one before it.
     pub hops: Vec<Hop>,
@@ -116,6 +118,9 @@ pub struct Options {
     pub prompter: Prompter,
     pub size: Size,
     pub flow: Arc<Flow>,
+    /// X11 forwarding for the destination (M7-03), prepared by the caller, or why it could
+    /// not be (shown in the Pane; the Session goes ahead without it).
+    pub x11: Option<std::result::Result<Arc<crate::x11::X11>, String>>,
 }
 
 /// A logged-in Session, the method that logged in to the destination, and what the user asked
@@ -153,6 +158,10 @@ enum Verdict {
 pub(crate) struct Checker {
     known: Option<PublicKey>,
     verdict: Arc<Mutex<Option<Verdict>>>,
+    /// Remote forwards asked of this hop; a forwarded channel for any other is refused.
+    remotes: forward::Remotes,
+    /// X11 forwarding asked of this hop; without it every X11 channel is refused.
+    x11: Option<Arc<crate::x11::X11>>,
 }
 
 impl client::Handler for Checker {
@@ -177,6 +186,100 @@ impl client::Handler for Checker {
         };
         *self.verdict.lock().unwrap() = Some(verdict);
         Ok(false)
+    }
+
+    /// ADR 0017: only for a remote forward this Session asked for, never otherwise.
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        _: &str,
+        _: u32,
+        reply: client::ChannelOpenHandle,
+        _: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        let to = self
+            .remotes
+            .lock()
+            .unwrap()
+            .get(&(connected_address.to_owned(), connected_port))
+            .cloned();
+        match to {
+            Some(tx) => {
+                reply.accept().await;
+                let _ = tx.send(channel); // a forward stopping meanwhile drops (closes) it
+            }
+            None => {
+                reply
+                    .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                    .await
+            }
+        }
+        Ok(())
+    }
+
+    async fn server_channel_open_x11(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _: &str,
+        _: u32,
+        reply: client::ChannelOpenHandle,
+        _: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        self.x11_channel(channel, reply).await;
+        Ok(())
+    }
+}
+
+/// Asks for X11 forwarding (several connections, the fake cookie) and waits for the answer,
+/// which comes before any shell output.
+async fn ask_x11(
+    channel: &mut russh::Channel<client::Msg>,
+    x: &crate::x11::X11,
+) -> std::result::Result<(), String> {
+    channel
+        .request_x11(true, false, crate::x11::MIT, x.fake_hex(), x.display.screen)
+        .await
+        .map_err(|e| e.to_string())?;
+    let answer = async {
+        while let Some(m) = channel.wait().await {
+            match m {
+                ChannelMsg::Success => return Ok(()),
+                ChannelMsg::Failure => {
+                    return Err(
+                        "the server refused it (X11Forwarding no, or no xauth there)".to_owned(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Err("the Session ended".to_owned())
+    };
+    tokio::time::timeout(Duration::from_secs(10), answer)
+        .await
+        .unwrap_or_else(|_| Err("the server did not answer".into()))
+}
+
+impl Checker {
+    /// russh accepts X11 channels by default: here one is refused unless this Session asked
+    /// for forwarding and the server agreed, and its cookie is checked before any byte passes.
+    async fn x11_channel(
+        &self,
+        channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+    ) {
+        match self.x11.clone().filter(|x| x.is_on()) {
+            Some(x) => {
+                reply.accept().await;
+                tokio::spawn(x.serve(channel.into_stream()));
+            }
+            None => {
+                reply
+                    .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                    .await
+            }
+        }
     }
 }
 
@@ -226,7 +329,10 @@ fn on_jump(f: Failure, label: &str) -> Failure {
 /// Connect one hop (directly, or through `via`), check its host key and log in.
 async fn open_hop(
     hop: Hop,
-    via: Option<&Handle>,
+    // The route for the first hop, or the Jump Host the hop's connection runs through.
+    via: std::result::Result<&crate::net::Via, &Handle>,
+    remotes: &forward::Remotes,
+    x11: Option<Arc<crate::x11::X11>>,
     agent_socket: Option<std::path::PathBuf>,
     prompter: Prompter,
     status: &(impl Fn(&str) + Send),
@@ -256,16 +362,24 @@ async fn open_hop(
     let handler = Checker {
         known,
         verdict: verdict.clone(),
+        remotes: remotes.clone(),
+        x11,
     };
     let (host, port) = (target.host.clone(), target.port);
+    // The first hop dials on the Proxy Route (ADR 0013); its own timeouts cover the dial, and a
+    // Tor bootstrap is not cut short by the handshake's.
+    let first = match via {
+        Ok(route) => Some(crate::net::dial(route, &host, port).await?),
+        Err(_) => None,
+    };
     // The error says whether the Jump Host could not open the channel (true) or the hop itself
     // failed: refused its key, or did not answer.
     let transport = async {
-        match via {
-            None => client::connect(config, (host.as_str(), port), handler)
+        match (via, first) {
+            (Ok(_), Some(stream)) => client::connect_stream(config, stream, handler)
                 .await
                 .map_err(|e| (false, e)),
-            Some(outer) => {
+            (Err(outer), _) => {
                 let ch = outer
                     .channel_open_direct_tcpip(host.clone(), port.into(), "127.0.0.1", 0)
                     .await
@@ -274,6 +388,7 @@ async fn open_hop(
                     .await
                     .map_err(|e| (false, e))
             }
+            (Ok(_), None) => unreachable!("dialled above"),
         }
     };
     let mut session = match tokio::time::timeout(CONNECT_TIMEOUT, transport).await {
@@ -337,30 +452,22 @@ async fn open_hop(
     }
 }
 
-// shortcut: an unknown host key ends the attempt (UnknownHost) and trusting it reconnects the
-// whole chain, so a Jump Host's login is asked again once per new hop behind it; ask inside the
-// key exchange instead if that repeat bothers users of MFA Jump Hosts.
-/// Connect through each Jump Host in turn, check every host key, log in at every hop and start
-/// a shell at the last. `status("authenticating")` is called as each host is trusted. Events
-/// go to `on_event` from a reader thread, as for the local shell.
-pub async fn connect(
-    opts: Options,
-    status: impl Fn(&str) + Send + 'static,
-    on_event: impl FnMut(Event) + Send + 'static,
-) -> std::result::Result<Connected, Failure> {
-    let Options {
-        hops,
-        agent_socket,
-        prompter,
-        size,
-        flow,
-    } = opts;
+/// Connects and logs in to each hop in turn, outermost first, each over a `direct-tcpip`
+/// channel of the one before. With `destination` the last hop is the Session's server, the only
+/// one asked to forward or given X11; otherwise every hop is a Jump Host (a [`JumpChain`]).
+#[allow(clippy::too_many_arguments)]
+async fn open_chain(
+    route: &crate::net::Via,
+    hops: Vec<Hop>,
+    destination: bool,
+    remotes: &forward::Remotes,
+    x11: Option<Arc<crate::x11::X11>>,
+    agent_socket: Option<std::path::PathBuf>,
+    prompter: Prompter,
+    status: &(impl Fn(&str) + Send),
+) -> std::result::Result<(Vec<Handle>, Login, Vec<(usize, Save)>), Failure> {
     let n = hops.len();
-    if n == 0 {
-        return Err(Failure::Other {
-            reason: "nothing to connect to".into(),
-        });
-    }
+    let no_remotes = forward::Remotes::default();
     // Every hop so far, outermost first; each carries the next one's connection.
     let mut chain: Vec<Handle> = Vec::with_capacity(n);
     let mut saves = Vec::new();
@@ -369,13 +476,17 @@ pub async fn connect(
         if i > 0 {
             status("connecting");
         }
+        let last = destination && i + 1 == n;
         let label = hop_label(&hop.target);
         match open_hop(
             hop,
-            chain.last(),
+            chain.last().map_or(Ok(route), Err),
+            // Only the destination is asked to forward; a Jump Host's offers are all refused.
+            if last { remotes } else { &no_remotes },
+            x11.clone().filter(|_| last),
             agent_socket.clone(),
             prompter.clone(),
-            &status,
+            status,
         )
         .await
         {
@@ -388,18 +499,192 @@ pub async fn connect(
                 for h in chain.into_iter().rev() {
                     bye(&h).await;
                 }
-                return Err(if i + 1 < n { on_jump(f, &label) } else { f });
+                return Err(if last { f } else { on_jump(f, &label) });
             }
         }
     }
+    Ok((chain, method, saves))
+}
+
+/// Jump Hosts held open for a VNC or RDP Session: each dial through it
+/// ([`crate::net::Via::Ssh`]) opens a `direct-tcpip` channel on the last one. The hops close
+/// when the last stream and the `Via` holding it are gone.
+pub struct JumpChain {
+    chain: Vec<Handle>,
+}
+
+impl JumpChain {
+    /// Boxed as Send with a named lifetime: rustc cannot prove russh's channel future Send
+    /// through `net::dial` otherwise.
+    pub(crate) fn open<'a>(
+        self: &'a Arc<Self>,
+        host: &'a str,
+        port: u16,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = std::result::Result<crate::net::Stream, Failure>> + Send + 'a>,
+    > {
+        Box::pin(self.open_inner(host, port))
+    }
+
+    async fn open_inner(
+        self: &Arc<Self>,
+        host: &str,
+        port: u16,
+    ) -> std::result::Result<crate::net::Stream, Failure> {
+        let last = self.chain.last().expect("a JumpChain has a Jump Host");
+        let open = last.channel_open_direct_tcpip(host, port.into(), "127.0.0.1", 0);
+        let ch = tokio::time::timeout(CONNECT_TIMEOUT, open)
+            .await
+            .map_err(|_| Failure::Unreachable {
+                reason: format!("the Jump Host did not reach {host}:{port} in time"),
+            })?
+            .map_err(|e| Failure::Unreachable {
+                reason: format!("the Jump Host could not reach {host}:{port} ({e})"),
+            })?;
+        Ok(Box::new(JumpStream {
+            inner: ch.into_stream(),
+            _chain: self.clone(),
+        }))
+    }
+}
+
+impl Drop for JumpChain {
+    fn drop(&mut self) {
+        let chain = std::mem::take(&mut self.chain);
+        // Innermost first: each Jump Host carries the connection inside it.
+        RUNTIME.spawn(async move {
+            for h in chain.into_iter().rev() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), bye(&h)).await;
+            }
+        });
+    }
+}
+
+/// A stream through a [`JumpChain`], keeping its Jump Hosts open while it lives.
+struct JumpStream {
+    inner: russh::ChannelStream<client::Msg>,
+    _chain: Arc<JumpChain>,
+}
+
+impl tokio::io::AsyncRead for JumpStream {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for JumpStream {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// A logged-in [`JumpChain`] and what the user asked to save at each hop.
+pub type Jumped = (Arc<JumpChain>, Vec<(usize, Save)>);
+
+/// Logs in to `hops` (Jump Hosts, outermost first) for a VNC or RDP Session, and what the
+/// user asked to save at each.
+pub fn jump_chain(
+    route: crate::net::Via,
+    hops: Vec<Hop>,
+    prompter: Prompter,
+    status: impl Fn(&str) + Send + Sync + 'static,
+) -> crate::net::BoxFuture<std::result::Result<Jumped, Failure>> {
+    // Boxed as Send here, where rustc can prove it; callers spawn it.
+    Box::pin(jump_chain_inner(route, hops, prompter, status))
+}
+
+async fn jump_chain_inner(
+    route: crate::net::Via,
+    hops: Vec<Hop>,
+    prompter: Prompter,
+    status: impl Fn(&str) + Send + Sync,
+) -> std::result::Result<Jumped, Failure> {
+    if hops.is_empty() {
+        return Err(Failure::Other {
+            reason: "no Jump Host to go through".into(),
+        });
+    }
+    let none = forward::Remotes::default();
+    let (chain, _, saves) =
+        open_chain(&route, hops, false, &none, None, None, prompter, &status).await?;
+    Ok((Arc::new(JumpChain { chain }), saves))
+}
+
+// shortcut: an unknown host key ends the attempt (UnknownHost) and trusting it reconnects the
+// whole chain, so a Jump Host's login is asked again once per new hop behind it; ask inside the
+// key exchange instead if that repeat bothers users of MFA Jump Hosts.
+/// Connect through each Jump Host in turn, check every host key, log in at every hop and start
+/// a shell at the last. `status("authenticating")` is called as each host is trusted. Events
+/// go to `on_event` from a reader thread, as for the local shell.
+pub async fn connect(
+    opts: Options,
+    status: impl Fn(&str) + Send + 'static,
+    on_event: impl FnMut(Event) + Send + 'static,
+) -> std::result::Result<Connected, Failure> {
+    let Options {
+        route,
+        hops,
+        agent_socket,
+        prompter,
+        size,
+        flow,
+        x11,
+    } = opts;
+    let mut note = None;
+    let x11 = match x11 {
+        Some(Err(why)) => {
+            note = Some(format!("X11 is not forwarded: {why}"));
+            None
+        }
+        Some(Ok(x)) => Some(x),
+        None => None,
+    };
+    let n = hops.len();
+    if n == 0 {
+        return Err(Failure::Other {
+            reason: "nothing to connect to".into(),
+        });
+    }
+    let remotes = forward::Remotes::default();
+    let (mut chain, method, saves) = open_chain(
+        &route,
+        hops,
+        true,
+        &remotes,
+        x11.clone(),
+        agent_socket,
+        prompter,
+        &status,
+    )
+    .await?;
     let session = Arc::new(chain.pop().expect("one Handle per hop"));
     let jumps = chain;
-    let link = Link(session.clone());
+    let link = Link(session.clone(), remotes);
 
     let lost = |e: russh::Error| Failure::Unreachable {
         reason: format!("the server would not start a shell: {e}"),
     };
-    let channel = session.channel_open_session().await.map_err(lost)?;
+    let mut channel = session.channel_open_session().await.map_err(lost)?;
     channel
         .request_pty(
             false,
@@ -412,6 +697,15 @@ pub async fn connect(
         )
         .await
         .map_err(lost)?;
+    if let Some(x) = &x11 {
+        note = Some(match ask_x11(&mut channel, x).await {
+            Ok(()) => {
+                x.agreed();
+                format!("X11 forwarding to {}", x.display.name)
+            }
+            Err(why) => format!("X11 is not forwarded: {why}"),
+        });
+    }
     channel.request_shell(false).await.map_err(lost)?;
     let (mut read, write) = channel.split();
 
@@ -453,6 +747,9 @@ pub async fn connect(
 
     let reader_flow = flow.clone();
     let mut on_event = on_event;
+    if let Some(n) = note {
+        on_event(Event::Data(format!("\x1b[2m{n}\x1b[0m\r\n").into_bytes()));
+    }
     thread::Builder::new()
         .name("terminax-ssh-read".into())
         .spawn(move || {
@@ -498,7 +795,7 @@ pub async fn connect(
 /// The destination's connection, shared with the Session that owns it. Channels opened through
 /// it (the SFTP subsystem) need no second login and close when the Session hangs up.
 #[derive(Clone)]
-pub struct Link(pub(crate) Arc<Handle>);
+pub struct Link(pub(crate) Arc<Handle>, pub(crate) forward::Remotes);
 
 pub struct SshSession {
     cancel: Option<oneshot::Sender<()>>,
@@ -556,6 +853,7 @@ impl Drop for SshSession {
 }
 
 mod auth;
+pub mod forward;
 use auth::Creds;
 pub use auth::{Answer, Field, KeyMaterial, Prompt, Prompter, Save, method_name};
 

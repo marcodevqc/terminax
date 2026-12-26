@@ -42,6 +42,10 @@ pub struct Planned {
     pub duplicate: Option<String>,
     /// What was not carried over, for the user.
     pub notes: Vec<String>,
+    /// The Proxy Route it came with (PuTTY's SOCKS 5).
+    pub route: crate::profile::Route,
+    /// A serial session's line settings (M7-02); `host` then holds the port name.
+    pub serial: Option<crate::serial::SerialSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -76,12 +80,14 @@ impl Planned {
             user: user.trim().to_owned(),
             logins: match protocol {
                 Protocol::Ssh => vec![Login::Password],
-                Protocol::Telnet => vec![],
+                Protocol::Telnet | Protocol::Rdp | Protocol::Vnc => vec![],
                 _ if user.trim().is_empty() => vec![Login::Anonymous],
                 _ => vec![Login::Password],
             },
             key_path: None,
             jump: None,
+            route: Default::default(),
+            serial: None,
             duplicate: None,
             notes: Vec::new(),
         }
@@ -117,6 +123,13 @@ impl Planned {
             follow: None,
             plain_ok: false,
             stats: None,
+            route: self.route.clone(),
+            forwards: Vec::new(),
+            log: None,
+            login_id: None,
+            serial: self.serial.clone(),
+            x11: None,
+            desktop: None,
         }
     }
 

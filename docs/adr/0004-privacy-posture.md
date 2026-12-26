@@ -5,4 +5,5 @@ Terminax makes no network call the user didn't start. Update checks are opt-in, 
 ## Consequences
 
 - The app cannot list or search Profiles until the Vault is unlocked, so the first screen is the unlock screen.
+- Terminax writes no log the user did not ask for: a session log is opt-in per Profile and never kept for a Burner Session (ADR 0018).
 - Bundling `arti` makes the binary larger. Tor bootstraps lazily, only when a Proxy Route uses it.

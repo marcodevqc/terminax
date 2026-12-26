@@ -45,7 +45,17 @@ fn putty_sessions_from_a_reg_export() {
         [Login::Key, Login::Password],
         "TryAgent=0 leaves out the agent"
     );
-    assert!(web.notes[0].contains("SOCKS 5 proxy (socks.example.net:1080)"));
+    assert_eq!(
+        web.route,
+        crate::profile::Route::Socks5 {
+            host: "socks.example.net".into(),
+            port: 1080,
+            user: "ann".into(),
+            own_tor: false,
+        },
+        "PuTTY's SOCKS 5 proxy is the Profile's route"
+    );
+    assert!(web.notes.is_empty(), "{:?}", web.notes);
 
     let sw = named(&plan, "switch");
     assert_eq!(
@@ -61,7 +71,20 @@ fn putty_sessions_from_a_reg_export() {
     );
 
     assert!(skipped(&plan, "Default Settings").contains("defaults"));
-    assert!(skipped(&plan, "console").contains("serial"));
+    assert!(skipped(&plan, "console").contains("no serial line"));
+    assert!(
+        skipped(&plan, "smb").contains("out of range"),
+        "a UNC path is never a port"
+    );
+    let usb = named(&plan, "switch console");
+    assert_eq!(
+        (usb.folder.as_str(), usb.protocol, usb.host.as_str()),
+        ("lab", Protocol::Serial, "/dev/ttyUSB0")
+    );
+    let spec = usb.serial.clone().unwrap();
+    assert_eq!(spec.summary(), "115200 7E2");
+    assert_eq!(spec.flow, crate::serial::FlowControl::RtsCts);
+    assert!(usb.notes.is_empty(), "{:?}", usb.notes);
     assert!(skipped(&plan, "empty").contains("no host"));
     assert_eq!(plan.keys, [r"C:\Users\ann\keys\web.ppk"]);
     assert!(plan.notes[0].contains("no passwords"));
@@ -221,7 +244,24 @@ fn mobaxterm_sessions() {
         (Protocol::Ftp, &[Login::Anonymous][..])
     );
     assert_eq!(named(&plan, "backup").protocol, Protocol::Ssh);
-    assert!(skipped(&plan, "desktop").contains("RDP"));
+    let rdp = named(&plan, "desktop");
+    assert_eq!(
+        (rdp.protocol, rdp.host.as_str(), rdp.port, rdp.user.as_str()),
+        (Protocol::Rdp, "win.example.net", 3389, "ann")
+    );
+    assert!(
+        rdp.logins.is_empty(),
+        "the password is asked when connecting"
+    );
+    let vnc = named(&plan, "kiosk");
+    assert_eq!(
+        (vnc.protocol, vnc.port, vnc.user.as_str()),
+        (Protocol::Vnc, 5901, "")
+    );
+    for p in [rdp, vnc] {
+        p.to_profile("x".into(), None, None).validate().unwrap();
+    }
+    assert!(skipped(&plan, "xdm").contains("XDMCP"));
     assert!(skipped(&plan, "broken").contains("not a MobaXterm"));
     assert!(plan.notes[0].contains("not imported"));
     assert!(moba::parse(b"[Other]\na=b").is_err());
@@ -350,4 +390,22 @@ fn huge_inputs_stay_quick_and_capped() {
         "took {:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn a_proxy_command_is_never_imported_and_says_so() {
+    let plan = config(
+        "Host a\n HostName h\n ProxyCommand nc -X 5 %h %p\nHost b\n HostName k\n ProxyCommand none\n",
+        &[],
+    );
+    let a = named(&plan, "a");
+    assert_eq!(a.route, crate::profile::Route::Direct);
+    assert!(
+        a.notes
+            .iter()
+            .any(|n| n.contains("ProxyCommand is not imported")),
+        "{:?}",
+        a.notes
+    );
+    assert!(named(&plan, "b").notes.is_empty(), "`none` is no command");
 }

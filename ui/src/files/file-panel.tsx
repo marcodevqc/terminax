@@ -1,5 +1,8 @@
 // The File Panel: the remote side of an SSH Pane, over SFTP on the same connection.
 
+import { useHints } from "@/workspace/shortcuts";
+import { EditStrip } from "./edit-strip";
+import { editFile } from "./edits";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowUp, CircleAlert, Eye, EyeOff, File, FileSymlink, Folder, FolderPlus, LocateFixed, RefreshCw, X } from "lucide-react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -166,6 +169,7 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
   const [follow, setFollow] = useState(true);
   const [typing, setTyping] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const hints = useHints();
   const [creating, setCreating] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [offer, setOffer] = useState(false);
@@ -264,8 +268,11 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
   // Start at the shell's folder when it reports one, else at home.
   const hint = folderHint(cwd);
   useEffect(() => {
-    if (sftp && path === null) go(hint ?? sftp.home, false);
-  }, [sftp, path, hint, go]);
+    if (sftp && path === null) go(useFiles.getState().folder[paneId] ?? hint ?? sftp.home, false);
+  }, [sftp, path, hint, go, paneId]);
+  useEffect(() => {
+    if (path !== null) useFiles.getState().setFolder(paneId, path);
+  }, [paneId, path]);
   useEffect(() => {
     if (sftp && follow && hint && hint !== path && !dialog) go(hint, false);
     // Only a new report or turning Follow on moves the panel.
@@ -535,8 +542,11 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
           <ContextMenuContent className="w-60">
             {current && (
               <>
+                {current.kind === "file" && sftp && (
+                  <ContextMenuItem onSelect={() => void editFile(paneId, sftp.id, pathOf(current)).catch((err) => setOpError(String(err)))}>Edit in your editor</ContextMenuItem>
+                )}
                 <ContextMenuItem onSelect={() => download(current)}>
-                  Download… <ContextMenuShortcut>Ctrl+Shift+S</ContextMenuShortcut>
+                  Download… <ContextMenuShortcut>{hints["download"]}</ContextMenuShortcut>
                 </ContextMenuItem>
                 <ContextMenuItem onSelect={() => setRenaming(current.name)}>
                   Rename <ContextMenuShortcut>F2</ContextMenuShortcut>
@@ -554,7 +564,7 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
               </>
             )}
             <ContextMenuItem onSelect={() => setCreating(true)}>
-              New folder <ContextMenuShortcut>Ctrl+Shift+N</ContextMenuShortcut>
+              New folder <ContextMenuShortcut>{hints["new-folder"]}</ContextMenuShortcut>
             </ContextMenuItem>
             <ContextMenuItem onSelect={() => void upload(false)}>Upload files…</ContextMenuItem>
             <ContextMenuItem onSelect={() => void upload(true)}>Upload a folder…</ContextMenuItem>
@@ -640,6 +650,7 @@ export function FilePanel({ paneId, active, full = false }: { paneId: string; ac
           </IconButton>
         </div>
         {offer && !hint && profile && sftp && <FollowOffer paneId={paneId} onClose={() => setOffer(false)} />}
+        <EditStrip paneId={paneId} />
         {opError && (
           <div role="alert" className="flex items-start gap-[var(--space-xs)] border-b border-border bg-[color-mix(in_oklab,var(--color-error)_12%,transparent)] px-[var(--space-sm)] py-[var(--space-xs)]">
             <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-[var(--color-error)]" aria-hidden />

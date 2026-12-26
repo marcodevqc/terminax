@@ -1,0 +1,9 @@
+# A Burner Session writes nothing the app keeps
+
+A Burner Session is opened from a Profile ("Open as Burner") or from a host typed in the command palette. Terminax keeps nothing of it: the Known Hosts it trusts live in memory and are forgotten when it closes, it is not added to history, its unfinished Transfers are not saved for resuming, it is never part of workspace restore, and nothing about it goes to `config.toml`, the Vault or a log (Terminax writes no logs). It can use a saved password or key, but it never saves one, and the Vault is not written because of it. Its Pane is marked as Burner for as long as it is open. "Leaves no trace" means no trace in Terminax's own files and the webview's storage (the UI keeps nothing in `localStorage` or IndexedDB, which a check enforces). It does not cover files the user downloads on purpose, the server's own logs, or the operating system's swap and crash dumps. The UI says so where Burner is chosen. Burner and Proxy Routes are independent: a Burner Session over Tor also writes no destination, because arti's cache holds none (ADR 0014). We rejected a separate "Burner mode" for the whole app (it would have to lock out every feature that saves, while a single Session needs to skip only its own few writes).
+
+## Consequences
+
+- Every place that saves (history, Known Hosts, unfinished Transfers, workspace restore) takes the Session's Burner flag, and each has a test that a Burner Session leaves it unchanged.
+- A Burner quick connect (a typed host, no Profile) still needs the Vault unlocked, because the Known Hosts it checks live there. It gets its own Profile id, so it can never pick up a saved Profile's password or key.
+- The M5 exit check snapshots the app's config, data and cache folders and the home folder before and after a Burner Session, and finds no new or changed file (`scripts/conformance/burner-diff.sh`).

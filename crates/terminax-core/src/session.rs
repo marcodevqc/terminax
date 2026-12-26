@@ -25,4 +25,12 @@ pub trait TerminalSession: Send {
     fn ack(&self, n: usize);
     /// End the Session. Idempotent.
     fn close(&mut self);
+    /// A serial line's Break (M7-01); other Sessions have none.
+    fn send_break(&self) -> Result<()> {
+        Err(crate::Error::Config(
+            "Only a serial Session has a Break".into(),
+        ))
+    }
+    /// What Enter sends on a serial line; other Sessions ignore it.
+    fn set_line_ending(&mut self, _enter: crate::serial::LineEnding) {}
 }

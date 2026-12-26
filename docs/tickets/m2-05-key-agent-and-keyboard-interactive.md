@@ -1,5 +1,7 @@
 # M2-05 Key, agent and keyboard-interactive logins
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M2-04
 
 - Private keys: import OpenSSH-format Ed25519, ECDSA and RSA keys (encrypted or not) into the Vault, or reference a key file on disk. Ask for the passphrase at connect time, with an opt-in to save it. Show each key's public fingerprint and let the user copy the public key.

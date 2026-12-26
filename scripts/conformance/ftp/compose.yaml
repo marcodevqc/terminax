@@ -2,6 +2,9 @@
 # numbers outside; the servers name their container address in PASV replies, which the
 # client must ignore in favour of the control connection's (ADR 0010).
 name: terminax-ftp-interop
+# The SOCKS5 proxy each suite also runs its Sessions through (M5-09).
+include:
+  - ../socks/compose.yaml
 services:
   vsftpd:
     build:

@@ -11,6 +11,8 @@ router=#98#1%192.168.1.1%23%%%2%%#MobaFont%10%0%0%-1%15%236,236,236%30,30,30%180
 files=#130#6%ftp.example.net%21%%%-1%%#MobaFont%10#0# #-1
 backup=#140#7%backup.example.net%22%ann%-1%-1%%#MobaFont%10#0# #-1
 desktop=#91#4%win.example.net%3389%ann%0%0%-1%-1%#MobaFont%10#0# #-1
+kiosk=#128#5%kiosk.example.net%5901%%-1%#MobaFont%10#0# #-1
+xdm=#120#3%x.example.net%177%#MobaFont%10#0# #-1
 broken=hello
 
 [Passwords]

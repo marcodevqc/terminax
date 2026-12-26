@@ -29,8 +29,12 @@ struct Pending {
 }
 
 pub struct Transfers {
-    queue: Queue<Remote>,
+    pub(crate) queue: Queue<Remote>,
+    /// Told when a Transfer ends (done, failed or cancelled): editing waits on its own.
+    ends: Ends,
     sink: Sink,
+    /// Panes whose File Session belongs to a Burner Session: their Transfers are never kept.
+    burner: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Transfers {
@@ -43,11 +47,34 @@ impl Transfers {
     }
 }
 
+type Ends = Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<TState>>>>;
+
+impl Transfers {
+    /// The state Transfer `id` ends in; an error if it is removed first. Call it right after
+    /// adding the Transfer, before it can end.
+    pub fn ended(&self, id: u64) -> tokio::sync::oneshot::Receiver<TState> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.ends.lock().unwrap().insert(id, tx);
+        rx
+    }
+}
+
 impl Default for Transfers {
     fn default() -> Self {
         let pending = Arc::new(Mutex::new(Pending::default()));
         let p = pending.clone();
+        let ends: Ends = Arc::default();
+        let e2 = ends.clone();
         let queue = Queue::new(move |e| {
+            if let Event::Changed(v) = &e
+                && matches!(
+                    v.state,
+                    TState::Done | TState::Failed { .. } | TState::Cancelled
+                )
+                && let Some(tx) = e2.lock().unwrap().remove(&v.id)
+            {
+                let _ = tx.send(v.state.clone());
+            }
             let mut p = p.lock().unwrap();
             match e {
                 Event::Changed(v) => {
@@ -82,7 +109,12 @@ impl Default for Transfers {
                 }
             })
             .expect("transfer event thread");
-        Transfers { queue, sink }
+        Transfers {
+            queue,
+            ends,
+            sink,
+            burner: Mutex::default(),
+        }
     }
 }
 
@@ -101,16 +133,22 @@ pub fn transfer_subscribe(
 pub fn transfer_attach(
     t: State<'_, Transfers>,
     sftps: State<'_, Sftps>,
+    sessions: State<'_, crate::Sessions>,
     pane: String,
     sftp_id: u32,
 ) -> Result<(), String> {
-    let (s, dest) = sftps
+    let (ssh, s, dest) = sftps
         .live
         .lock()
         .unwrap()
         .get(&sftp_id)
-        .map(|(_, s, d)| (s.clone(), d.clone()))
+        .map(|(ssh, s, d)| (*ssh, s.clone(), d.clone()))
         .ok_or("The SFTP Session of that Pane has ended")?;
+    // An FTP File Session (no SSH Session) is marked Burner by its own id.
+    let owner = if ssh == 0 { sftp_id } else { ssh };
+    if sessions.burner.lock().unwrap().contains(&owner) {
+        t.burner.lock().unwrap().insert(pane.clone());
+    }
     t.queue.attach(&pane, s, &dest);
     Ok(())
 }
@@ -224,7 +262,7 @@ pub async fn transfers_keep(
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let unfinished = t.queue.unfinished();
+    let unfinished = keepable(t.queue.unfinished(), &t.burner.lock().unwrap());
     let n = unfinished.len();
     if n > 0 {
         edit_vault(&vault, |e| {
@@ -233,6 +271,17 @@ pub async fn transfers_keep(
         })?;
     }
     Ok(n)
+}
+
+/// The unfinished Transfers to keep for resuming: none of a Burner Session's (ADR 0015).
+fn keepable(
+    unfinished: Vec<terminax_core::transfer::Transfer>,
+    burner: &std::collections::HashSet<String>,
+) -> Vec<terminax_core::transfer::Transfer> {
+    unfinished
+        .into_iter()
+        .filter(|x| !burner.contains(&x.group))
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -333,4 +382,25 @@ pub fn transfers_forget(
 #[tauri::command]
 pub fn transfer_retry(t: State<'_, Transfers>, id: u64) {
     t.queue.retry(id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_burner_panes_transfers_are_not_kept() {
+        let t = |group: &str| {
+            serde_json::from_value::<terminax_core::transfer::Transfer>(serde_json::json!({
+                "id": 1, "group": group, "session": "s", "profile": null, "direction": "download",
+                "remote": "/f", "local": "/tmp", "state": {"kind": "paused"}, "items": [], "scanned": false,
+                "policy": null, "note": null,
+            }))
+            .unwrap()
+        };
+        let burner = std::collections::HashSet::from(["b".to_string()]);
+        let kept = keepable(vec![t("a"), t("b")], &burner);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].group, "a");
+    }
 }

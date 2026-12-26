@@ -1,5 +1,7 @@
 # M4-05 Importers: PuTTY, ssh config and MobaXterm
 
+**Status:** done (2026-12-24)
+
 **Blocked by:** M4-01
 
 Parsers in `terminax-core` that turn another tool's saved sessions into an import plan; nothing is saved until the user confirms (M4-06).

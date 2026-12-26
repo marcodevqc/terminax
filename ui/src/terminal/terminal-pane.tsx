@@ -1,20 +1,31 @@
 import { useEffect, useRef, useState } from "react";
+import { fireTrigger, paneSet } from "@/highlights/store";
 import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
   ContextMenuSeparator,
   ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { activeTheme, useStore } from "@/store";
 import { paneIds } from "@/workspace/layout";
+import { others } from "@/workspace/broadcast";
+import { startIn } from "@/workspace/persist";
 import { createHost, getHost, TermHost } from "./host";
 import { FindBar } from "./find-bar";
+import { newSnippet, useSnippets } from "@/snippets/store";
 import { PasteGuard } from "./paste-guard";
 import { SshOverlay } from "./ssh-overlay";
 import { StatsStrip } from "./stats-strip";
 import { statsOn } from "./stats";
+import { stopLog, useLogs } from "./logs";
+import { useHints } from "@/workspace/shortcuts";
 
 let audio: AudioContext | null = null;
 function beep() {
@@ -29,25 +40,42 @@ function beep() {
   o.stop(audio.currentTime + 0.12);
 }
 
+function ring(paneId: string) {
+  const bell = useStore.getState().config.terminal.bell;
+  if (bell === "sound") beep();
+  else if (bell === "visual") useStore.getState().ringBell(paneId);
+}
+
 function makeHost(paneId: string): TermHost {
   const s = useStore.getState();
   const host = new TermHost(s.config, activeTheme(s), s.chrome?.rule ?? "#2a2d33", {
     info: (info) => useStore.getState().setPaneInfo(paneId, info),
     activity: () => useStore.getState().markActivity(paneId),
-    bell: () => {
-      const bell = useStore.getState().config.terminal.bell;
-      if (bell === "sound") beep();
-      else if (bell === "visual") useStore.getState().ringBell(paneId);
-    },
-    pasteRequest: (text) => useStore.getState().requestPaste(paneId, text),
+    bell: () => ring(paneId),
+    rules: () => paneSet(paneId),
+    trigger: (t, line) => fireTrigger(paneId, t, line, () => ring(paneId)),
+    pasteRequest: (req) => useStore.getState().requestPaste(paneId, req),
     isActive: () => {
       const st = useStore.getState();
       const tab = st.tabs.find((t) => t.id === st.activeTab);
       return tab?.kind === "terminal" && tab.activePane === paneId;
     },
     connected: () => void useStore.getState().refreshRecent(),
+    forward: (f) => useStore.getState().setForward(paneId, f),
+    fanout: () => {
+      const st = useStore.getState();
+      const tab = st.tabs.find((t) => t.kind === "terminal" && paneIds(t.layout).includes(paneId));
+      if (tab?.kind !== "terminal") return [];
+      const live = (id: string) => st.panes[id]?.session != null && !st.panes[id]?.exited;
+      return others(st.broadcast[tab.id] ?? [], paneIds(tab.layout), paneId, live).flatMap((id) => getHost(id) ?? []);
+    },
   });
   host.profile = s.paneProfiles[paneId] ?? null;
+  host.opts = s.paneOpts[paneId] ?? {};
+  const phase = s.panes[paneId]?.ssh?.phase;
+  host.held = phase === "restored" || phase === "missing";
+  host.startIn = startIn.get(paneId) ?? null;
+  startIn.delete(paneId);
   return host;
 }
 
@@ -55,10 +83,14 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
   const box = useRef<HTMLDivElement>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
+  const vaultOpen = useSnippets((s) => s.list !== null);
   const bell = useStore((s) => s.bells[paneId] ?? 0);
   const rightClick = useStore((s) => s.config.terminal.right_click);
   const pending = useStore((s) => s.pasteRequests[paneId]);
   const exited = useStore((s) => s.panes[paneId]?.exited ?? false);
+  const logging = useLogs((s) => !!s.on[paneId]);
+  const hints = useHints();
+  const recording = useSnippets((s) => s.recording?.paneId === paneId);
   const ssh = useStore((s) => s.panes[paneId]?.ssh ?? null);
   const profile = useStore((s) => s.paneProfiles[paneId]);
   const stats = useStore((s) => statsOn(s.config, s.paneProfiles[paneId]));
@@ -90,6 +122,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
   const tab = useStore((s) => s.tabs.find((t) => t.kind === "terminal" && paneIds(t.layout).includes(paneId)));
   const multiPane = tab?.kind === "terminal" && tab.layout.type === "split";
   const zoomed = tab?.kind === "terminal" && tab.zoomed;
+  const broadcasting = useStore((s) => (tab ? (s.broadcast[tab.id]?.includes(paneId) ?? false) : false));
 
   const surface = (
     <div
@@ -108,7 +141,7 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
       </div>
       {stats && !ssh && !exited && <StatsStrip paneId={paneId} visible={visible} />}
       {findOpen && <FindBar paneId={paneId} onClose={() => (setFindOpen(false), host()?.focus())} />}
-      {pending !== undefined && <PasteGuard paneId={paneId} text={pending} />}
+      {pending !== undefined && <PasteGuard paneId={paneId} req={pending} />}
       {/* Inactive Panes recede so the focused one is obvious; this layer never takes input. */}
       <div
         aria-hidden
@@ -139,34 +172,70 @@ export function TerminalPane({ paneId, active, visible, dimmed }: { paneId: stri
       <ContextMenuTrigger asChild>{surface}</ContextMenuTrigger>
       <ContextMenuContent className="w-60">
         <ContextMenuItem disabled={!hasSelection} onSelect={() => host()?.copySelection()}>
-          Copy <ContextMenuShortcut>Ctrl+Shift+C</ContextMenuShortcut>
+          Copy {hints.copy && <ContextMenuShortcut>{hints.copy}</ContextMenuShortcut>}
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => void host()?.pasteFromClipboard()}>
-          Paste <ContextMenuShortcut>Ctrl+Shift+V</ContextMenuShortcut>
+          Paste {hints.paste && <ContextMenuShortcut>{hints.paste}</ContextMenuShortcut>}
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => host()?.term.selectAll()}>Select all</ContextMenuItem>
+        {vaultOpen && (
+          <ContextMenuItem disabled={!hasSelection} onSelect={() => useSnippets.getState().edit(newSnippet(host()?.term.getSelection().trimEnd() ?? ""))}>
+            New Snippet from selection
+          </ContextMenuItem>
+        )}
         <ContextMenuItem onSelect={() => host()?.copyLastOutput()}>
-          Copy last command output <ContextMenuShortcut>Ctrl+Shift+O</ContextMenuShortcut>
+          Copy last command output <ContextMenuShortcut>{hints["copy-output"]}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => setFindOpen(true)}>
-          Find <ContextMenuShortcut>Ctrl+Shift+F</ContextMenuShortcut>
+          Find <ContextMenuShortcut>{hints["find"]}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => host()?.term.clear()}>Clear scrollback</ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => splitPane("row", paneId)}>
-          Split right <ContextMenuShortcut>Ctrl+Shift+D</ContextMenuShortcut>
+          Split right <ContextMenuShortcut>{hints["split-right"]}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => splitPane("column", paneId)}>
-          Split down <ContextMenuShortcut>Ctrl+Shift+E</ContextMenuShortcut>
+          Split down <ContextMenuShortcut>{hints["split-down"]}</ContextMenuShortcut>
         </ContextMenuItem>
         {multiPane && (
           <ContextMenuItem onSelect={() => { focusPane(paneId); useStore.getState().toggleZoom(); }}>
-            {zoomed ? "Restore pane" : "Maximize pane"} <ContextMenuShortcut>Ctrl+Shift+Z</ContextMenuShortcut>
+            {zoomed ? "Restore pane" : "Maximize pane"} <ContextMenuShortcut>{hints["zoom"]}</ContextMenuShortcut>
           </ContextMenuItem>
         )}
+        <ContextMenuItem onSelect={() => useStore.getState().toggleBroadcast(paneId)}>{broadcasting ? "Stop Broadcast Input here" : "Broadcast Input to this Pane"}</ContextMenuItem>
+        {multiPane && (
+          <ContextMenuItem onSelect={() => useStore.getState().toggleBroadcast(undefined, true)}>
+            Broadcast to all Panes in this Tab <ContextMenuShortcut>{hints["broadcast-all"]}</ContextMenuShortcut>
+          </ContextMenuItem>
+        )}
+        <ContextMenuItem disabled={!recording && exited} onSelect={() => (recording ? useSnippets.getState().stopRecording() : useSnippets.getState().record(paneId))}>
+          {recording ? "Stop recording the Macro" : "Record a Macro"}
+        </ContextMenuItem>
+        <ContextMenuItem disabled={!logging && (exited || !!useStore.getState().paneOpts[paneId]?.burner)} onSelect={() => (logging ? void stopLog(paneId) : useLogs.setState({ asking: paneId }))}>
+          {logging ? "Stop logging this Session" : "Log this Session…"}
+        </ContextMenuItem>
+        {profile?.protocol === "serial" && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem disabled={exited} onSelect={() => getHost(paneId)?.sendBreak()}>
+              Send Break
+            </ContextMenuItem>
+            <ContextMenuSub>
+              <ContextMenuSubTrigger>Enter sends</ContextMenuSubTrigger>
+              <ContextMenuSubContent>
+                <ContextMenuRadioGroup value={getHost(paneId)?.enter ?? profile.serial?.enter ?? "cr"} onValueChange={(v) => getHost(paneId)?.setEnter(v as "cr" | "lf" | "cr-lf")}>
+                  <ContextMenuRadioItem value="cr">CR</ContextMenuRadioItem>
+                  <ContextMenuRadioItem value="lf">LF</ContextMenuRadioItem>
+                  <ContextMenuRadioItem value="cr-lf">CR LF</ContextMenuRadioItem>
+                </ContextMenuRadioGroup>
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+          </>
+        )}
+        <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => closePane(paneId)}>
-          Close pane <ContextMenuShortcut>Ctrl+Shift+W</ContextMenuShortcut>
+          Close pane <ContextMenuShortcut>{hints["close-pane"]}</ContextMenuShortcut>
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>

@@ -14,8 +14,9 @@ use terminax_core::ssh::{self, Failure, Field, Prompt};
 use zeroize::Zeroizing;
 
 use crate::Sessions;
+use crate::route::{self, OpenOpts, TorState};
 use crate::sftp_cmd::{Opened, Sftps};
-use crate::ssh_cmd::{PendingKeys, Prompts, other, pending_key};
+use crate::ssh_cmd::{BurnerKeys, PendingKeys, Prompts, other, pending_key};
 use crate::vault_cmd::{VaultState, password_key, remember_connection, save_secret};
 
 /// Wrong passwords before the login gives up.
@@ -31,15 +32,20 @@ pub async fn ftp_open(
     vault: State<'_, VaultState>,
     pending: State<'_, PendingKeys>,
     prompts: State<'_, Prompts>,
+    tor: State<'_, TorState>,
     profile_id: String,
     protocol: Protocol,
     host: String,
     port: u16,
     accept_plain: bool,
+    burner_keys: State<'_, BurnerKeys>,
+    opts: Option<OpenOpts>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Opened, Failure> {
+    let opts = opts.unwrap_or_default();
+    let burner = opts.burner;
     // Everything from one look at the Vault, under its lock (see `Prompts::watch`).
-    let (p, saved, known, (epoch, mut locked)) = {
+    let (p, saved, known, plan, (epoch, mut locked)) = {
         let open = vault.open.lock().unwrap();
         let v = open
             .as_ref()
@@ -75,8 +81,24 @@ pub async fn ftp_open(
             .known_hosts
             .iter()
             .find(|k| k.host == p.host && k.port == p.port && k.is_tls())
-            .map(|k| k.key.clone());
-        (p, saved, known, prompts.watch())
+            .cloned()
+            .or_else(|| {
+                burner
+                    .then(|| burner_keys.find(&p.host, p.port, true))
+                    .flatten()
+            })
+            .map(|k| k.key);
+        let plan = route::plan(&v.store, &p, opts.tor_once);
+        (p, saved, known, plan, prompts.watch())
+    };
+    let mut forget = crate::ssh_cmd::Forget {
+        keys: &burner_keys,
+        hosts: if burner {
+            vec![(p.host.clone(), p.port)]
+        } else {
+            vec![]
+        },
+        keep: false,
     };
     let security = match p.protocol {
         Protocol::FtpsExplicit => Security::Explicit,
@@ -84,7 +106,8 @@ pub async fn ftp_open(
         _ => Security::None,
     };
     let anonymous = p.logins.contains(&Login::Anonymous);
-    let ask = prompts.prompter(on_event, epoch);
+    let ask = prompts.prompter(on_event.clone(), epoch, !burner);
+    let (via, keep) = route::via(&plan, &tor, &ask, !burner, &on_event).await?;
     let hop = format!("{}@{}", p.user, p.host);
 
     let mut password = saved;
@@ -120,6 +143,7 @@ pub async fn ftp_open(
             user: (!anonymous).then(|| p.user.clone()),
             password: pw.clone(),
             known: known.clone(),
+            via: via.clone(),
         };
         let mut task = ssh::runtime().spawn(ftp::connect(target));
         // Locking the Vault drops the login and the password it holds, whatever step it is at.
@@ -157,6 +181,7 @@ pub async fn ftp_open(
                         .lock()
                         .unwrap()
                         .insert(pending_key(host, *port, fingerprint), key.clone());
+                    forget.keep = true;
                 }
                 return Err(f);
             }
@@ -165,7 +190,7 @@ pub async fn ftp_open(
     let (s, pw) = session.ok_or_else(|| Failure::AuthFailed {
         detail: error.unwrap_or_else(|| "the password was not accepted".into()),
     })?;
-    if save {
+    if save && !burner {
         // Only if the Profile still points where this password was just accepted.
         let _ = save_secret(&vault, password_key(&p.id), &pw, |e| {
             e.profiles.iter().any(|q| {
@@ -177,6 +202,10 @@ pub async fn ftp_open(
             })
         });
     }
+    // A Burner's trusted key goes when `forget` drops.
+    if !burner {
+        route::keep(&vault, &plan, keep);
+    }
     let home = ssh::runtime()
         .spawn(async move {
             let home = s.realpath(b".").await;
@@ -186,7 +215,9 @@ pub async fn ftp_open(
         .map_err(|e| other(e.to_string()))?;
     let (s, home) = (home.0, home.1.map_err(|e| other(e.to_string()))?);
     // The Session is up even if this fails; it only orders the command palette.
-    let _ = remember_connection(&vault, &profile_id);
+    if !burner {
+        let _ = remember_connection(&vault, &profile_id);
+    }
     let scheme = match security {
         Security::None => "ftp",
         _ => "ftps",
@@ -200,6 +231,9 @@ pub async fn ftp_open(
     }
     let no_chmod = (s.can_chmod() == Some(false)).then_some(ftp::NO_CHMOD);
     let id = sftps.add(&sessions, (0, Arc::new(Remote::Ftp(s)), dest));
+    if burner {
+        sessions.burner.lock().unwrap().insert(id);
+    }
     Ok(Opened {
         id,
         home: path_to_ui(&home),

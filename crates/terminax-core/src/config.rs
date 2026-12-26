@@ -16,6 +16,15 @@ pub struct Config {
     pub shell: ShellSpec,
     pub vault: VaultSettings,
     pub files: Files,
+    pub keys: Keys,
+}
+
+/// Rebound shortcuts (M6-09): a shortcut's id and its keys, or "" to clear it. Shortcuts not
+/// named keep their default. Bindings that type text live on Snippets, in the Vault.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Keys {
+    pub bindings: std::collections::BTreeMap<String, String>,
 }
 
 /// The File Panel and the Transfer Queue.
@@ -28,6 +37,9 @@ pub struct Files {
     /// The local folder downloads went to last.
     pub download_dir: Option<String>,
     pub transfers_per_session: u32,
+    /// The program "Edit" opens a remote file with; empty is the system's default for its type.
+    pub editor: String,
+    pub editor_args: Vec<String>,
 }
 
 impl Default for Files {
@@ -37,6 +49,8 @@ impl Default for Files {
             show_hidden: false,
             download_dir: None,
             transfers_per_session: crate::transfer::DEFAULT_LIMIT as u32,
+            editor: String::new(),
+            editor_args: Vec::new(),
         }
     }
 }
@@ -46,12 +60,15 @@ impl Default for Files {
 pub struct VaultSettings {
     /// Lock after this many idle minutes; 0 never auto-locks.
     pub auto_lock_minutes: u32,
+    /// Bring the Tabs back after a restart (ADR 0016).
+    pub restore_workspace: bool,
 }
 
 impl Default for VaultSettings {
     fn default() -> Self {
         Self {
             auto_lock_minutes: 15,
+            restore_workspace: true,
         }
     }
 }
@@ -64,6 +81,8 @@ pub struct Appearance {
     /// `None` uses the theme's own accent.
     pub accent: Option<String>,
     pub density: Density,
+    /// The Snippet button bar under the Tab strip (M6-02), off by default.
+    pub snippet_bar: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -89,6 +108,10 @@ pub struct Terminal {
     pub renderer: Renderer,
     /// Server Stats under SSH Panes (ADR 0012); a Profile can override it.
     pub server_stats: bool,
+    /// The built-in highlight rules (errors, warnings, addresses, UUIDs) (M6-04).
+    pub builtin_highlights: bool,
+    /// The X display X11 forwarding reaches (M7-03); empty uses DISPLAY, else localhost:0.
+    pub x11_display: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -129,6 +152,7 @@ impl Default for Appearance {
             theme: "graphite".into(),
             accent: None,
             density: Density::Comfortable,
+            snippet_bar: false,
         }
     }
 }
@@ -148,6 +172,8 @@ impl Default for Terminal {
             right_click: RightClick::Menu,
             renderer: Renderer::Auto,
             server_stats: true,
+            builtin_highlights: false,
+            x11_display: String::new(),
         }
     }
 }
@@ -156,6 +182,13 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         let t = &self.terminal;
         let bad = |m: &str| Err(Error::Config(m.into()));
+        if !t.x11_display.is_empty()
+            && crate::x11::parse_display(&t.x11_display).is_none_or(|_| {
+                t.x11_display.len() > 256 || t.x11_display.chars().any(char::is_control)
+            })
+        {
+            return bad("terminal.x11_display must be an X display such as :0 or localhost:0");
+        }
         if !(6.0..=72.0).contains(&t.font_size) {
             return bad("terminal.font_size must be between 6 and 72");
         }
@@ -170,6 +203,15 @@ impl Config {
         }
         if t.font_family.trim().is_empty() {
             return bad("terminal.font_family must not be empty");
+        }
+        if self.keys.bindings.len() > 200
+            || self
+                .keys
+                .bindings
+                .iter()
+                .any(|(id, k)| id.is_empty() || id.len() > 64 || k.len() > 64)
+        {
+            return bad("keys.bindings: at most 200, each id and keys at most 64 characters");
         }
         if !(200..=1600).contains(&self.files.panel_width) {
             return bad("files.panel_width must be between 200 and 1600");
@@ -250,6 +292,17 @@ pub fn save(path: &Path, config: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebound_keys_load_and_are_bounded() {
+        let c = Config::from_toml("[keys.bindings]\nnew-tab = \"Ctrl+Shift+G\"\nfind = \"\"\n")
+            .unwrap();
+        assert_eq!(c.keys.bindings["new-tab"], "Ctrl+Shift+G");
+        assert_eq!(c.keys.bindings["find"], "", "cleared");
+        assert_eq!(Config::from_toml(&toml::to_string(&c).unwrap()).unwrap(), c);
+        let long = format!("[keys.bindings]\nx = \"{}\"\n", "A".repeat(65));
+        assert!(Config::from_toml(&long).is_err());
+    }
 
     fn tmp(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("terminax-cfg-{}-{name}", std::process::id()));

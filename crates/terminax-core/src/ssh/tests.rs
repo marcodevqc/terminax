@@ -31,6 +31,7 @@ struct Try {
     answers: Vec<Option<(Vec<&'static str>, bool)>>,
     /// Jump Hosts ahead of the destination, outermost first.
     jumps: Vec<Hop>,
+    x11: Option<Arc<crate::x11::X11>>,
 }
 
 /// A Jump Host hop for `f`: trusted, with its password saved.
@@ -58,6 +59,7 @@ impl Try {
             agent: None,
             answers: Vec::new(),
             jumps: Vec::new(),
+            x11: None,
         }
     }
 }
@@ -106,6 +108,7 @@ fn run(f: &Fixture, t: Try) -> Outcome {
         }),
     };
     let opts = Options {
+        route: Default::default(),
         hops: t.jumps.into_iter().chain([dest]).collect(),
         agent_socket: t.agent,
         prompter,
@@ -114,6 +117,7 @@ fn run(f: &Fixture, t: Try) -> Outcome {
             rows: 30,
         },
         flow: Arc::new(Flow::default()),
+        x11: t.x11.map(Ok),
     };
     let result = RUNTIME.block_on(connect(opts, |_| {}, move |e| drop(tx.send(e))));
     let prompts = asked.lock().unwrap().clone();
@@ -622,5 +626,426 @@ fn jump_host_failures_say_which_hop() {
             assert!(reason.contains("the Jump Host could not reach"), "{reason}")
         }
         other => panic!("{other:?}"),
+    }
+}
+
+mod forwards {
+    use super::*;
+    use crate::profile::{Forward, ForwardKind};
+    use crate::ssh::forward::{Forwards, State, Status};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    /// A TCP echo server; its port.
+    fn echo_server() -> u16 {
+        let l = RUNTIME
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let port = l.local_addr().unwrap().port();
+        RUNTIME.spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                RUNTIME.spawn(async move {
+                    let (mut r, mut w) = s.split();
+                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                });
+            }
+        });
+        port
+    }
+
+    type Log = Arc<Mutex<Vec<Status>>>;
+
+    /// A logged-in Session, its forwards, and every status they report (as sent, and kept).
+    fn session(f: &Fixture) -> (Connected, Forwards, Receiver<Status>, Log) {
+        let mut t = Try::new(f, &[Login::Password]);
+        t.password = Some(PASSWORD);
+        let c = run(f, t).result.unwrap();
+        let (tx, rx) = mpsc::channel();
+        let log = Log::default();
+        let kept = log.clone();
+        let fw = Forwards::new(
+            c.link.clone(),
+            Arc::new(move |s: &Status| {
+                kept.lock().unwrap().push(s.clone());
+                drop(tx.send(s.clone()))
+            }),
+        );
+        (c, fw, rx, log)
+    }
+
+    fn until(rx: &Receiver<Status>, id: u32, want: impl Fn(&State) -> bool) -> Status {
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            if let Ok(s) = rx.recv_timeout(Duration::from_millis(50))
+                && s.id == id
+                && want(&s.state)
+            {
+                return s;
+            }
+        }
+        panic!("forward {id} never reached the state");
+    }
+
+    fn fwd(kind: ForwardKind, listen_port: u16, target_port: u16) -> Forward {
+        Forward {
+            kind,
+            listen_port,
+            all_interfaces: false,
+            target_host: "127.0.0.1".into(),
+            target_port,
+        }
+    }
+
+    /// 4 MiB through `port` and back, after `socks` (if any) asked for the echo server.
+    fn round_trip(port: u16, socks: Option<u16>) {
+        RUNTIME.block_on(async {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            if let Some(echo) = socks {
+                crate::net::connect_socks5(&mut s, None, "127.0.0.1", echo)
+                    .await
+                    .unwrap();
+            }
+            let data: Vec<u8> = (0..4 << 20).map(|i: u32| (i % 251) as u8).collect();
+            let (mut r, mut w) = s.into_split();
+            let sent = data.clone();
+            let writer = tokio::spawn(async move { w.write_all(&sent).await.unwrap() });
+            let mut got = vec![0u8; data.len()];
+            tokio::time::timeout(Duration::from_secs(20), r.read_exact(&mut got))
+                .await
+                .expect("in time")
+                .unwrap();
+            writer.await.unwrap();
+            assert!(got == data, "the bytes came back unchanged");
+        });
+    }
+
+    #[test]
+    fn each_kind_carries_data_both_ways() {
+        let f = fixture::start(60);
+        let echo = echo_server();
+        let (_c, fw, rx, log) = session(&f);
+
+        let (lp, dp, rp) = (free_port(), free_port(), free_port());
+        let local = fw.add(fwd(ForwardKind::Local, lp, echo)).unwrap();
+        until(&rx, local, |s| *s == State::Listening);
+        round_trip(lp, None);
+
+        let dynamic = fw.add(fwd(ForwardKind::Dynamic, dp, 0)).unwrap();
+        until(&rx, dynamic, |s| *s == State::Listening);
+        round_trip(dp, Some(echo));
+        assert!(
+            f.seen
+                .forwards
+                .lock()
+                .unwrap()
+                .contains(&format!("127.0.0.1:{echo}")),
+            "the server, not this machine, made the connection"
+        );
+
+        let remote = fw.add(fwd(ForwardKind::Remote, rp, echo)).unwrap();
+        until(&rx, remote, |s| *s == State::Listening);
+        round_trip(rp, None);
+
+        let seen = log.lock().unwrap().clone();
+        assert!(fw.list().iter().all(|s| s.state == State::Listening));
+        for id in [local, dynamic, remote] {
+            assert!(
+                seen.iter().any(|s| s.id == id && s.connections == 1),
+                "forward {id}'s connection is counted"
+            );
+        }
+    }
+
+    #[test]
+    fn failures_stay_with_the_forward() {
+        let f = fixture::start(61);
+        let (c, fw, rx, _) = session(&f);
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = held.local_addr().unwrap().port();
+        let id = fw.add(fwd(ForwardKind::Local, busy, 9)).unwrap();
+        match until(&rx, id, |s| matches!(s, State::Failed { .. })).state {
+            State::Failed { reason } => assert!(reason.contains("already in use"), "{reason}"),
+            _ => unreachable!(),
+        }
+        let id = fw
+            .add(fwd(ForwardKind::Remote, fixture::REFUSED_PORT as u16, 9))
+            .unwrap();
+        match until(&rx, id, |s| matches!(s, State::Failed { .. })).state {
+            State::Failed { reason } => assert!(reason.contains("refused to listen"), "{reason}"),
+            _ => unreachable!(),
+        }
+        // The Session is untouched.
+        let mut session = c.session;
+        session.write(b"still here\n").unwrap();
+    }
+
+    #[test]
+    fn a_forwarded_channel_nobody_asked_for_is_refused() {
+        let f = fixture::start(62);
+        let (_c, _fw, _rx, _) = session(&f);
+        let h = f.seen.handle.lock().unwrap().clone().unwrap();
+        let r = RUNTIME.block_on(h.channel_open_forwarded_tcpip("127.0.0.1", 4242, "1.2.3.4", 5));
+        assert!(r.is_err(), "refused, never connected anywhere");
+    }
+
+    #[test]
+    fn closing_the_session_closes_its_listeners() {
+        let f = fixture::start(63);
+        let (c, fw, rx, _) = session(&f);
+        let (lp, dp) = (free_port(), free_port());
+        let a = fw.add(fwd(ForwardKind::Local, lp, 9)).unwrap();
+        fw.add(fwd(ForwardKind::Dynamic, dp, 0)).unwrap();
+        // Both at once: `until` drops other forwards' statuses, and b may report first.
+        let end = Instant::now() + Duration::from_secs(5);
+        while !fw.list().iter().all(|s| s.state == State::Listening) {
+            assert!(Instant::now() < end, "both forwards listen");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(rx);
+        fw.stop(a);
+        assert_eq!(fw.list()[0].state, State::Stopped);
+        // Aborted tasks drop their listeners on the runtime's next turn.
+        let free = |p| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < end {
+                if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        assert!(free(lp), "a stopped forward's port can be bound again");
+        drop(fw);
+        drop(c);
+        assert!(free(dp), "a closed Session's ports can be bound again");
+    }
+}
+
+/// A stand-in local X server on 127.0.0.1:60nn: records each connection's setup, answers "OK".
+fn fake_x_server() -> (u32, Arc<Mutex<Vec<Vec<u8>>>>) {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    for n in 40..100u32 {
+        let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", (6000 + n) as u16)) else {
+            continue;
+        };
+        let g = got.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut c in l.incoming().flatten() {
+                let mut head = [0u8; 12 + 20 + 16];
+                if c.read_exact(&mut head).is_ok() {
+                    g.lock().unwrap().push(head.to_vec());
+                    let _ = c.write_all(b"OK");
+                }
+            }
+        });
+        return (n, got);
+    }
+    panic!("no free X display port");
+}
+
+fn x11_setup(cookie: &[u8]) -> Vec<u8> {
+    let mut v = vec![b'l', 0, 11, 0, 0, 0, 18, 0, 16, 0, 0, 0];
+    v.extend_from_slice(b"MIT-MAGIC-COOKIE-1\0\0");
+    v.extend_from_slice(cookie);
+    v
+}
+
+fn from_hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn x11_channels_carry_the_real_cookie_and_a_wrong_one_is_refused() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (n, got) = fake_x_server();
+    // A cookie file with the display's real cookie, as xauth writes it for a TCP display.
+    let dir = std::env::temp_dir().join(format!("terminax-x11-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Xauthority");
+    let mut auth = 0u16.to_be_bytes().to_vec();
+    for f in [
+        &[127u8, 0, 0, 1][..],
+        n.to_string().as_bytes(),
+        crate::x11::MIT.as_bytes(),
+        &[0xAB; 16],
+    ] {
+        auth.extend_from_slice(&(f.len() as u16).to_be_bytes());
+        auth.extend_from_slice(f);
+    }
+    std::fs::write(&file, auth).unwrap();
+    let counts = Arc::new(Mutex::new(Vec::new()));
+    let c2 = counts.clone();
+    let x = crate::x11::X11::prepare(
+        Some(&format!("127.0.0.1:{n}.0")),
+        true,
+        Some(file),
+        move |k| c2.lock().unwrap().push(k),
+    )
+    .unwrap();
+
+    let f = fixture::start(40);
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.password = Some(PASSWORD);
+    t.x11 = Some(x);
+    let (_c, rx) = connected(run(&f, t));
+    assert!(
+        read_until(&rx, "ready")
+            .0
+            .contains("X11 forwarding to 127.0.0.1:")
+    );
+    let (proto, fake, screen) = f.seen.x11.lock().unwrap().clone().unwrap();
+    assert_eq!((proto.as_str(), screen), (crate::x11::MIT, 0));
+    assert_ne!(
+        from_hex(&fake),
+        vec![0xAB; 16],
+        "the server never sees the real cookie"
+    );
+
+    let h = f.seen.handle.lock().unwrap().clone().unwrap();
+    RUNTIME.block_on(async {
+        let mut ch = h
+            .channel_open_x11("127.0.0.1", 5555)
+            .await
+            .unwrap()
+            .into_stream();
+        ch.write_all(&x11_setup(&from_hex(&fake))).await.unwrap();
+        let mut ok = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(5), ch.read_exact(&mut ok))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&ok, b"OK");
+
+        let mut bad = h
+            .channel_open_x11("127.0.0.1", 5556)
+            .await
+            .unwrap()
+            .into_stream();
+        bad.write_all(&x11_setup(&[0xCD; 16])).await.unwrap();
+        let mut b = [0u8; 1];
+        let r = tokio::time::timeout(Duration::from_secs(5), bad.read(&mut b))
+            .await
+            .unwrap();
+        assert!(
+            matches!(r, Ok(0) | Err(_)),
+            "a wrong cookie gets the channel closed"
+        );
+    });
+    let seen = got.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![x11_setup(&[0xAB; 16])],
+        "only the right cookie reached the X server, swapped"
+    );
+    assert_eq!(
+        counts.lock().unwrap()[..2],
+        [0, 1],
+        "agreed, then one window's connection"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_x11_channel_nobody_asked_for_is_refused() {
+    let f = fixture::start(41);
+    let mut t = Try::new(&f, &[Login::Password]);
+    t.password = Some(PASSWORD);
+    let (_c, rx) = connected(run(&f, t));
+    read_until(&rx, "ready");
+    let h = f.seen.handle.lock().unwrap().clone().unwrap();
+    assert!(
+        RUNTIME
+            .block_on(h.channel_open_x11("127.0.0.1", 5555))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_jump_chain_dials_through_its_jump_hosts_once_per_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (outer, middle) = (fixture::start(90), fixture::start(91));
+    let echo = RUNTIME
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let port = echo.local_addr().unwrap().port();
+    RUNTIME.spawn(async move {
+        loop {
+            let (mut s, _) = echo.accept().await.unwrap();
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    let prompter: Prompter = Arc::new(|_| Box::pin(async { None }));
+    let (t, saves) = RUNTIME
+        .block_on(jump_chain(
+            crate::net::Via::Direct,
+            vec![jump(&outer), jump(&middle)],
+            prompter,
+            |_| {},
+        ))
+        .unwrap();
+    assert!(saves.is_empty(), "the saved passwords were used");
+    let via = crate::net::Via::Ssh(t);
+    assert_eq!(via.label().as_deref(), Some("through a Jump Host"));
+    for word in [b"one", b"two"] {
+        RUNTIME.block_on(async {
+            let mut s = crate::net::dial(&via, "127.0.0.1", port).await.unwrap();
+            s.write_all(word).await.unwrap();
+            let mut got = [0u8; 3];
+            s.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, word);
+        });
+    }
+    assert_eq!(
+        *middle.seen.forwards.lock().unwrap(),
+        [format!("127.0.0.1:{port}"), format!("127.0.0.1:{port}")],
+        "the last Jump Host opens one channel per dial"
+    );
+    assert_eq!(
+        outer.seen.forwards.lock().unwrap().len(),
+        1,
+        "the chain is made once"
+    );
+}
+
+#[test]
+fn a_jump_chain_names_the_jump_host_that_failed() {
+    let outer = fixture::start(92);
+    let mut hop = jump(&outer);
+    // A port nothing listens on: the hop cannot be reached.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    hop.target.port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let prompter: Prompter = Arc::new(|_| Box::pin(async { None }));
+    let r = RUNTIME.block_on(jump_chain(
+        crate::net::Via::Direct,
+        vec![hop],
+        prompter,
+        |_| {},
+    ));
+    match r.err() {
+        Some(Failure::Unreachable { reason }) => {
+            assert!(
+                reason.starts_with(&format!("Jump Host {USER}@127.0.0.1")),
+                "{reason}"
+            );
+        }
+        f => panic!("{f:?}"),
     }
 }

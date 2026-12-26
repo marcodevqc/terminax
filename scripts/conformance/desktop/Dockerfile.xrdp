@@ -1,0 +1,14 @@
+# xrdp 0.10 (Debian 13) with Xorg and a user whose session paints its root window green, so
+# the suite can check the pixels. xrdp has no NLA, so the suite logs in over TLS. Test-only credentials; bound to
+# 127.0.0.1 by compose.yaml. xrdp 0.9 (Debian 12) signs licensing with a 511-bit RSA key that
+# IronRDP refuses; Terminax then names the fix (rdp.rs `OLD_XRDP`).
+FROM debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends xrdp xorgxrdp dbus-x11 x11-xserver-utils ssl-cert \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -m -s /bin/sh alice && echo 'alice:interop-pw' | chpasswd \
+ && printf '#!/bin/sh\nxsetroot -solid "#00ff00"\nexec sleep infinity\n' > /home/alice/.xsession \
+ && chmod +x /home/alice/.xsession && chown alice: /home/alice/.xsession \
+ && printf '#!/bin/sh\nexec /bin/sh "$HOME/.xsession"\n' > /etc/xrdp/startwm.sh
+EXPOSE 3389
+CMD ["sh", "-c", "rm -f /var/run/xrdp/*.pid; xrdp-sesman --nodaemon & exec xrdp --nodaemon"]

@@ -1,5 +1,7 @@
 # M1-03 Flow control and renderer fallback
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M1-02
 
 **Flow control:** the UI acknowledges bytes through xterm's `write(data, callback)`. Rust pauses reading the PTY while the unacknowledged total is over a high-water mark (start at 512 KB with a 128 KB low-water mark; tune with measurements). The flow-control state machine gets a unit test in `terminax-core`.

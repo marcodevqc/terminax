@@ -1,5 +1,7 @@
 # M2-03 Profiles and the sidebar
 
+**Status:** done (2026-12-22)
+
 **Blocked by:** M2-02
 
 - A Profile holds: name, host, port, user, login method (password, key, agent, keyboard-interactive), optional Jump Host, folder, tags, and an optional colour. Stored in the Vault.

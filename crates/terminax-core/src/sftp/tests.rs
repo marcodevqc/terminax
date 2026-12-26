@@ -18,6 +18,7 @@ use crate::ssh::{self, Connected, Hop, KnownHost, Options, Target};
 pub(crate) fn login(f: &Fixture) -> (Connected, Receiver<Event>) {
     let (tx, rx) = mpsc::channel();
     let opts = Options {
+        route: Default::default(),
         hops: vec![Hop {
             target: Target {
                 host: "127.0.0.1".into(),
@@ -37,6 +38,7 @@ pub(crate) fn login(f: &Fixture) -> (Connected, Receiver<Event>) {
         prompter: Arc::new(|_| Box::pin(async { None })),
         size: Size { cols: 80, rows: 24 },
         flow: Arc::new(Flow::default()),
+        x11: None,
     };
     let c = ssh::runtime()
         .block_on(ssh::connect(opts, |_| {}, move |e| drop(tx.send(e))))

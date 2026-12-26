@@ -18,6 +18,7 @@ Windows Registry Editor Version 5.00
 "ProxyMethod"=dword:00000002
 "ProxyHost"="socks.example.net"
 "ProxyPort"=dword:00000438
+"ProxyUsername"="ann"
 "Colour0"="187,187,187"
 "Wordness0"=hex(2):30,00,2c,00,30,00,00,00
   ,00,00
@@ -30,6 +31,19 @@ Windows Registry Editor Version 5.00
 [HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\console]
 "HostName"="COM3"
 "Protocol"="serial"
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\lab%2Fswitch%20console]
+"Protocol"="serial"
+"SerialLine"="/dev/ttyUSB0"
+"SerialSpeed"=dword:0001c200
+"SerialDataBits"=dword:00000007
+"SerialStopHalfbits"=dword:00000004
+"SerialParity"=dword:00000002
+"SerialFlowControl"=dword:00000002
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\smb]
+"Protocol"="serial"
+"SerialLine"="\\\\attacker\\share"
 
 [HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\caf%C3%A9]
 "HostName"="cafe.example.net"
